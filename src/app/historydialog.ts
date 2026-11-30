@@ -4,6 +4,7 @@ import { h } from './dom';
 import { commitRow, insertLine } from './edits';
 import { dialogShell } from './overlay';
 import { loadHistory, changeHistory } from './persistence';
+import { coarse } from './platform';
 import { activeId } from './sheet';
 
 function exportHistory(): void {
@@ -96,5 +97,5 @@ export function openHistoryDialog(): void {
   });
   draw();
   dialog.showModal();
-  search.focus();
+  if (!coarse.matches) search.focus();
 }

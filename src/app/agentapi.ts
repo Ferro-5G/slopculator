@@ -4,7 +4,7 @@ import { type RowInput, cleanSettings, evaluateDocument } from '../engine/docume
 import { Settings } from '../engine/evaluator';
 import { plainValue, type DisplayOpts } from '../engine/format';
 import { USAGE } from '../ui/complete';
-import { linkLines, linkLinesLabel, sheetNames } from '../ui/links';
+import { linkLines, linkLinesLabel, sheetProtectedNames } from '../ui/links';
 import { setSetting } from './controls';
 import { clearAll, replaceLines, appendLine, appendLinkLines } from './edits';
 import { sheetAsText } from './file';
@@ -104,7 +104,7 @@ const api = {
  */
 export function linesFromUrl(): void {
   const raw = location.hash.slice(1);
-  const { lines, dropped, clashes } = linkLines(new URLSearchParams(raw).getAll('q'), sheetNames(doc.rows, doc.settings.lineNames));
+  const { lines, dropped, clashes } = linkLines(new URLSearchParams(raw).getAll('q'), sheetProtectedNames(doc.rows, doc.settings.lineNames));
   if (!lines.length && !dropped && !clashes.length) return;
   // Before the lines go in, so a link whose lines freeze or crash the tab doesn't run again on reload.
   history.replaceState(null, '', location.pathname);

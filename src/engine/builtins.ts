@@ -7,7 +7,7 @@ import { coordsOf, mat, numberFn, one, points2D } from './args';
 import { exactForm, formatNumber } from './format';
 import {
   type Value, num, nums, list, point, vector, matrix, record, complex, complexSqrt, mapNum, typeName,
-  determinant, matInverse, identity, matMulTidy, tidy, arith, pos, prob, whole, weightedTotal, PIVOT_TOL,
+  determinant, matInverse, identity, matMulTidy, tidy, arith, pos, prob, whole, weightedTotal, PIVOT_TOL, INVERSE_SINGULAR,
 } from './values';
 import {
   factorial, nCr, nPr, normCdf, normPdf, normBetween, invNormStd, binomPdf, binomRange, isWhole, ridders, integrate,
@@ -947,12 +947,22 @@ def('seq', {
 // ---------- matrices & vectors ----------
 const vec = (v: Value, what = 'Input'): number[] => coordsOf(v, what, 'vector like ⟨3, 4⟩ or [3, 4]');
 
+export const SOLVE_SINGULAR = 'A is singular (determinant 0): no unique solution';
+export const HILBERT_SIZE_ERROR = 'Hilbert matrix size must be an integer between 1 and 20';
+
+def('hilbert', {
+  min: 1, max: 1, usage: 'hilbert(n)', fn: (a) => {
+    const n = num(a[0], 'Size');
+    if (!Number.isInteger(n) || n < 1 || n > 20) failEdge(HILBERT_SIZE_ERROR);
+    return matrix(Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => 1 / (i + j + 1))));
+  },
+});
 def('det', { min: 1, max: 1, fn: (a) => determinant(mat(a[0])) });
 def(['inv', 'inverse'], {
   min: 1, max: 1, fn: (a) => {
     const m = mat(a[0]);
     const r = matInverse(m);
-    if (!r) fail('Matrix is singular (determinant 0), so it has no inverse');
+    if (!r) failEdge(INVERSE_SINGULAR);
     return matrix(r);
   },
 });
@@ -1008,7 +1018,7 @@ def('linsolve', {
   min: 2, max: 2, usage: 'linsolve(A, B) solves AX = B as A⁻¹B', fn: (a) => {
     const A = mat(a[0], 'A');
     const inv = matInverse(A);
-    if (!inv) fail('A is singular (determinant 0): no unique solution');
+    if (!inv) failEdge(SOLVE_SINGULAR);
     const b = a[1];
     const rows = (n: number) => { if (n !== A.length) fail(`B needs one row for each of A's ${A.length} rows, got ${n}`); };
     if (typeof b === 'object' && (b.t === 'vector' || b.t === 'list')) {

@@ -23,6 +23,7 @@ import { syncListEdges } from './listscroll';
 import { kb } from './platform';
 import { setActive } from './rows';
 import { type RowView, views } from './rowviews';
+import { pauseSlider, playbackRange, sliderPlayback } from './sliderplay';
 import { doc, renderNow, saveSoon, setKeepSelection, rowIndex, results, setTarget, sheetChanged } from './sheet';
 
 /** `names` is what the sheet defines (and `namesKey` its key), so a word sets as letters where the engine splits it. */
@@ -282,7 +283,9 @@ export function renderExtra(v: RowView, row: Extract<Row, { kind: 'expr' }>, r: 
   const key = r.slider && !r.error ? `slider:${r.slider.name}` : dist ? `dist:${(r.value as { t: string }).t}` : '';
   if (key !== v.extraKey) {
     v.extraKey = key;
-    if (key.startsWith('slider')) v.extra.replaceChildren(buildSlider(row));
+    // A second line defining the same name turns this one into an error, and its Pause button goes with the slider.
+    if (!key.startsWith('slider')) pauseSlider(row.id);
+    if (key.startsWith('slider')) v.extra.replaceChildren(buildSlider(row, r.slider!.name));
     else if (key.startsWith('dist')) v.extra.replaceChildren(buildDist(row));
     else v.extra.replaceChildren();
   }
@@ -296,11 +299,11 @@ export function endDragOnRelease(range: HTMLInputElement): void {
   range.addEventListener('change', () => { dragEnds(pointer ? 0 : 700); pointer = false; });
   range.addEventListener('blur', () => dragEnds());
 }
-export function fitRange(range: HTMLInputElement, rg: SliderRange, value: number): void {
+export function fitRange(range: HTMLInputElement, rg: SliderRange, value: number, playing = false): void {
   range.min = String(Math.min(rg.min, value));
   range.max = String(Math.max(rg.max, value));
   range.step = String(rg.step);
-  if (document.activeElement !== range) range.value = String(value);
+  if (playing || document.activeElement !== range) range.value = String(value);
   paintRange(range);
 }
 /** The filled part of a slider's track, as --p, for a track drawn in the stylesheet. */
@@ -309,7 +312,7 @@ export function paintRange(range: HTMLInputElement): void {
   range.style.setProperty('--p', `${max > min ? ((v - min) / (max - min)) * 100 : 0}%`);
 }
 
-function buildSlider(row: Extract<Row, { kind: 'expr' }>): HTMLElement {
+function buildSlider(row: Extract<Row, { kind: 'expr' }>, name: string): HTMLElement {
   const range = h('input', { type: 'range', class: 'slider', 'aria-label': 'Slider' });
   const mk = (cls: string, label: string) => h('input', { class: `lim ${cls}`, inputmode: 'decimal', 'aria-label': label, spellcheck: 'false' });
   const lo = mk('lo', 'Slider minimum'), hi = mk('hi', 'Slider maximum'), step = mk('step', 'Slider step');
@@ -327,19 +330,25 @@ function buildSlider(row: Extract<Row, { kind: 'expr' }>): HTMLElement {
       sheetChanged();
     }
   };
-  [lo, hi, step].forEach((i) => i.addEventListener('change', commit));
+  [lo, hi, step].forEach((i) => {
+    i.addEventListener('focus', () => pauseSlider(row.id));
+    i.addEventListener('change', commit);
+  });
   [lo, hi].forEach((i) => i.addEventListener('input', () => { i.style.width = `${Math.max(2.5, i.value.length + 0.5)}ch`; }));
-  return h('div', { class: 'slider-row' }, lo, range, hi, h('span', { class: 'step-label' }, 'step'), step);
+  // Play and speed sit after the maximum, outside the range they move through, so the track reads min to max.
+  const track = h('div', { class: 'slider-track' }, range);
+  return h('div', { class: 'slider-row' }, lo, track, hi, sliderPlayback(row.id, name, range), h('span', { class: 'step-label' }, 'step'), step);
 }
 function syncSlider(v: RowView, row: Extract<Row, { kind: 'expr' }>, r: RowResult): void {
   const val = r.slider!.value;
   const [lo, range, hi] = v.extra.querySelectorAll('input');
   // While it has focus (dragged, or moved with the keys) its ends and step stay put, so the thumb never runs off under
   // the pointer as the value grows.
-  if (document.activeElement === range) return;
-  const rg = wholeAwareRange(val, row.slider);
+  const playing = playbackRange(row.id);
+  if (document.activeElement === range && !playing) return;
+  const rg = playing ?? wholeAwareRange(val, row.slider);
   const step = v.extra.querySelector<HTMLInputElement>('.step')!;
-  fitRange(range, rg, val);
+  fitRange(range, rg, val, !!playing);
   // Named after its variable, so a screen reader says "a, slider", not just "slider".
   const name = sliderName(row.text);
   if (name) {
@@ -348,10 +357,18 @@ function syncSlider(v: RowView, row: Extract<Row, { kind: 'expr' }>, r: RowResul
     hi.setAttribute('aria-label', `${name} maximum`);
     step.setAttribute('aria-label', `${name} step`);
   }
+  const fmtLim = (n: number): string => {
+    if (!Number.isFinite(n) || n === 0) return String(n);
+    const a = Math.abs(n);
+    if (a >= 1e6 || a < 1e-4) {
+      return Number(n.toPrecision(4)).toExponential().replace(/\.?0+e/, 'e').replace('e+', 'e');
+    }
+    return String(Number(n.toPrecision(6)));
+  };
   for (const [inp, n] of [[lo, Math.min(rg.min, val)], [hi, Math.max(rg.max, val)], [step, rg.step]] as const) {
-    if (document.activeElement !== inp) inp.value = String(Number(n.toPrecision(6)));
+    if (document.activeElement !== inp) inp.value = fmtLim(n);
   }
-  for (const inp of [lo, hi]) inp.style.width = `${Math.max(2.5, inp.value.length + 0.5)}ch`;
+  for (const inp of [lo, hi]) inp.style.width = `${Math.min(7.5, Math.max(2.5, inp.value.length + 0.5))}ch`;
 }
 function buildDist(row: Extract<Row, { kind: 'expr' }>): HTMLElement {
   if (!row.dist) row.dist = { ...DIST_OFF };

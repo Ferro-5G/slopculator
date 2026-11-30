@@ -19,6 +19,7 @@ import { renderResults } from './render';
 import { applyUI, initShell } from './shell';
 import { applyTheme, initTheme } from './theme';
 import { initEdits } from './edits';
+import { initLiquidGlass } from './liquidglass';
 import { initThumb } from './thumb';
 
 /**
@@ -45,8 +46,10 @@ export function boot(): void {
   initAgentapi();
   // Canvas text can't use a web font until it has loaded, so the plot redraws once they have.
   void document.fonts.ready.then(() => { graph.refreshTheme(); fitKeyLabels(); fitBar(); layoutCanvas(); });
-  // A look's faces load when it's first chosen, after its refit: fold the bar again once they're in.
-  document.fonts.addEventListener('loadingdone', () => fitBar());
+  // A look's faces load when it's first chosen, after its refit: fold the bar again once they're in. A face a line
+  // first uses (an italic, a weight) loads late too, and initLineoutput's listener, which runs before this one, has just
+  // re-measured the lines with it: lay the canvas out in the same task, so no frame shows wires to the old sizes.
+  document.fonts.addEventListener('loadingdone', () => { fitBar(); layoutCanvas(); });
   applyTheme();
   restoreLeft();
   buildMenu();
@@ -58,5 +61,6 @@ export function boot(): void {
   rebuildRows();
   recompute();
   linesFromUrl();
+  initLiquidGlass();
   requestAnimationFrame(() => focusRow(composerRowId()));
 }

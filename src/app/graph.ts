@@ -4,15 +4,15 @@ import { probLabelPlacement } from '../ui/problabel';
 import { niceStep, tickValues } from '../ui/ticks';
 import { nameSpot, piLabel, yTickSpot } from '../ui/graphlabels';
 import { downloadBlob, fileDate } from './download';
-import { findMarks, markText, type Mark } from '../ui/pois';
+import { findMarks, findTraceTarget, markText, type Mark, type TraceCurve, type TraceTarget } from '../ui/pois';
 import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, contourCrossings, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, NO_COVER, normalPdf, type PlotCover, type PiStep, piStep, type PlotView as View, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow } from '../ui/plotmodel';
 
 /** The face of the graph's numbers and labels: a fixed stack on purpose, because canvas text doesn't follow the look. */
 const LABEL_FONT = '"Superscripts", "Geist Mono", "IBM Plex Mono", "IBM Plex Sans", ui-monospace, monospace';
 /** How near a pointer must come to a draggable point, in CSS pixels, to grab it. */
 const GRAB_RADIUS = 12;
-/** How near a pointer must come to a mark, in CSS pixels, to read it exactly. */
-const MARK_SNAP = 9;
+/** A press must hit the stroke itself to scrub. Hover has a wider snap radius. */
+const SCRUB_RADIUS = 8;
 
 export interface Drawable {
   rowId: string;
@@ -34,7 +34,7 @@ interface Target {
   x: number;
   y: number;
   color: string;
-  kind?: string;
+  kind?: Mark['kind'];
   rowId: string | null;
 }
 
@@ -182,6 +182,7 @@ export class Graph {
   /** What this frame plotted, in CSS pixels, so the origin's 0 can keep off it: sampled runs, and contour segments as x0, y0, x1, y1. */
   private plotted: [number, number][][] = [];
   private plottedSegs: Float32Array[] = [];
+  private traceCurves: TraceCurve[] = [];
   private owners: { d: Drawable; p0: number; p1: number; s0: number; s1: number }[] = [];
   /** The curve names the last frame drew, in CSS pixels, for scripts and checks. */
   curveNames: { rowId: string; text: string; box: [number, number, number, number] }[] = [];
@@ -237,15 +238,18 @@ export class Graph {
 
   private resize(): void {
     // Layout size, not the on-screen box: the graph block can sit on a zoomed canvas, and the plot works in its own
-    // pixels (pointer offsets are in them too).
-    const r = { width: this.host.clientWidth, height: this.host.clientHeight };
+    // pixels (pointer offsets are in them too). Clamp backing buffers so oversized imported blocks can't OOM the tab.
+    const r = { width: Math.min(this.host.clientWidth, 4096), height: Math.min(this.host.clientHeight, 4096) };
     if (r.width === 0 || r.height === 0) return;
     const oldW = this.w, oldH = this.h;
     this.w = r.width;
     this.h = r.height;
-    this.dpr = (window.devicePixelRatio || 1) * Math.max(0.5, Math.min(2, this.zoomScale));
-    this.canvas.width = Math.round(this.w * this.dpr);
-    this.canvas.height = Math.round(this.h * this.dpr);
+    const maxAxisDpr = Math.min(4096 / this.w, 4096 / this.h);
+    const maxAreaDpr = Math.sqrt(8_388_608 / (this.w * this.h));
+    const wantedDpr = (window.devicePixelRatio || 1) * Math.max(0.5, Math.min(2, this.zoomScale));
+    this.dpr = Math.max(0.25, Math.min(wantedDpr, maxAxisDpr, maxAreaDpr));
+    this.canvas.width = Math.max(1, Math.round(this.w * this.dpr));
+    this.canvas.height = Math.max(1, Math.round(this.h * this.dpr));
     this.canvas.style.width = `${this.w}px`;
     this.canvas.style.height = `${this.h}px`;
     this.scene.width = this.canvas.width;
@@ -527,6 +531,7 @@ export class Graph {
     let drag: { px: number; py: number; view: View } | null = null;
     let down: { px: number; py: number } | null = null;
     let moving: Draggable | null = null;
+    let scrubbing = false;
     let owner: number | null = null;
     // Fingers on the graph, for a pinch. Two down: the view scales about where they started and follows them, as on the phones.
     const fingers = new Map<number, { x: number; y: number }>();
@@ -548,20 +553,31 @@ export class Graph {
           down = null;
           moving?.onEnd?.();
           moving = null;
-          c.classList.remove('dragging', 'moving');
+          scrubbing = false;
+          this.zoomBox = null;
+          this.hover = null;
+          this.redraw();
+          c.classList.remove('dragging', 'moving', 'scrubbing');
           return;
         }
       }
       if (owner !== null) return;
       owner = e.pointerId;
       down = { px: e.offsetX, py: e.offsetY };
+      this.hover = null;
+      this.redraw();
       if (e.shiftKey) {
         this.zoomBox = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY };
         return;
       }
       moving = this.draggables.find((d) => Math.hypot(this.toPx(d.x) - e.offsetX, this.toPy(d.y) - e.offsetY) < GRAB_RADIUS) ?? null;
-      if (!moving) drag = { px: e.offsetX, py: e.offsetY, view: { ...this.view } };
-      c.classList.add(moving ? 'moving' : 'dragging');
+      if (!moving) {
+        const hit = this.traceAt(e.offsetX, e.offsetY, []);
+        scrubbing = e.button === 0 && !!hit && Math.hypot(hit.px - e.offsetX, hit.py - e.offsetY) <= SCRUB_RADIUS;
+        if (scrubbing) this.hover = down;
+        else drag = { ...down, view: { ...this.view } };
+      }
+      c.classList.add(moving ? 'moving' : scrubbing ? 'scrubbing' : 'dragging');
     });
     c.addEventListener('pointerup', (e) => {
       if (e.pointerId !== owner) return;
@@ -627,7 +643,7 @@ export class Graph {
         this.view = { xmin: drag.view.xmin - dx, xmax: drag.view.xmax - dx, ymin: drag.view.ymin + dy, ymax: drag.view.ymax + dy };
         this.onViewChange?.();
       }
-      this.hover = { px: e.offsetX, py: e.offsetY };
+      if ((!moving && !drag && owner === null) || (scrubbing && mine)) this.hover = { px: e.offsetX, py: e.offsetY };
       this.redraw();
     });
     const end = (e: PointerEvent) => {
@@ -652,7 +668,13 @@ export class Graph {
       drag = null;
       moving?.onEnd?.();
       moving = null;
-      c.classList.remove('dragging', 'moving');
+      scrubbing = false;
+      down = null;
+      c.classList.remove('dragging', 'moving', 'scrubbing');
+      if (e.pointerType === 'touch' || e.type === 'pointercancel') {
+        this.hover = null;
+        this.redraw();
+      }
       if (this.zoomBox) {
         this.zoomBox = null;
         this.redraw();
@@ -708,8 +730,14 @@ export class Graph {
     this.ctx = target;
     const { ctx } = this;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = this.theme.bg;
-    ctx.fillRect(0, 0, this.w, this.h);
+    // In Modern look on screen, let the clear Liquid Glass card reflect the dark canvas and atmosphere behind the grid.
+    const glassLive = (target === main || target === this.sceneCtx) && document.documentElement.dataset.look === 'modern' && !this.theme.flat;
+    if (glassLive) {
+      ctx.clearRect(0, 0, this.w, this.h);
+    } else {
+      ctx.fillStyle = this.theme.bg;
+      ctx.fillRect(0, 0, this.w, this.h);
+    }
     this.drawGrid();
     let animating = false;
     const clipped = (d: Drawable, draw: () => void) => {
@@ -726,12 +754,18 @@ export class Graph {
     this.plotted = [];
     this.plottedSegs = [];
     this.owners = [];
+    this.traceCurves = [];
     for (const d of this.items) clipped(d, () => this.drawFill(d));
     this.drawTraces();
     for (const d of this.items) {
       const p0 = this.plotted.length, s0 = this.plottedSegs.length;
       clipped(d, () => this.drawStroke(d));
-      if (this.progress(d.rowId) >= 1) this.owners.push({ d, p0, p1: this.plotted.length, s0, s1: this.plottedSegs.length });
+      if (this.progress(d.rowId) < 1) continue;
+      const p1 = this.plotted.length, s1 = this.plottedSegs.length;
+      this.owners.push({ d, p0, p1, s0, s1 });
+      if (d.item.type === 'fx' || d.item.type === 'fy' || d.item.type === 'normal' || d.item.type === 'implicit') {
+        this.traceCurves.push({ rowId: d.rowId, runs: this.plotted.slice(p0, p1), segments: this.plottedSegs.slice(s0, s1) });
+      }
     }
     this.drawAxisLabels();
     this.drawCurveNames();
@@ -783,10 +817,12 @@ export class Graph {
       if (animating) this.redraw();
       if (!moving) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
         ctx.drawImage(this.scene, 0, 0);
       }
     } else {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
       ctx.drawImage(this.scene, 0, 0);
     }
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -911,6 +947,15 @@ export class Graph {
     ctx.font = `400 ${size}px ${LABEL_FONT}`;
     ctx.fillStyle = theme.label;
     const labelY = Math.min(Math.max(ay + 4, 4), h - this.cover.bottom - chip - 2);
+    const aboveY = Math.max(Math.min(ay - 4, h - this.cover.bottom - 2), this.cover.top + chip + 2);
+    const poiScreen = this.pois.map((p) => [this.toPx(p.x), this.toPy(p.y)] as const);
+    // How much a label box collides with the drawing: a curve through it, or a crossing marker within 7 px.
+    const hits = (box: [number, number, number, number]) => {
+      let n = this.crowded(box, 1) ? 2 : 0;
+      const [l, t, r, b] = box;
+      for (const [px, py] of poiScreen) if (Math.hypot(Math.max(l - px, 0, px - r), Math.max(t - py, 0, py - b)) < 7) n++;
+      return n;
+    };
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const x of tickValues(this.view.xmin, this.view.xmax, sx)) {
@@ -919,11 +964,13 @@ export class Graph {
       const text = pi ? piLabel(Math.round(x / sx), pi.num, pi.den) : tickLabel(x, sx);
       const half = ctx.measureText(text).width / 2 + 4;
       if (px - half < 2 || px + half > w - 2) continue;
-      this.label(text, px, labelY, 'center', 'top');
+      // Under the axis by default; when a curve or marker runs through that spot, the same offset above the axis.
+      const below = hits(this.labelBox(text, px, labelY, 'center', 'top'));
+      if (below > 0 && hits(this.labelBox(text, px, aboveY, 'center', 'bottom')) < below) this.label(text, px, aboveY, 'center', 'bottom');
+      else this.label(text, px, labelY, 'center', 'top');
     }
     const pinLeft = ax < Math.round(48 * size / 11);
     const yView: [number, number, number, number] = [0, this.cover.top, w, h - this.cover.bottom];
-    const poiScreen = this.pois.map((p) => [this.toPx(p.x), this.toPy(p.y)] as const);
     const tickCrowded = (box: [number, number, number, number]) => {
       if (this.crowded(box, 6)) return true;
       const [l, t, r, b] = box;
@@ -978,9 +1025,15 @@ export class Graph {
     ctx.textAlign = align;
     ctx.textBaseline = base;
     const [l, t, r, b] = this.labelBox(text, x, y, align, base);
-    ctx.fillStyle = this.theme.labelBg;
-    roundRect(ctx, l, t, r - l, b - t, 2);
-    ctx.fill();
+    // A thin halo in the plot's ground colour traced round the glyphs, not a box: a curve passing by stays whole
+    // right up to the numerals and only the 1.5 px hugging each stroke is lifted off the grid.
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = this.theme.labelBg;
+    ctx.strokeText(text, x, y);
+    ctx.restore();
     ctx.fillStyle = this.theme.label;
     ctx.fillText(text, x, y);
     this.usedBoxes.push([l, t, r, b]);
@@ -1448,7 +1501,9 @@ export class Graph {
   /** Marching squares over 4 px cells: the zero set of f as line segments (x0, y0, x1, y1, …) in CSS pixels. */
   private contourSegments(f: (x: number, y: number) => number): Float32Array {
     const out: number[] = [];
-    const cell = this.coarse ? 8 : 4;
+    const baseCell = this.coarse ? 8 : 4;
+    const minCellForCap = Math.sqrt((this.w * this.h) / 150_000);
+    const cell = Math.max(baseCell, Math.ceil(minCellForCap));
     const cols = Math.ceil(this.w / cell) + 1, rows = Math.ceil(this.h / cell) + 1;
     const v = new Float64Array(cols * rows);
     for (let j = 0; j < rows; j++) {
@@ -1498,23 +1553,34 @@ export class Graph {
       .slice(0, 200);
   }
 
+  private traceAt(px: number, py: number, marks = this.pois): TraceTarget | null {
+    if (px < 0 || py < 0 || px > this.w || py > this.h || this.cacheView !== this.viewKey() || this.sceneItems !== this.items) return null;
+    return findTraceTarget(px, py, marks, this.traceCurves, (x, y) => [this.toPx(x), this.toPy(y)]);
+  }
+
   private findTarget(px: number, py: number): Target | null {
-    let best: (Target & { dist: number }) | null = null;
-    for (const p of this.pois) {
-      const dist = Math.hypot(this.toPx(p.x) - px, this.toPy(p.y) - py);
-      if (dist <= MARK_SNAP && (!best || dist < best.dist)) best = { x: p.x, y: p.y, color: this.theme.axis, dist, kind: p.kind, rowId: p.rowId ?? this.activeRowId };
+    const hit = this.traceAt(px, py);
+    if (hit) {
+      const onRow = this.items.filter((item) => item.rowId === hit.rowId);
+      let x = hit.mark?.x ?? this.toX(hit.px), y = hit.mark?.y ?? this.toY(hit.py);
+      // The hit is on the drawn polyline, whose chords sit a little off the curve. Where the curve passes within a pixel, read it instead.
+      for (const { item } of hit.mark ? [] : onRow) {
+        if (item.type === 'fx' || item.type === 'normal') {
+          const fy = (item.type === 'fx' ? item.f : normalPdf(item))(x);
+          if (Math.abs(this.toPy(fy) - hit.py) <= 1) y = fy;
+        } else if (item.type === 'fy') {
+          const fx = item.f(y);
+          if (Math.abs(this.toPx(fx) - hit.px) <= 1) x = fx;
+        }
+      }
+      return { x, y, kind: hit.mark?.kind, color: onRow[0]?.color ?? this.theme.axis, rowId: hit.rowId ?? null };
     }
-    if (best) return best;
+    let best: (Target & { dist: number }) | null = null;
     const x = this.toX(px);
     for (const d of this.items) {
       const it = d.item;
       let candidates: [number, number][] = [];
-      if (it.type === 'fx') candidates = [[x, it.f(x)]];
-      else if (it.type === 'normal') candidates = [[x, normalPdf(it)(x)]];
-      else if (it.type === 'fy') {
-        const y = this.toY(py);
-        candidates = [[it.f(y), y]];
-      } else if (it.type === 'points' || it.type === 'polygon') candidates = it.pts.map((p) => [p[0], p[1]]);
+      if (it.type === 'points' || it.type === 'polygon') candidates = it.pts.map((p) => [p[0], p[1]]);
       else if (it.type === 'vector') candidates = [[it.to[0], it.to[1]]];
       else if (it.type === 'binom') {
         const k = Math.round(x);
@@ -1549,19 +1615,108 @@ export class Graph {
 
   private drawTrace(): void {
     if (!this.hover) return;
-    const t = this.findTarget(this.hover.px, this.hover.py);
-    {
-      const { ctx } = this;
-      const text = t ? `x = ${shortNum(t.x)}   y = ${shortNum(t.y)}` : `x = ${shortNum(this.toX(this.hover.px))}   y = ${shortNum(this.toY(this.hover.py))}`;
-      ctx.font = `11px ${LABEL_FONT}`;
-      const tw = ctx.measureText(text).width + 16;
-      this.chip(10.5, this.h - 32.5, tw, 22);
-      ctx.fillStyle = this.theme.label;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text, 18, this.h - 21.5);
+    const { ctx } = this;
+    const { px, py } = this.hover;
+    if (px < 0 || py < 0 || px > this.w || py > this.h) return;
+    const t = this.findTarget(px, py);
+    if (t) {
+      this.drawTraceBadge(t);
+      return;
     }
-    if (t && !this.pins.some((p) => Math.abs(this.toPx(p.x) - this.toPx(t.x)) < 2 && Math.abs(this.toPy(p.y) - this.toPy(t.y)) < 2)) this.drawLabel(t, false);
+    const text = `x = ${shortNum(this.toX(px))}   y = ${shortNum(this.toY(py))}`;
+    ctx.font = `11px ${LABEL_FONT}`;
+    this.chip(10.5, this.h - 32.5, ctx.measureText(text).width + 16, 22);
+    ctx.fillStyle = this.theme.label;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 18, this.h - 21.5);
+  }
+
+  private drawTraceBadge(t: Target): void {
+    const { ctx, theme } = this;
+    const px = this.toPx(t.x), py = this.toPy(t.y);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(px, py, 6, 0, Math.PI * 2);
+    ctx.strokeStyle = theme.bg;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.strokeStyle = t.color;
+    ctx.lineWidth = 2;
+    if (!theme.flat) {
+      ctx.shadowColor = t.color;
+      ctx.shadowBlur = 7;
+    }
+    ctx.stroke();
+    ctx.restore();
+    if (this.pins.some((p) => Math.hypot(this.toPx(p.x) - px, this.toPy(p.y) - py) < 2)) return;
+
+    ctx.save();
+    ctx.font = `12px ${LABEL_FONT}`;
+    const coords = `(${shortNum(t.x)}, ${shortNum(t.y)})`;
+    const { kind } = t;
+    const coordsWidth = ctx.measureText(coords).width;
+    const kindWidth = kind ? ctx.measureText(kind).width + 10 : 0;
+    const w = coordsWidth + 16 + (kind ? kindWidth + 6 : 0), h = 25;
+    const { left, top } = this.badgeSpot(px, py, w, h);
+    roundRect(ctx, left, top, w, h, 8);
+    ctx.fillStyle = theme.chip;
+    ctx.fill();
+    if (!theme.flat) {
+      ctx.fillStyle = withAlpha(t.color, 0.11);
+      ctx.fill();
+    }
+    ctx.strokeStyle = withAlpha(t.color, theme.flat ? 1 : 0.7);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = theme.label;
+    ctx.fillText(coords, left + 8, top + h / 2);
+    if (kind) {
+      const x = left + coordsWidth + 14;
+      roundRect(ctx, x, top + 4, kindWidth, h - 8, 5);
+      ctx.fillStyle = withAlpha(t.color, 0.18);
+      ctx.fill();
+      ctx.fillStyle = theme.label;
+      ctx.fillText(kind, x + 5, top + h / 2);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Where the trace badge goes: the first of the four corners round the point (above right, above left, below right,
+   * below left) that stays 4 px inside the plot and 8 px clear of every other marker, so it never hides a nearby zero
+   * or extremum. On a dense curve, where the markers crowd all four, each corner is tried again drawn further from the
+   * point (up to 48 px more), and failing that the spot covering the fewest wins.
+   */
+  private badgeSpot(px: number, py: number, w: number, h: number): { left: number; top: number } {
+    const edge = 4, clear = 8;
+    const marks = this.pois
+      .map((p) => [this.toPx(p.x), this.toPy(p.y)] as const)
+      .filter(([mx, my]) => Math.hypot(mx - px, my - py) > 2 && mx >= 0 && mx <= this.w && my >= 0 && my <= this.h);
+    const spots = [0, 8, 16, 24, 32, 40, 48].flatMap((far) => [
+      { left: px + 12, top: py - h - 10 - far },
+      { left: px - w - 12, top: py - h - 10 - far },
+      { left: px + 12, top: py + 10 + far },
+      { left: px - w - 12, top: py + 10 + far },
+    ]);
+    let best: { left: number; top: number; score: number } | null = null;
+    for (const s of spots) {
+      const inside = s.left >= edge && s.top >= edge && s.left + w <= this.w - edge && s.top + h <= this.h - edge;
+      const left = Math.max(edge, Math.min(s.left, this.w - w - edge));
+      const top = Math.max(edge, Math.min(s.top, this.h - h - edge));
+      let hits = 0;
+      for (const [mx, my] of marks) {
+        const dx = Math.max(left - mx, 0, mx - (left + w)), dy = Math.max(top - my, 0, my - (top + h));
+        if (Math.hypot(dx, dy) < clear) hits++;
+      }
+      // A corner that has to be pushed back inside the plot counts as one more marker covered.
+      const score = hits + (inside ? 0 : 1);
+      if (score === 0) return { left, top };
+      if (!best || score < best.score) best = { left, top, score };
+    }
+    return best!;
   }
 
   togglePin(px: number, py: number): boolean {

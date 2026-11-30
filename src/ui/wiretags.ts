@@ -219,6 +219,7 @@ export function formatDelta(now: number, start: number): string | null {
   if (start === 0) return `${sign}${tagNumber(Math.abs(now))}`;
   const p = Math.abs(((now - start) / Math.abs(start)) * 100);
   if (p < 0.05) return null;
+  if (p >= 1e6) return `${sign}${tagNumber(p, 3)}%`;
   return `${sign}${p < 100 ? p.toFixed(1) : p.toFixed(0)}%`;
 }
 

@@ -55,7 +55,7 @@ Turn on **Exact** (`Ctrl+Alt+E`) for fraction, root, and `π` outputs (`3/8`, `�
 
 ## Matrices, vectors, and geometry
 
-- Matrices: `[[1,2],[3,4]]`, `det`, `inv`, `transpose`, `identity`, `rref`, `linsolve`, `A^-1`, `A^n`, `trace`, `rank`, `eigen` (2x2 and 3x3), `augment(A, B)`. A standalone 2x2 matrix draws an interactive basis-vector transform grid.
+- Matrices: `[[1,2],[3,4]]`, `det`, `inv`, `transpose`, `identity`, `hilbert(n)`, `rref`, `linsolve`, `A^-1`, `A^n`, `trace`, `rank`, `eigen` (2x2 and 3x3), `augment(A, B)`. A standalone 2x2 matrix draws an interactive basis-vector transform grid.
 - Vectors: `⟨3, 4⟩` or `[3, 4]`, `dot`, `cross`, `mag`, `unit`, `angle`.
 - Transforms: `rotation(θ)`, `reflectx`, `reflecty`, `reflectyx`, `dilation(k)`, `apply(M, points)`, `polygon(...)`.
 - Geometry: `distance`, `midpoint`, `slope`, `area`, `perimeter`, `circlearea`, `circumference`.

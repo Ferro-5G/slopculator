@@ -14,7 +14,12 @@ export function placePopover(pop: HTMLElement, anchor: HTMLElement): void {
   Object.assign(pop.style, { position: 'fixed', left: 'auto', top: `${r.bottom + 6}px`, right: `${Math.max(8, window.innerWidth - r.right)}px`, maxHeight: `${window.innerHeight - r.bottom - 14}px` });
 }
 export function dialogShell(title: string, ...body: Node[]): HTMLDialogElement {
-  return mountDialog(h('dialog', { class: 'sheet-dialog' }, h('form', { method: 'dialog' }, h('h2', {}, title), ...body)));
+  const closeBtn = h('button', { type: 'button', class: 'dialog-close', 'aria-label': `Close ${title}` }, '×');
+  const head = h('div', { class: 'dialog-head' }, h('h2', {}, title), closeBtn);
+  const dialog = mountDialog(h('dialog', { class: 'sheet-dialog' }, h('form', { method: 'dialog' }, head, ...body)));
+  closeBtn.addEventListener('click', () => dialog.close('cancel'));
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close('cancel'); });
+  return dialog;
 }
 /** Not a submit button: Enter in a form goes to its first submit button, and that has to be the one that does the work. */
 export function cancelButton(): HTMLElement {

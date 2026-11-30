@@ -37,3 +37,58 @@ export function wholeAwareRange(value: number, custom?: SliderRange | null): Sli
   for (let e = lowest; e >= lowest - 4; e--) if (reaches(value, -far, stepAt(e))) return { min: -far, max: far, step: stepAt(e) };
   return { min: -far, max: far, step: stepAt(lowest) };
 }
+
+export type SliderDirection = -1 | 1;
+
+export interface SliderAnimationFrame {
+  /** Keep this unrounded position for the next frame, even when the sheet value hasn't moved. */
+  position: number;
+  value: number;
+  dir: SliderDirection;
+  /** The range has no span to sweep. */
+  done: boolean;
+}
+
+function decimalParts(value: number): { digits: bigint; exponent: number } {
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  const places = mantissa.split('.')[1]?.length ?? 0;
+  return { digits: BigInt(mantissa.replace('.', '')), exponent: Number(exponent) - places };
+}
+
+function sliderStop(position: number, { min, max, step }: SliderRange): number {
+  if (position === min || position === max || !(step > 0) || !Number.isFinite(step)) return position;
+  const offset = position - min;
+  const index = Math.round(Number.isFinite(offset) ? offset / step : (position / 2 - min / 2) / (step / 2));
+  if (!Number.isSafeInteger(index)) return position;
+  // Add min + index × step in decimal so both offset grids and scientific notation produce clean sheet text.
+  const base = decimalParts(min), stride = decimalParts(step);
+  const exponent = Math.min(base.exponent, stride.exponent);
+  const digits = base.digits * 10n ** BigInt(base.exponent - exponent)
+    + BigInt(index) * stride.digits * 10n ** BigInt(stride.exponent - exponent);
+  return Math.max(min, Math.min(max, Number(`${digits}e${exponent}`)));
+}
+
+/** Sweeps between the ends and turns round at each. A 1× sweep takes four seconds. Limit each frame to 50 ms after a stall. */
+export function stepSliderAnimation(position: number, range: SliderRange, dir: SliderDirection, dtSec: number, speed = 1): SliderAnimationFrame {
+  const { min, max } = range;
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) return { position, value: position, dir, done: true };
+  const start = Number.isFinite(position) ? Math.max(min, Math.min(max, position)) : min;
+  const elapsed = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.05)) : 0;
+  const travel = Number.isFinite(speed) && speed > 0 ? (elapsed / 4) * speed : 0;
+  if (!travel) return { position: start, value: sliderStop(start, range), dir, done: false };
+
+  // A range straddling zero can have a span greater than a double can represent.
+  const span = max - min;
+  const unit = Number.isFinite(span) ? (start - min) / span : (start / 2 - min / 2) / (max / 2 - min / 2);
+  // There and back is a cycle of 2. Reduce the distance first, so even a large speed keeps its place in the cycle.
+  let next = (unit + dir * (travel % 2)) % 2;
+  if (next < 0) next += 2;
+  if (next > 1) {
+    next = 2 - next;
+    dir = dir === 1 ? -1 : 1;
+  } else if (next === 1) dir = -1;
+  else if (next === 0) dir = 1;
+  const advanced = next === 0 ? min : next === 1 ? max
+    : Number.isFinite(span) ? min + next * span : min * (1 - next) + max * next;
+  return { position: advanced, value: sliderStop(advanced, range), dir, done: false };
+}

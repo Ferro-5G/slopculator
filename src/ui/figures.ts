@@ -1117,3 +1117,39 @@ export function riemannRuleText(data: RiemannData, rule: RiemannRule): string | 
   if (data.ruleAt !== null) return `${t.slice(0, data.ruleAt)}, ${word}${t.slice(data.ruleAt)}`;
   return null;
 }
+
+const escSvg = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const n1Svg = (v: number) => (Math.round(v * 10) / 10).toString();
+const SVG_BASE = { top: 'hanging', middle: 'central', bottom: 'text-after-edge' } as const;
+
+export function markSvg(m: FigMark): string {
+  switch (m.t) {
+    case 'line': return `<line x1="${n1Svg(m.x1)}" y1="${n1Svg(m.y1)}" x2="${n1Svg(m.x2)}" y2="${n1Svg(m.y2)}" class="fs-${m.tone}" stroke-width="${m.w}"${m.dash ? ` stroke-dasharray="${m.dash.join(' ')}"` : ''}${m.op !== undefined ? ` opacity="${m.op}"` : ''}/>`;
+    case 'path': {
+      if (!m.d) return '';
+      const cls = [m.stroke ? `fs-${m.stroke}` : 'fs-none', m.fill ? `ff-${m.fill}` : 'ff-none'].join(' ');
+      return `<path d="${m.d}" class="${cls}"${m.w ? ` stroke-width="${m.w}"` : ''}${m.fillOp !== undefined ? ` fill-opacity="${m.fillOp}"` : ''}${m.dash ? ` stroke-dasharray="${m.dash.join(' ')}"` : ''}${m.op !== undefined ? ` stroke-opacity="${m.op}"` : ''}/>`;
+    }
+    case 'text': return `<text x="${n1Svg(m.x)}" y="${n1Svg(m.y)}" class="ft ff-${m.tone}${m.math ? ' math' : ''}${m.plate ? ' plate' : ''}" font-size="${m.size}" font-weight="${m.weight}" text-anchor="${m.anchor}" dominant-baseline="${SVG_BASE[m.base]}">${escSvg(m.s)}</text>`;
+    case 'dot': return `<circle cx="${n1Svg(m.x)}" cy="${n1Svg(m.y)}" r="${m.r}" class="fd ff-${m.tone}"/>`;
+  }
+}
+
+/** A scene's wells and marks as SVG, in draw order; a run of marks on one pane shares its clip. */
+export function sceneSvg(id: string, scene: Pick<FigureScene, 'panes' | 'marks'>): string {
+  const safeId = id.replace(/[^A-Za-z0-9_-]/g, '_');
+  const clip = (i: number) => `fc-${safeId}-${i}`;
+  let s = '<defs>' + scene.panes.map((p, i) => `<clipPath id="${clip(i)}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="6"/></clipPath>`).join('') + '</defs>';
+  s += scene.panes.map((p) => `<rect class="fw" x="${p.x + 0.5}" y="${p.y + 0.5}" width="${p.w - 1}" height="${p.h - 1}" rx="6"/>`).join('');
+  let open = -2;
+  for (const m of scene.marks) {
+    if (m.pane !== open) {
+      if (open >= 0) s += '</g>';
+      if (m.pane >= 0) s += `<g clip-path="url(#${clip(m.pane)})">`;
+      open = m.pane;
+    }
+    s += markSvg(m);
+  }
+  if (open >= 0) s += '</g>';
+  return s;
+}

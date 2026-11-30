@@ -4,6 +4,29 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.4.0-alpha] - 2026-11-30
+
+### Math and graphing
+
+- Every slider now has a Play button that sweeps its value back and forth while connected equations and graphs update live. While playing, tap the speed button to cycle through 0.5×, 1×, and 2× speed. Playback runs at half the selected speed when Motion is set to Reduced or Off, or when your system requests reduced motion. You can pause by dragging the slider or editing its line. Undoing, switching sheets, or leaving the tab also pauses playback. Very large or tiny slider bounds now use shorter labels so they stay readable.
+- You can now press on a graphed curve and drag along it to read its coordinates as you go. Tracing now follows the nearest point on the drawn curve, including implicit curves, with a ring in the curve's color and a floating readout that dodges nearby markers. Hovering and dragging both snap to zeros, peaks, valleys, y-intercepts, and intersections on `y = f(x)` curves.
+- Matrix and complex math now keep exact fractions in more places. Floating-point rounding can drift on sensitive matrices like Hilbert matrices and even report a solvable matrix as singular. This release improves `inv` and `A^-1`, extends exact fractions to `linsolve`, `rref`, and complex arithmetic with fraction parts, including integer powers, and adds `hilbert(n)`. When Slopculator solves a matrix in exact fractions, rounding cannot make it look singular. If a matrix exceeds the exact engine's limits, Slopculator falls back to 64-bit math, which can still report a nearly singular matrix as singular. Exact mode shows the fraction within display limits, and Decimal mode rounds only for display. In Exact mode, `det(hilbert(6))` returns `1/186313420339200000`, `inv(hilbert(12))` returns exact integers, and with Complex numbers on, `(2 + 3i)^-5` returns `122/371293 + 597/371293i`.
+- For irrational values like `sin(1)` in radians, Slopculator's interval arithmetic now reaches up to 4096 bits, up from 2000, aiming for 30 proven digits before display rounding. If an operation is unsupported or hits its size, precision, or 40 ms time limit without a usable result, Slopculator falls back to standard 64-bit floating point without a separate indicator. Live graphs use 64-bit math for plotting.
+- Extreme tail probabilities often drop to `0` in floating-point math when the value underflows or gets lost subtracting from `1`. `erf`, `erfc`, `normleft`, `normright`, `normalcdf`, and `normaldist(...).cdf` now use the high-precision engine within its finite input limits, aiming for 30 proven digits before display rounding. `normalcdf(-inf, -40)` and `normalcdf(-1e99, -40)` fall back to 64-bit math. For one-sided extreme tails, use `normleft` or `normright`. For example, with Auto rounding and Percent probabilities off, `normleft(-40)` now displays `3.655893541 × 10⁻³⁵⁰` instead of `0`.
+
+### Web interface
+
+- Updated the web app with an early attempt at a Liquid Glass-style look across cards, graphs, and header buttons when High contrast is off, plus a floating input bar on phones. Fixed CSS backdrop blur missing from production builds in Chromium and Firefox.
+- On phones with WebGL2 and High contrast off, the `Deg | Rad` toggle now has a thumb that tracks your finger when dragged, and the glass Find layout fits above the keyboard with a close button plus filters for functions, actions, and examples.
+- History and sheet dialogs now have a top-right `×` close button, close when you tap outside, and resize to fit above the keyboard on phones.
+- Added a `Long numbers` setting in phone Modes so you can choose `Truncate` or `Show all digits` for long typed numbers on cards.
+- Tightened card spacing, alignment, and phone header fit on narrow screens.
+
+### Security
+
+- Opening, restoring, or importing a sheet now caps it at 500 lines and 20,000 characters per line, limits table size, and clamps restored graph size. JSON sheet imports reject files over 5 MB, and figure SVG clip IDs are now generated internally and sanitized instead of coming from sheet data.
+- Table calculations and certain binomial and special-function loops now respect the calculation time limit. Shared links now also block definitions that match built-in functions in another letter case, constants, or implicit products already used on the sheet.
+
 ## [0.3.1-alpha] - 2026-11-26
 
 - On phones, the top bar floats over the lines with translucent glass buttons and updated icons and spacing, so lines scroll underneath. When added to an iPhone Home Screen, the app runs behind the clock and battery.

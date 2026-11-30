@@ -1,5 +1,5 @@
 // Special functions. Everything here is plain float64, and allocation-free outside the quadrature.
-import { fail, failOverflow } from './errors';
+import { chargeWork, fail, failOverflow } from './errors';
 
 const SQRT_PI = Math.sqrt(Math.PI);
 const SQRT2 = Math.SQRT2;
@@ -255,11 +255,13 @@ export function binomRange(n: number, p: number, a: number, b: number): number {
   const start = Math.min(hi, Math.max(lo, Math.floor((n + 1) * p)));
   let s = binomPdf(n, p, start);
   for (let k = start + 1; k <= hi; k++) {
+    chargeWork(256);
     const t = binomPdf(n, p, k);
     s += t;
     if (t <= s * 1e-17) break;
   }
   for (let k = start - 1; k >= lo; k--) {
+    chargeWork(256);
     const t = binomPdf(n, p, k);
     s += t;
     if (t <= s * 1e-17) break;
@@ -385,6 +387,7 @@ function gammaSeries(a: number, x: number): number {
   let del = 1 / a;
   let sum = del;
   for (let n = 0; n < 100000; n++) {
+    chargeWork(64);
     ap += 1;
     del *= x / ap;
     sum += del;
@@ -400,6 +403,7 @@ function gammaFraction(a: number, x: number): number {
   let d = 1 / b;
   let h = d;
   for (let i = 1; i < 100000; i++) {
+    chargeWork(64);
     const an = -i * (i - a);
     b += 2;
     d = an * d + b;
@@ -439,6 +443,7 @@ function betaFraction(a: number, b: number, x: number): number {
   d = 1 / d;
   let h = d;
   for (let m = 1; m < 100000; m++) {
+    chargeWork(64);
     const m2 = 2 * m;
     let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
     d = 1 + aa * d;

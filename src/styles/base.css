@@ -680,6 +680,10 @@ button {
 :root {
   --pad-h: 264px;
   --kgap: 6px;
+  /* A label in a capsule is padded for what the eye sees: each round end takes this share of the capsule's height
+     out of the space beside the label, so its padding adds it back (padding-inline: calc(10px + 24px *
+     var(--round-end)) for a 24 px capsule). roundEndPadding in src/ui/capsule.ts is the same rule for the apps. */
+  --round-end: calc((4 - pi) / 8);
 }
 
 .pad-main {
@@ -777,6 +781,38 @@ dialog h1[tabindex]:focus-visible {
 
 .help-close:hover {
   background: var(--hover);
+  color: var(--ink);
+}
+
+.dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.dialog-head h2 {
+  margin: 0;
+}
+
+.dialog-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink-2);
+  font: 500 20px/1 var(--sans);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.dialog-close:hover,
+.dialog-close:active {
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
   color: var(--ink);
 }
 
@@ -1146,7 +1182,7 @@ dialog table th {
 
 .reorder-done {
   min-height: 36px;
-  padding: 0 14px;
+  padding: 0 calc(14px + 36px * var(--round-end));
   border: 0;
   border-radius: 999px;
   background: var(--accent);

@@ -16,3 +16,9 @@ export const isWideCanvas = (width: number, height: number, touch: boolean): boo
 export const NARROW_QUERY = `(max-width: ${WIDE_MIN_W - 1}px), (max-height: ${SIDEWAYS_MAX_H}px) and (pointer: coarse)`;
 /** Its opposite: the wide canvas. */
 export const WIDE_QUERY = `(min-width: ${WIDE_MIN_W}px) and (min-height: ${SIDEWAYS_MAX_H + 1}px), (min-width: ${WIDE_MIN_W}px) and (pointer: fine)`;
+/**
+ * The narrowest phone whose header holds Find as a word beside History, once its words are padded for their round
+ * ends; narrower, Find is a magnifier like History's clock. The stylesheet's (max-width: 401px) query in canvas.css
+ * is the same width.
+ */
+export const FIND_WORD_MIN_W = 402;

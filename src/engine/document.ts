@@ -1,5 +1,5 @@
 import { errorSpan, lineWarnings, type LineWarning, type Span } from './diagnostics';
-import { BudgetError, CalcError, EdgeError, OrderError, OverflowError, drawDeadline, errorText, isDrawing, quietSample, varErrorText, withLineBudget, withSheetBudget } from './errors';
+import { BudgetError, CalcError, EdgeError, OrderError, OverflowError, charge, drawDeadline, errorText, isDrawing, quietSample, varErrorText, withLineBudget, withSheetBudget } from './errors';
 import { isHeading, parse, parseSpanned, type Node, type RelOp, type Spanned } from './parser';
 import { isIdentifier } from './lexer';
 import { Env, RESERVED, SETTINGS, compile, settingsKey, type Fn, type Settings } from './evaluator';
@@ -52,6 +52,12 @@ export function cleanSettings(raw: unknown): Required<Settings> {
   return out;
 }
 
+export const MAX_SHEET_ROWS = 500;
+export const MAX_EXPR_LENGTH = 20_000;
+export const MAX_TABLE_COLS = 32;
+export const MAX_TABLE_ROWS = 1000;
+export const MAX_TABLE_CELLS = 5000;
+
 /**
  * A row read back from storage or a file, keeping only fields of the right type, or null when nothing usable is left.
  * Saved sheets can be hand-edited or come from another version, and one bad row must not stop a sheet from opening.
@@ -59,21 +65,25 @@ export function cleanSettings(raw: unknown): Required<Settings> {
  */
 export function cleanRow(raw: unknown): RowInput | null {
   if (!isRecord(raw)) return null;
-  const id = typeof raw.id === 'string' ? raw.id : '';
+  const id = typeof raw.id === 'string' ? raw.id.slice(0, 128) : '';
   const hidden = raw.hidden === true ? { hidden: true } : {};
   if (raw.kind === 'table') {
     if (!Array.isArray(raw.columns)) return null;
-    const columns = raw.columns.filter(isRecord).map((c) => ({
-      header: typeof c.header === 'string' ? c.header : '',
-      cells: Array.isArray(c.cells) ? c.cells.map((x) => (typeof x === 'string' ? x : isFiniteNum(x) ? String(x) : '')) : [],
+    const rawCols = raw.columns.filter(isRecord).slice(0, MAX_TABLE_COLS);
+    const maxCellsPerCol = Math.min(MAX_TABLE_ROWS, Math.max(1, Math.floor(MAX_TABLE_CELLS / Math.max(1, rawCols.length))));
+    const columns = rawCols.map((c) => ({
+      header: typeof c.header === 'string' ? c.header.slice(0, MAX_EXPR_LENGTH) : '',
+      cells: Array.isArray(c.cells)
+        ? c.cells.slice(0, maxCellsPerCol).map((x) => (typeof x === 'string' ? x.slice(0, MAX_EXPR_LENGTH) : isFiniteNum(x) ? String(x) : ''))
+        : [],
     }));
     return columns.length ? { id, kind: 'table', columns, ...hidden } : null;
   }
   if ((raw.kind !== undefined && raw.kind !== 'expr') || typeof raw.text !== 'string') return null;
-  const row: Extract<RowInput, { kind: 'expr' }> = { id, kind: 'expr', text: raw.text, ...hidden };
+  const row: Extract<RowInput, { kind: 'expr' }> = { id, kind: 'expr', text: raw.text.slice(0, MAX_EXPR_LENGTH), ...hidden };
   const d = raw.dist, s = raw.slider;
   if (isRecord(d) && typeof d.cdf === 'boolean') {
-    row.dist = { cdf: d.cdf, min: typeof d.min === 'string' ? d.min : '-inf', max: typeof d.max === 'string' ? d.max : '' };
+    row.dist = { cdf: d.cdf, min: typeof d.min === 'string' ? d.min.slice(0, 256) : '-inf', max: typeof d.max === 'string' ? d.max.slice(0, 256) : '' };
   }
   if (isRecord(s) && isFiniteNum(s.min) && isFiniteNum(s.max) && isFiniteNum(s.step) && s.min < s.max && s.step > 0) {
     row.slider = { min: s.min, max: s.max, step: s.step };
@@ -607,7 +617,7 @@ function trimCells(cells: string[]): string[] {
   return cells.slice(0, end);
 }
 
-const EXACT_SHAPES = new Set(['list', 'point', 'vector', 'matrix']);
+const EXACT_SHAPES = new Set(['list', 'point', 'vector', 'matrix', 'complex']);
 
 function evalExprRow(p: Parsed, env: Env, res: RowResult, dup: (n: string) => boolean, exact: PreciseState, prints: Fingerprints): void {
   const ast = p.ast!;
@@ -801,16 +811,19 @@ function evalTable(row: Extract<RowInput, { kind: 'table' }>, env: Env, res: Row
       // Formulas are opaque here, so noise is judged against the whole column of inputs. All zeros, or none: the old 1.
       const big = firstValues.reduce<number>((m, x) => (x === null ? m : Math.max(m, Math.abs(x))), 0) || 1;
       const vals = firstValues.map((x) => {
+        charge(1);
         if (x === null) return null;
         try {
           const v = f([x]);
           return typeof v === 'number' ? tidy(v, big) : null;
-        } catch {
+        } catch (e) {
+          if (e instanceof BudgetError) throw e;
           return null;
         }
       });
       table.columns.push(summarize(vals, h, true));
     } catch (e) {
+      if (e instanceof BudgetError) throw e;
       table.columns.push({ values: new Array(n).fill(null), computed: true, error: e instanceof Error ? e.message : String(e) });
     }
   }
@@ -840,12 +853,14 @@ function evalTable(row: Extract<RowInput, { kind: 'table' }>, env: Env, res: Row
 
 function evalCells(cells: string[], env: Env, row: number): (number | null)[] {
   return trimCells(cells).map((c) => {
+    charge(1);
     const t = c.trim();
     if (!t) return null;
     try {
       const v = compile(parse(t), env, [], row)([]);
       return typeof v === 'number' ? v : null;
-    } catch {
+    } catch (e) {
+      if (e instanceof BudgetError) throw e;
       return null;
     }
   });

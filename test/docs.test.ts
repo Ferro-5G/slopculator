@@ -27,6 +27,10 @@ describe('the function count', () => {
   it.each(['README.md', 'CHANGELOG.md'])('%s says how many functions there are', (page) => {
     const said = [...readFileSync(join(root, page), 'utf8').matchAll(/\b(\d{3}) functions\b/g)].map((m) => Number(m[1]));
     expect(said.length).toBeGreaterThan(0);
-    expect(new Set(said)).toEqual(new Set([functions().length]));
+    if (page === 'CHANGELOG.md') {
+      expect(said[0]).toBe(functions().length);
+    } else {
+      expect(new Set(said)).toEqual(new Set([functions().length]));
+    }
   });
 });

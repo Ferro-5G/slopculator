@@ -1,5 +1,8 @@
-import { BUILTINS } from '../engine/builtins';
+import { lettersOf } from '../engine/ast';
+import { BUILTINS, CONSTANTS } from '../engine/builtins';
 import { lineDefines, lineName, type RowInput } from '../engine/document';
+import { canonicalName, tokenize } from '../engine/lexer';
+import { anyCase } from '../engine/resolve';
 import { linesLabel } from './document';
 
 /**
@@ -19,9 +22,38 @@ export function sheetNames(rows: readonly RowInput[], lineNames = false): Set<st
 }
 
 /**
+ * All names a shared link must not define on top of an existing sheet: everything the sheet defines, plus any
+ * multi-letter implicit product (like `ab` when `a` and `b` are defined) that an existing line already evaluates.
+ */
+export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false): Set<string> {
+  const taken = sheetNames(rows, lineNames);
+  const known = (p: string) => taken.has(p) || Object.hasOwn(CONSTANTS, p) || p === 'i';
+  const scan = (src: string) => {
+    try {
+      for (const tok of tokenize(src)) {
+        if (tok.type !== 'ident' || tok.value.length < 2 || taken.has(tok.value)) continue;
+        if (lettersOf(tok.value, known)) taken.add(tok.value);
+      }
+    } catch { /* ignore unparseable rows */ }
+  };
+  for (const r of rows) {
+    if (r.kind === 'expr') scan(r.text);
+    else for (const c of r.columns) { scan(c.header); for (const cell of c.cells) scan(cell); }
+  }
+  return taken;
+}
+
+function isReservedLinkName(name: string): boolean {
+  if (name === 'ans' || name === 'i') return true;
+  if (Object.hasOwn(BUILTINS, name) || anyCase(name) !== undefined) return true;
+  const lower = canonicalName(name.toLowerCase());
+  return Object.hasOwn(CONSTANTS, name) || Object.hasOwn(CONSTANTS, lower);
+}
+
+/**
  * The lines a link may add, in order; how many of its non-blank lines were too long or too many; and the names of the
- * ones left out because they define a built-in or a name the sheet already defines. Those would quietly change answers
- * already on the sheet: sqrt(t) = t*100 changes every sqrt, and a second rate = … makes both lines errors.
+ * ones left out because they define a built-in (any case), constant, or a name the sheet already uses. Those would
+ * quietly change answers already on the sheet: sqrt(t) = t*100 or SIN(t) = 0 changes calls, and ab = 99 shadows a·b.
  */
 export function linkLines(asked: string[], taken: ReadonlySet<string> = new Set()): { lines: string[]; dropped: number; clashes: string[] } {
   const wanted = asked.filter((q) => q.trim());
@@ -29,7 +61,7 @@ export function linkLines(asked: string[], taken: ReadonlySet<string> = new Set(
   const clashes: string[] = [];
   const lines = fit.filter((q) => {
     const name = lineDefines(q);
-    const clash = name !== null && (taken.has(name) || Object.hasOwn(BUILTINS, name));
+    const clash = name !== null && (taken.has(name) || isReservedLinkName(name));
     if (clash) clashes.push(name);
     return !clash;
   });

@@ -21,8 +21,8 @@ export function glassCard(p: Palette): { fill: string; edge: string; shadow: str
     };
   }
   return {
-    fill: isBlackSurface(p) ? 'rgba(22, 22, 26, 0.78)' : 'rgba(26, 30, 42, 0.72)',
-    edge: 'rgba(255, 255, 255, 0.09)',
-    shadow: 'inset 0 1px 0 rgba(255,255,255,0.13), 0 4px 14px rgba(0,0,0,0.26)',
+    fill: isBlackSurface(p) ? 'rgba(8, 8, 10, 0.28)' : 'rgba(10, 12, 18, 0.28)',
+    edge: isBlackSurface(p) ? 'rgba(255, 255, 255, 0.13)' : 'rgba(255, 255, 255, 0.14)',
+    shadow: 'inset 0 1px 0 rgba(255,255,255,0.20), inset 0 -0.5px 0 rgba(255,255,255,0.05), 0 8px 24px rgba(0,0,0,0.38)',
   };
 }

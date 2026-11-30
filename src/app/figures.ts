@@ -3,9 +3,10 @@
 // block's corner (src/ui/blockcontrols.ts), and takes the handles' drags and arrow keys.
 import { blockControls, figureControls, viewOf, type ChoiceControl } from '../ui/blockcontrols';
 import {
-  dragHandle, figureData, figureKind, figureLabel, figureQuiet, figureScene, figureSize, handleAt, HANDLE_HIT, HANDLE_R, holdFigure, nudgeHandle, pairedRows, riemannRuleText,
-  type FigHandle, type FigMark, type FigureData, type FigureEdit, type FigureHold, type FigureKind, type FigureScene, type NudgeKey,
+  dragHandle, figureData, figureKind, figureLabel, figureQuiet, figureScene, figureSize, handleAt, HANDLE_HIT, HANDLE_R, holdFigure, markSvg, nudgeHandle, pairedRows, riemannRuleText, sceneSvg,
+  type FigHandle, type FigureData, type FigureEdit, type FigureHold, type FigureKind, type FigureScene, type NudgeKey,
 } from '../ui/figures';
+export { markSvg, sceneSvg };
 import { rowReadouts, type Readout } from '../ui/readouts';
 import type { Size } from '../ui/canvas';
 import type { Row } from './docmodel';
@@ -18,6 +19,7 @@ export const NS = 'http://www.w3.org/2000/svg';
 
 interface Fig {
   id: string;
+  clipId: string;
   kind: FigureKind;
   host: HTMLElement;
   svg: SVGSVGElement;
@@ -105,6 +107,8 @@ export function apply(edits: readonly FigureEdit[], ownId: string): void {
 
 export const KEYS: Record<string, NudgeKey> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
+let figSeq = 0;
+
 function makeFig(id: string, kind: FigureKind): Fig {
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('class', 'cv-fig-svg');
@@ -114,7 +118,7 @@ function makeFig(id: string, kind: FigureKind): Fig {
   svg.append(marks, handles);
   const readouts = h('div', { class: 'cv-readouts' });
   const host = h('div', { class: `cv-fig cv-fig-${kind}`, role: 'img' }, svg, readouts);
-  const f: Fig = { id, kind, host, svg, marks, handles, handleEls: new Map(), readouts, rule: null, data: null, scene: null, size: { w: 0, h: 0 }, hold: null, active: null };
+  const f: Fig = { id, clipId: `f${++figSeq}`, kind, host, svg, marks, handles, handleEls: new Map(), readouts, rule: null, data: null, scene: null, size: { w: 0, h: 0 }, hold: null, active: null };
   // A press near a handle takes it; anywhere else the press is the block's (a click edits it, a drag moves it).
   const local = (e: PointerEvent) => {
     const r = svg.getBoundingClientRect(), s = r.width / (f.size.w || 1);
@@ -180,40 +184,7 @@ function handleEl(f: Fig, hid: string): SVGGElement {
   return g;
 }
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const n1 = (v: number) => (Math.round(v * 10) / 10).toString();
-const BASE = { top: 'hanging', middle: 'central', bottom: 'text-after-edge' } as const;
-
-export function markSvg(m: FigMark): string {
-  switch (m.t) {
-    case 'line': return `<line x1="${n1(m.x1)}" y1="${n1(m.y1)}" x2="${n1(m.x2)}" y2="${n1(m.y2)}" class="fs-${m.tone}" stroke-width="${m.w}"${m.dash ? ` stroke-dasharray="${m.dash.join(' ')}"` : ''}${m.op !== undefined ? ` opacity="${m.op}"` : ''}/>`;
-    case 'path': {
-      if (!m.d) return '';
-      const cls = [m.stroke ? `fs-${m.stroke}` : 'fs-none', m.fill ? `ff-${m.fill}` : 'ff-none'].join(' ');
-      return `<path d="${m.d}" class="${cls}"${m.w ? ` stroke-width="${m.w}"` : ''}${m.fillOp !== undefined ? ` fill-opacity="${m.fillOp}"` : ''}${m.dash ? ` stroke-dasharray="${m.dash.join(' ')}"` : ''}${m.op !== undefined ? ` stroke-opacity="${m.op}"` : ''}/>`;
-    }
-    case 'text': return `<text x="${n1(m.x)}" y="${n1(m.y)}" class="ft ff-${m.tone}${m.math ? ' math' : ''}${m.plate ? ' plate' : ''}" font-size="${m.size}" font-weight="${m.weight}" text-anchor="${m.anchor}" dominant-baseline="${BASE[m.base]}">${esc(m.s)}</text>`;
-    case 'dot': return `<circle cx="${n1(m.x)}" cy="${n1(m.y)}" r="${m.r}" class="fd ff-${m.tone}"/>`;
-  }
-}
-
-/** A scene's wells and marks as SVG, in draw order; a run of marks on one pane shares its clip. */
-export function sceneSvg(id: string, scene: Pick<FigureScene, 'panes' | 'marks'>): string {
-  const clip = (i: number) => `fc-${id}-${i}`;
-  let s = '<defs>' + scene.panes.map((p, i) => `<clipPath id="${clip(i)}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="6"/></clipPath>`).join('') + '</defs>';
-  s += scene.panes.map((p) => `<rect class="fw" x="${p.x + 0.5}" y="${p.y + 0.5}" width="${p.w - 1}" height="${p.h - 1}" rx="6"/>`).join('');
-  let open = -2;
-  for (const m of scene.marks) {
-    if (m.pane !== open) {
-      if (open >= 0) s += '</g>';
-      if (m.pane >= 0) s += `<g clip-path="url(#${clip(m.pane)})">`;
-      open = m.pane;
-    }
-    s += markSvg(m);
-  }
-  if (open >= 0) s += '</g>';
-  return s;
-}
 
 /** Puts a handle's element where the scene says, for screen readers too. */
 export function placeHandle(g: SVGGElement, hd: FigHandle, active: boolean): void {
@@ -254,7 +225,7 @@ function draw(f: Fig): void {
   f.svg.setAttribute('viewBox', `0 0 ${w} ${hh}`);
   f.svg.setAttribute('width', String(w));
   f.svg.setAttribute('height', String(hh));
-  f.marks.innerHTML = sceneSvg(f.id, scene);
+  f.marks.innerHTML = sceneSvg(f.clipId, scene);
   const seen = new Set<string>();
   for (const hd of scene.handles) {
     const g = handleEl(f, hd.id);

@@ -51,7 +51,7 @@ stateDiagram-v2
 
 Writers:
 - `wholeAwareRange(value, row.slider)` computes automatic bounds from the current number.
-- `syncSlider` ([src/app/lineoutput.ts](../src/app/lineoutput.ts)) and `syncGraphSliders` ([src/app/graphpane.ts](../src/app/graphpane.ts)) both skip `fitRange` while `document.activeElement === range`, updating only `--p` track fill and value readout until release.
+- `syncSlider` ([src/app/lineoutput.ts](../src/app/lineoutput.ts)) and `syncGraphSliders` ([src/app/graphpane.ts](../src/app/graphpane.ts)) both skip `fitRange` while `document.activeElement === range`, updating only `--p` track fill and value readout until release. During playback (`src/app/sliderplay.ts`) they fit to the range Play captured instead, focused or not.
 - `endDragOnRelease` batches drag edits into one `UndoStack` entry via `valueDrag` ([src/ui/undo.ts](../src/ui/undo.ts)).
 
 Guarded bad paths:

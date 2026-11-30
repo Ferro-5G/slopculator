@@ -14,6 +14,7 @@ import { store, KEYS } from './persistence';
 import { coarse, narrow, kb } from './platform';
 import { focusRow, views } from './rowviews';
 import { activeId, doc, rowIndex, results, currentResults, sheetChanged } from './sheet';
+import { playbackRange, sliderPlayback } from './sliderplay';
 import { setView, graphOn } from './shell';
 import { curveColors, themeIsLight } from './theme';
 import { showToast } from './toast';
@@ -54,7 +55,7 @@ let graphSliderKey = '';
 /** Rebuilt only when the set changes, so a drag in progress keeps its thumb. */
 export function syncGraphSliders(): void {
   const items = slidersOnGraph(doc.rows, results);
-  const key = items.map((i) => i.row.id).join('|');
+  const key = JSON.stringify(items.map(({ row, name }) => [row.id, name]));
   graphSliders.hidden = !items.length;
   if (key !== graphSliderKey) {
     graphSliderKey = key;
@@ -68,21 +69,23 @@ export function syncGraphSliders(): void {
         sheetChanged();
       });
       endDragOnRelease(range);
-      return h('label', { class: 'gs-row' }, h('span', { class: 'gs-name' }, name), range, out);
+      const track = h('div', { class: 'slider-track' }, range, sliderPlayback(row.id, name, range));
+      return h('div', { class: 'gs-row' }, h('span', { class: 'gs-name' }, name), track, out);
     }));
   }
   for (const { row, value } of items) {
     // Escaped: an id comes from whatever file was imported, and a quote in it made this throw on every render.
     const range = graphSliders.querySelector<HTMLInputElement>(`input[data-row="${CSS.escape(row.id)}"]`);
     if (!range) continue;
-    (range.nextElementSibling as HTMLElement).textContent = String(Number(value.toPrecision(6)));
+    range.closest('.gs-row')!.querySelector('output')!.textContent = String(Number(value.toPrecision(6)));
     // Hold the slider's ends and step while focused (dragged or moved with keys) so the track never shifts under the pointer.
-    if (document.activeElement === range) {
+    const playing = playbackRange(row.id);
+    if (document.activeElement === range && !playing) {
       paintRange(range);
       continue;
     }
-    const rg = wholeAwareRange(value, row.slider);
-    fitRange(range, rg, value);
+    const rg = playing ?? wholeAwareRange(value, row.slider);
+    fitRange(range, rg, value, !!playing);
   }
 }
 let curvesSeen: Set<string> | null = null;

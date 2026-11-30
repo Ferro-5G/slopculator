@@ -1,5 +1,6 @@
 import modernCss from '../styles/modern.css?inline';
 import canvasCss from '../styles/canvas.css?inline';
+import glassCss from '../styles/glass.css?inline';
 import { type AppearanceChoice, appearancePatch, appearanceOf, GRAPH_RATE_NAMES, GRAPH_RATE_NOTE, graphFrameGap, type GraphRatePref, MOTION_NAMES, type MotionPref, type WebTheme, themeOfChoice, luminance, contrast, atLeast, type ThemeValue } from '../ui/appearance';
 import { tabHues } from '../ui/palettes';
 import { CURVES } from '../ui/document';
@@ -13,6 +14,7 @@ import { dark } from './platform';
 import { SLIDERS_ICON, headPill, refitBar } from './settings';
 import { doc, saveSoon, recompute } from './sheet';
 import { settleMotions } from './motion';
+import { syncLiquidGlass } from './liquidglass';
 
 const lookSheet = document.createElement('style');
 // A content security policy can authorize the packaged styles by nonce. The runtime look needs the same nonce,
@@ -61,6 +63,7 @@ function applyMotion(): void {
   if (motion !== 'full') settleMotions();
   graph.frameGap = graphFrameGap(doc.ui.graphRate);
   rateSel.value = doc.ui.graphRate ?? 'high';
+  syncLiquidGlass();
 }
 
 const deviceSlot = h('div', { class: 'device-slot' });
@@ -112,18 +115,14 @@ export function applyTheme(): void {
   document.documentElement.toggleAttribute('data-glow', !appearanceOf(doc.ui).contrast);
   document.documentElement.removeAttribute('data-keyglow');
   document.documentElement.dataset.look = 'modern';
-  lookSheet.textContent = modernCss + canvasCss;
+  lookSheet.textContent = modernCss + canvasCss + glassCss;
   applyMotion();
   syncSheetTitle();
   const cs = getComputedStyle(document.documentElement);
   curveColors = Array.from({ length: CURVES }, (_, i) => cs.getPropertyValue(`--curve-${i + 1}`).trim());
   syncTabColors();
-  // Browser chrome and standalone status bars match the top canvas surface, not the lighter card fill.
-  const chromeBg = theme === 'ink'
-    ? '#06070c'
-    : theme === 'paper'
-      ? '#f3f5f9'
-      : cs.getPropertyValue('--bg').trim();
+  // Browser chrome and standalone status bars read the active theme's unified ground token.
+  const chromeBg = cs.getPropertyValue('--surface-ground').trim() || cs.getPropertyValue('--bg').trim();
   const metas = [...document.querySelectorAll<HTMLMetaElement>('meta[name=theme-color]')];
   const meta = metas[0] ?? h('meta', { name: 'theme-color' });
   if (!meta.isConnected) document.head.append(meta);
@@ -134,6 +133,7 @@ export function applyTheme(): void {
   recompute();
   fitKeyLabels();
   refitBar();
+  syncLiquidGlass();
 }
 
 /** Any CSS colour as #rrggbb, read back from the browser; null for one that isn't a plain colour. */

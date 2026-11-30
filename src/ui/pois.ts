@@ -78,3 +78,67 @@ export function findMarks(curves: MarkCurve[], xs: number[], yr: number, yInt: b
 export function markText(m: Mark, num: (v: number) => string): string {
   return `${m.kind} (${num(m.x)}, ${num(m.y)})`;
 }
+
+type TracePoint = readonly [px: number, py: number];
+
+export interface TraceCurve {
+  rowId: string;
+  runs: readonly (readonly TracePoint[])[];
+  /** Independent contour segments packed as x0, y0, x1, y1, in CSS pixels. */
+  segments?: readonly Float32Array[];
+}
+
+export interface TraceTarget {
+  px: number;
+  py: number;
+  rowId?: string;
+  mark?: Mark;
+}
+
+/** Prefer an exact mark within markRadius (default 14px), then the nearest point on a plotted run within curveRadius (default 16px). */
+export function findTraceTarget(
+  px: number,
+  py: number,
+  marks: readonly Mark[],
+  curves: readonly TraceCurve[],
+  project: (x: number, y: number) => TracePoint,
+  radii?: { mark?: number; curve?: number },
+): TraceTarget | null {
+  const markRadius = radii?.mark ?? 14;
+  const curveRadius = radii?.curve ?? 16;
+  let hit: TraceTarget | null = null;
+  let distance = markRadius ** 2;
+  for (const mark of marks) {
+    const [mx, my] = project(mark.x, mark.y);
+    const d = (mx - px) ** 2 + (my - py) ** 2;
+    if (d <= distance && (!hit || d < distance)) {
+      hit = { px: mx, py: my, rowId: mark.rowId, mark };
+      distance = d;
+    }
+  }
+  if (hit) return hit;
+
+  distance = curveRadius ** 2;
+  const testSegment = (rowId: string, ax: number, ay: number, bx: number, by: number) => {
+    if (Math.max(ax, bx) < px - curveRadius || Math.min(ax, bx) > px + curveRadius || Math.max(ay, by) < py - curveRadius || Math.min(ay, by) > py + curveRadius) return;
+    const dx = bx - ax, dy = by - ay;
+    const lengthSq = dx * dx + dy * dy;
+    const t = lengthSq ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq)) : 0;
+    const x = ax + t * dx, y = ay + t * dy;
+    const d = (x - px) ** 2 + (y - py) ** 2;
+    if (d <= distance && (!hit || d < distance)) {
+      hit = { px: x, py: y, rowId };
+      distance = d;
+    }
+  };
+  for (const { rowId, runs, segments = [] } of curves) {
+    for (const run of runs) {
+      if (run.length === 1) testSegment(rowId, ...run[0], ...run[0]);
+      for (let i = 1; i < run.length; i++) testSegment(rowId, ...run[i - 1], ...run[i]);
+    }
+    for (const segs of segments) {
+      for (let i = 0; i + 3 < segs.length; i += 4) testSegment(rowId, segs[i], segs[i + 1], segs[i + 2], segs[i + 3]);
+    }
+  }
+  return hit;
+}

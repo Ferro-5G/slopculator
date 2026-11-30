@@ -39,7 +39,7 @@ export interface CascadeOptions {
 
 /** A phone's column. `width` is the platform's: its column, less the margin and the room on the right. */
 export const CASCADE_PHONE: Omit<CascadeOptions, 'width'> = {
-  margin: 34, step: 40, maxDepth: 3, minW: 132, sliderMax: 0.7, gap: 12, tagGap: 34, laneGap: 12, inset: 24, clear: 10, marginStep: 7,
+  margin: 18, step: 24, maxDepth: 2, minW: 132, sliderMax: 0.7, gap: 12, tagGap: 34, laneGap: 10, inset: 16, clear: 8, marginStep: 5,
 };
 
 /** A block in the column, in the column's order. `w`: as wide as its line would be with room to spare. */
@@ -321,7 +321,7 @@ function routeOnce(rects: ReadonlyMap<string, Rect>, wires: readonly Wire[], opt
   const laneOf = gutterLanes(margin.map((m) => ({ from: String(m.fy), to: String(m.ty), name: m.key })), order);
   for (const m of margin) {
     const lane = laneOf.get(wireKey({ from: String(m.fy), to: String(m.ty) })) ?? 0;
-    const lx = Math.max(2, opts.margin - 10 - lane * opts.marginStep);
+    const lx = Math.max(2, opts.margin - Math.min(10, Math.round(opts.margin * 0.45)) - lane * opts.marginStep);
     out.set(m.key, { kind: 'margin', lane, points: [{ x: m.a.x, y: m.fy }, { x: lx, y: m.fy }, { x: lx, y: m.ty }, { x: m.b.x, y: m.ty }] });
   }
   return { routes: out, ends, passedLeft };

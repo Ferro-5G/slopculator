@@ -1,4 +1,4 @@
-import { cleanRow, cleanSettings, type RowInput, type RowResult } from '../engine/document';
+import { cleanRow, cleanSettings, MAX_SHEET_ROWS, type RowInput, type RowResult } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
 import { plainNumber, plainValue, type DisplayOpts } from '../engine/format';
 import { isUnit, otherUnit } from '../engine/units';
@@ -93,6 +93,7 @@ function cleanDisplay(raw: unknown): DisplayOpts {
     exact: bool(dis.exact, false),
     percent: bool(dis.percent, false),
     ...(typeof dis.fullDigits === 'boolean' ? { fullDigits: dis.fullDigits } : {}),
+    ...(typeof dis.fullInput === 'boolean' ? { fullInput: dis.fullInput } : {}),
   };
 }
 
@@ -111,13 +112,18 @@ export function cleanSheetView(raw: Record<string, unknown>): SheetView {
 }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e7;
+const MAX_BLOCK_W = 4096;
+const MAX_BLOCK_H = 4096;
+const MAX_NOTE_LENGTH = 2000;
 function cleanPoint(raw: unknown): { x: number; y: number } | null {
   const p = asObject(raw);
   return finite(p.x) && finite(p.y) ? { x: p.x, y: p.y } : null;
 }
 function cleanBlockRect(raw: unknown): { x: number; y: number; w: number; h: number } | null {
   const p = cleanPoint(raw), r = asObject(raw);
-  return p && finite(r.w) && finite(r.h) && r.w >= 80 && r.h >= 60 ? { ...p, w: r.w, h: r.h } : null;
+  return p && finite(r.w) && finite(r.h) && r.w >= 80 && r.h >= 60
+    ? { ...p, w: Math.min(r.w, MAX_BLOCK_W), h: Math.min(r.h, MAX_BLOCK_H) }
+    : null;
 }
 
 /**
@@ -152,7 +158,7 @@ export function cleanAppearance(raw: Record<string, unknown>): AppearancePrefs {
 }
 
 export function cleanBody<R extends DocRow>(raw: Record<string, unknown>, newId: () => string, blankRow: () => R): DocBody<R> {
-  const inputs: unknown[] = Array.isArray(raw.rows) ? raw.rows : [];
+  const inputs: unknown[] = Array.isArray(raw.rows) ? raw.rows.slice(0, MAX_SHEET_ROWS) : [];
   const known = new Set(inputs.map((r) => asObject(r).id).filter((id): id is string => typeof id === 'string'));
   const seen = new Set<string>();
   const rows: R[] = [];
@@ -167,7 +173,7 @@ export function cleanBody<R extends DocRow>(raw: Record<string, unknown>, newId:
     const stored = asObject(r);
     const { color, note } = stored;
     const at = cleanPoint(stored.at);
-    rows.push({ ...row, color: Number.isInteger(color) && (color as number) >= 0 ? (color as number) : k, ...(typeof note === 'string' ? { note } : {}), ...(at ? { at } : {}), ...(stored.example === true ? { example: true } : {}), ...(stored.open === true ? { open: true } : {}), ...(stored.view === 'numbers' ? { view: 'numbers' } : {}) } as R);
+    rows.push({ ...row, color: Number.isInteger(color) && (color as number) >= 0 ? (color as number) : k, ...(typeof note === 'string' ? { note: note.slice(0, MAX_NOTE_LENGTH) } : {}), ...(at ? { at } : {}), ...(stored.example === true ? { example: true } : {}), ...(stored.open === true ? { open: true } : {}), ...(stored.view === 'numbers' ? { view: 'numbers' } : {}) } as R);
   }
   return { rows: rows.length ? rows : [blankRow()], settings: cleanSettings(raw.settings), display: cleanDisplay(raw.display) };
 }

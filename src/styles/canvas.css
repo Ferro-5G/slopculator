@@ -39,7 +39,7 @@
   --cv-sky: color-mix(in srgb, var(--cv-accent) 55%, #58c4f5);
   --cv-iris: color-mix(in srgb, var(--cv-accent) 55%, #8e7bff);
   --cv-wire: color-mix(in srgb, var(--ink-3) 54%, var(--bg));
-  --cv-gutter: 34px;
+  --cv-gutter: 18px;
   /* One corner radius for blocks, the graph and the composer (CASCADE_RADIUS in src/ui/cascade.ts). */
   --cv-radius: 22px;
   --cv-comp-r: 24px;
@@ -581,7 +581,7 @@
   padding: 0;
 }
 .canvas-ui .rows > .row.blk-slider .slider-row {
-  grid-template-columns: auto 1fr auto auto 3ch;
+  grid-template-columns: auto 1fr auto auto auto 4ch;
   gap: 14px;
   padding: 0;
 }
@@ -718,7 +718,7 @@
 }
 .canvas-ui .edit-pin-tag {
   flex: none;
-  padding: 2px 7px;
+  padding: 2px calc(7px + (1lh + 4px) * var(--round-end));
   border-radius: 999px;
   background: color-mix(in srgb, var(--cv-accent) 22%, transparent);
   color: var(--cv-accent);
@@ -942,7 +942,7 @@
 .canvas-ui .blk-unpin {
   flex: none;
   height: 22px;
-  padding: 0 8px;
+  padding: 0 calc(8px + 22px * var(--round-end));
   border-radius: 999px;
   border: 1px solid var(--cv-edge-2);
   background: color-mix(in srgb, var(--cv-block) 88%, transparent);
@@ -1094,7 +1094,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 10px 0 9px;
+  /* The dot on the left sits concentric with its end; the name on the right gets the round end back. */
+  padding: 0 calc(10px + 24px * var(--round-end)) 0 9px;
   border-radius: 999px;
   background: var(--bg);
   border: 1px solid var(--cv-edge-2);
@@ -1401,7 +1402,7 @@
 .canvas-ui .rail-count {
   min-width: 20px;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 calc(6px + 18px * var(--round-end));
   border-radius: 999px;
   display: inline-grid;
   place-items: center;
@@ -1503,7 +1504,7 @@
 }
 .canvas-ui .rail-meta.kind {
   font: 500 11.5px/1 var(--sans);
-  padding: 3px 7px;
+  padding: 3px calc(7px + (1lh + 6px) * var(--round-end));
   border-radius: 999px;
   color: var(--ink-3);
   background: color-mix(in srgb, var(--ink) 6%, transparent);
@@ -1622,7 +1623,7 @@
   width: auto;
   height: 28px;
   min-height: 0;
-  padding: 0 10px;
+  padding: 0 calc(10px + 28px * var(--round-end));
   border-radius: 999px;
   border: 1px solid var(--cv-edge);
   background: transparent;
@@ -1674,7 +1675,7 @@
   height: 28px;
   min-height: 0;
   width: auto;
-  padding: 0 9px;
+  padding: 0 calc(9px + 28px * var(--round-end));
   border-radius: 999px;
   background: var(--cv-block);
   border: 1px solid transparent;
@@ -1804,23 +1805,7 @@
 .canvas-ui .composer[data-state='ok']::before {
   background: color-mix(in srgb, var(--cv-accent) 44%, var(--cv-edge-2));
 }
-/* With Aurora Glow off, the composer keeps a clean static accent border; Aurora Glow (:root[data-glow]) turns on the
-   conic light rim and radial halo. */
-:root[data-glow] .canvas-ui .composer[data-state='ok']::after {
-  opacity: 1;
-  animation: cv-sheen 0.7s cubic-bezier(0.22, 1, 0.36, 1) 1;
-}
-:root[data-glow] .canvas-ui .composer[data-state='ok'] {
-  animation: cv-orbit 9s cubic-bezier(0.45, 0, 0.55, 1) 0.7s 1 both;
-}
-@keyframes cv-sheen {
-  from {
-    --cv-ang: 0deg;
-  }
-  to {
-    --cv-ang: 360deg;
-  }
-}
+/* Aurora Glow (:root[data-glow]) drives the composer's conic rim and halo in the unified Aurora block below. */
 .canvas-ui .composer[data-state='err']::before {
   background: color-mix(in srgb, var(--err) 45%, var(--cv-edge-2));
 }
@@ -1965,7 +1950,7 @@
 }
 .canvas-ui .warn-line .fix {
   flex: none;
-  padding: 4px 10px;
+  padding: 4px calc(10px + (1lh + 10px) * var(--round-end));
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--warn) 48%, transparent);
   background: color-mix(in srgb, var(--warn) 18%, transparent);
@@ -2402,7 +2387,7 @@
   }
   .canvas-ui .deck-pad {
     height: 27px;
-    padding: 0 8px;
+    padding: 0 calc(8px + 27px * var(--round-end));
     font-size: 12px;
   }
   .canvas-ui .composer-tabs {
@@ -2551,22 +2536,22 @@
     align-items: flex-start;
     /* Cascade sets each block's gap above it, its step right and its width (src/app/canvas.ts). */
     gap: 0;
-    padding: 36px 12px 10px var(--cv-gutter);
+    padding: 36px var(--cv-gutter) 72px var(--cv-gutter);
     transform: none !important;
   }
-  /* Only feather an edge when real blocks extend past it; keep the fade tight to the edge so visible cards and the
-     example graph never get sliced off at rest. */
-  .canvas-ui .cv-narrow > .rows.fade-top {
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgb(0 0 0 / 0.55) 7px, #000 18px, #000 100%);
-    mask-image: linear-gradient(to bottom, transparent 0, rgb(0 0 0 / 0.55) 7px, #000 18px, #000 100%);
+  /* Float the composer dock over the bottom of the scrolling canvas so dots, glow, and blocks blur behind it like iOS. */
+  .canvas-ui .composer-dock {
+    margin-top: -61px;
+    background: transparent;
+    pointer-events: none;
   }
-  .canvas-ui .cv-narrow > .rows.fade-bottom {
-    -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), rgb(0 0 0 / 0.55) calc(100% - 7px), transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), rgb(0 0 0 / 0.55) calc(100% - 7px), transparent 100%);
+  .canvas-ui .composer-dock > * {
+    pointer-events: auto;
   }
-  .canvas-ui .cv-narrow > .rows.fade-top.fade-bottom {
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgb(0 0 0 / 0.55) 7px, #000 18px, #000 calc(100% - 18px), rgb(0 0 0 / 0.55) calc(100% - 7px), transparent 100%);
-    mask-image: linear-gradient(to bottom, transparent 0, rgb(0 0 0 / 0.55) 7px, #000 18px, #000 calc(100% - 18px), rgb(0 0 0 / 0.55) calc(100% - 7px), transparent 100%);
+  /* Keep .rows unmasked on mobile WebKit: -webkit-mask-image on a scroll container flattens child layers and strips
+     backdrop-filter blur from every card the moment scrolling begins. Promote narrow cards to GPU layers so blur stays live in motion. */
+  .canvas-ui .cv-narrow > .rows > :is(.row.blk, .blk-graph, .blk-example-graph, .blk-psych) {
+    transform: translateZ(0);
   }
   /* Blocks as the phone app's Block.tsx sets them in its column: a line 20 pt with 16 pt either side; a curve a little
      more on the left for its pen's bar; a value its question 17 pt, its answer 25 pt, and only as wide as they are
@@ -2601,6 +2586,27 @@
   .canvas-ui .cv-narrow > .rows > .row.blk-value .tex,
   .canvas-ui .cv-narrow > .rows > .row.blk-value .expr {
     font-size: 17px;
+  }
+  /* Long typed numbers on blocks: truncate cleanly with an ellipsis by default, or wrap every digit when Show all digits is on. */
+  .canvas-ui:not([data-full-input]) .cv-narrow > .rows > .row.blk:not(.blk-slider, .blk-figure) .line > .src {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .canvas-ui:not([data-full-input]) .cv-narrow > .rows > .row.blk:not(.blk-slider, .blk-figure) .tex {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .canvas-ui[data-full-input] .cv-narrow > .rows > .row.blk:not(.blk-slider, .blk-figure) .line > .src,
+  .canvas-ui[data-full-input] .cv-narrow > .rows > .row.blk:not(.blk-slider, .blk-figure) .tex {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-all;
   }
   .canvas-ui .cv-narrow > .rows > .row.blk-value .out,
   .canvas-ui .cv-narrow > .rows > .row.blk-value .out .result {
@@ -2649,9 +2655,23 @@
     gap: 6px 10px;
   }
   .canvas-ui .cv-narrow > .rows > .row.blk-slider .line {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
     max-width: 100%;
+    overflow: hidden;
     padding-right: 0.4ch;
+  }
+  .canvas-ui .cv-narrow > .rows > .row.blk-slider .line > .src,
+  .canvas-ui .cv-narrow > .rows > .row.blk-slider .tex,
+  .canvas-ui .cv-narrow > .rows > .row.blk-slider .tex .katex {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .canvas-ui .cv-narrow > .rows > .row.blk-slider .slider-row .lim {
+    max-width: 7.5ch;
   }
   .canvas-ui .cv-narrow > .rows > .row.blk-slider .extra {
     flex: 1 1 110px;
@@ -2714,7 +2734,7 @@
   .canvas-ui .mob-act {
     flex: none;
     height: 32px;
-    padding: 0 12px;
+    padding: 0 calc(12px + 32px * var(--round-end));
     border-radius: 999px;
     border: 1px solid var(--cv-edge-2);
     background: var(--cv-block);
@@ -2759,7 +2779,7 @@
   }
   .canvas-ui .deck-pad {
     height: 27px;
-    padding: 0 8px;
+    padding: 0 calc(8px + 27px * var(--round-end));
     font-size: 12px;
   }
   #app.canvas-ui .keypad .deck-bar .deck-pad {
@@ -3105,6 +3125,7 @@
   .canvas-ui .main > .left .composer-dock {
     grid-column: 1;
     grid-row: 3;
+    margin-top: 0;
     padding-right: 10px;
     padding-bottom: max(5px, env(safe-area-inset-bottom, 0px));
   }
@@ -3309,7 +3330,7 @@
     height: calc(46px + env(safe-area-inset-top, 0px));
   }
   .canvas-ui .cv-narrow > .rows {
-    padding: 32px 12px 8px var(--cv-gutter);
+    padding: 32px var(--cv-gutter) 64px var(--cv-gutter);
   }
   .canvas-ui .cv-narrow > .rows:not(.has-example) {
     padding-top: 12px;
@@ -3332,6 +3353,7 @@
     height: clamp(108px, 17dvh, 144px);
   }
   .canvas-ui .composer-dock {
+    margin-top: -53px;
     padding-top: 2px;
     padding-bottom: 3px;
   }
@@ -3355,9 +3377,10 @@
   }
 }
 
-/* Below 390 px the bar can't hold Find's word beside History, so Find turns into a magnifier the size of History's
-   clock, and the gaps tighten. */
-@media (max-width: 389px) {
+/* Below 402 px the bar can't hold Find's word beside History once the words get their round ends back (design
+   principle 8), so Find turns into a magnifier the size of History's clock, and the gaps tighten. The apps switch at the
+   same width (phoneHeaderLayout in src/ui/phoneheader.ts). */
+@media (max-width: 401px) {
   #app.canvas-ui .left > .modebar,
   #app.canvas-ui .left > .modebar .head-pill {
     gap: 4px;
@@ -3470,8 +3493,12 @@
   .canvas-ui .cv-narrow > .rows > .row.blk-slider .slider-row :is(.step-label, .lim.step) {
     display: none;
   }
+  /* Only reserve room during playback, or until a thumb press that paused it ends. */
+  .canvas-ui .cv-narrow > .rows > .row.blk-slider .slider-speed-slot:has(> .slider-speed[hidden]):not(.held) {
+    display: none;
+  }
   .canvas-ui .cv-narrow > .rows > .row.blk-slider .slider-row {
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: auto 1fr auto auto;
   }
 }
 .canvas-ui .composer-enter .kl {
@@ -4154,7 +4181,7 @@ dialog.mx .mx-stepper button:disabled {
   font-variant-numeric: tabular-nums;
 }
 dialog.mx .mx-dims {
-  padding: 3px 8px;
+  padding: 3px calc(8px + (1lh + 6px) * var(--round-end));
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
@@ -4331,7 +4358,7 @@ dialog.mx .mx-dims {
 }
 .mx-meta {
   margin-left: auto;
-  padding: 2px 8px;
+  padding: 2px calc(8px + (1lh + 4px) * var(--round-end));
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
@@ -4595,33 +4622,31 @@ dialog.examples-dialog .sc-lines {
     padding: 1.5px;
     border-radius: calc(var(--cv-comp-r) + 1.5px);
   }
-  --lg-fill: rgba(24, 28, 42, 0.56);
-  --lg-fill-strong: rgba(14, 17, 26, 0.76);
+  --lg-fill: var(--surface-glass);
+  --lg-fill-strong: var(--surface-menu);
   --lg-rim: inset 0 1px 0.5px rgba(255, 255, 255, 0.24), inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.08), inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
   --lg-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);
 
-  /* Clean obsidian dark canvas at rest; Aurora Glow adds the deck-reactive atmosphere only when toggled on. */
-  &[data-theme='ink'],
-  &[data-theme='ink'] body,
-  &[data-theme='ink'] .canvas-ui .main > .left {
-    background-color: #06070c;
+  /* Clean obsidian/OLED dark canvas at rest; Aurora Glow adds the deck-reactive atmosphere only when toggled on. */
+  &:is([data-theme='ink'], [data-theme='oled']),
+  &:is([data-theme='ink'], [data-theme='oled']) body,
+  &:is([data-theme='ink'], [data-theme='oled']) .canvas-ui .main > .left {
+    background-color: var(--surface-ground);
   }
-  &[data-theme='ink'] .canvas-ui .tape.cv-viewport {
-    background-color: #06070c;
-    --cv-dot: rgba(190, 210, 255, 0.13);
-  }
-  &[data-theme='oled'] .canvas-ui .tape.cv-viewport {
-    --cv-dot: rgba(190, 210, 255, 0.12);
+  &:is([data-theme='ink'], [data-theme='oled']) .canvas-ui .tape.cv-viewport {
+    background-color: var(--surface-ground);
+    --cv-dot: var(--surface-dot);
   }
   & #app.canvas-ui > .modebar {
     padding: 14px 22px 10px;
-    background: linear-gradient(180deg, rgba(6, 7, 12, 0.72) 0%, rgba(6, 7, 12, 0.25) 65%, transparent 100%);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--surface-ground) 72%, transparent) 0%, color-mix(in srgb, var(--surface-ground) 25%, transparent) 65%, transparent 100%);
   }
   /* Left brand + sheet title sits in a matching Liquid Glass capsule on desktop. */
   @media (--desktop) {
     & #app.canvas-ui > .modebar .brand {
       height: 36px;
-      padding: 0 12px 0 6px;
+      /* The mark sits concentric with the left end (6 px round a 24 px mark); the name gets the round end back. */
+      padding: 0 calc(12px + 36px * var(--round-end)) 0 6px;
       gap: 8px;
       border-radius: 999px;
       background: var(--lg-fill);
@@ -4641,7 +4666,7 @@ dialog.examples-dialog .sc-lines {
       border-radius: 50%;
     }
     & #app.canvas-ui > .modebar .sheet-title {
-      padding: 4px 10px 4px 12px;
+      padding: 4px calc(10px + (1lh + 8px) * var(--round-end)) 4px calc(12px + (1lh + 8px) * var(--round-end));
       border-radius: 999px;
       color: rgba(241, 245, 249, 0.72);
     }
@@ -4733,7 +4758,7 @@ dialog.examples-dialog .sc-lines {
   }
   & .canvas-ui .desk-rail {
     border: 0;
-    background: rgba(13, 16, 26, 0.62);
+    background: var(--surface-rail);
     backdrop-filter: blur(40px) saturate(210%);
     -webkit-backdrop-filter: blur(40px) saturate(210%);
     box-shadow: var(--lg-rim), 0 24px 64px rgba(0, 0, 0, 0.6);
@@ -4766,9 +4791,9 @@ dialog.examples-dialog .sc-lines {
   & .canvas-ui .composer-head .composer-ac:hover {
     background: color-mix(in srgb, var(--cv-ac) 18%, rgba(255, 255, 255, 0.08));
   }
-  /* The composer sits inside the Liquid Glass sidebar as a deep recessed well with a glowing electric-cobalt ENTER. */
+  /* The composer uses the unified per-theme surface token (consistent across Ink, OLED, and Paper). */
   & .canvas-ui .composer {
-    background: rgba(5, 7, 12, 0.78);
+    background: var(--surface-composer);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 6px 20px rgba(0, 0, 0, 0.36);
   }
   /* Stay calm and neutral while empty or mid-typing (matches mobile Composer.tsx); accent lights once the line works out. */
@@ -4833,44 +4858,44 @@ dialog.examples-dialog .sc-lines {
     border-radius: 13px;
   }
   & .canvas-ui .main > .left .keypad .pad .key.num {
-    background-color: rgba(42, 47, 60, 0.96);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.17), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 2px 0 rgba(0, 0, 0, 0.85), 0 4px 10px rgba(0, 0, 0, 0.35);
-    color: #ffffff;
+    background-color: var(--key);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06), 0 2px 0 rgba(0, 0, 0, 0.8), 0 4px 10px rgba(0, 0, 0, 0.32);
+    color: var(--key-ink);
   }
   & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act, .op) {
-    background-color: rgba(17, 20, 29, 0.94);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 0 0 0.5px rgba(255, 255, 255, 0.05), 0 2px 0 rgba(0, 0, 0, 0.85), 0 3px 8px rgba(0, 0, 0, 0.32);
+    background-color: var(--key-fn);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 0 0 0.5px rgba(255, 255, 255, 0.04), 0 2px 0 rgba(0, 0, 0, 0.8), 0 3px 8px rgba(0, 0, 0, 0.28);
   }
   & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act) .kl {
-    color: rgba(248, 250, 252, 0.88);
+    color: var(--key-fn-ink);
   }
+  /* Match native iOS: the 4 operator keys share the exact same neutral cap as fn/act; only the sign glyph is colored. */
   & .canvas-ui .main > .left .keypad .pad .key.op:is([data-key='÷'], [data-key='×'], [data-key='−'], [data-key='+']) {
-    background-color: rgba(22, 33, 58, 0.96);
-    box-shadow: inset 0 1px 0 rgba(140, 188, 255, 0.22), inset 0 0 0 0.5px rgba(120, 170, 255, 0.14), 0 2px 0 rgba(0, 0, 0, 0.85), 0 4px 10px rgba(0, 0, 0, 0.35);
+    background-color: var(--key-fn);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 0 0 0.5px rgba(255, 255, 255, 0.04), 0 2px 0 rgba(0, 0, 0, 0.8), 0 3px 8px rgba(0, 0, 0, 0.28);
+    color: var(--key-op-ink);
   }
   & .canvas-ui .ti-grid .ti-tile {
-    background-color: rgba(24, 28, 38, 0.92);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06), 0 2px 0 rgba(0, 0, 0, 0.85);
+    background-color: var(--key-fn);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 0 0 0.5px rgba(255, 255, 255, 0.05), 0 2px 0 rgba(0, 0, 0, 0.8);
   }
   @media (hover: hover) and (pointer: fine) {
     & .canvas-ui .main > .left .keypad .pad .key.num:hover {
-      background-color: rgba(52, 58, 74, 0.98);
+      background-color: color-mix(in srgb, var(--key) 92%, #ffffff);
     }
-    & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act, .op):hover {
-      background-color: rgba(26, 30, 42, 0.96);
-    }
+    & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act, .op):hover,
     & .canvas-ui .main > .left .keypad .pad .key.op:is([data-key='÷'], [data-key='×'], [data-key='−'], [data-key='+']):hover {
-      background-color: rgba(30, 44, 76, 0.98);
+      background-color: color-mix(in srgb, var(--key-fn) 92%, #ffffff);
     }
     & .canvas-ui .ti-grid .ti-tile:hover {
-      background-color: rgba(36, 42, 58, 0.95);
+      background-color: color-mix(in srgb, var(--key-fn) 90%, #ffffff);
     }
   }
   & .menu {
-    background: rgba(16, 20, 30, 0.96);
+    background: var(--surface-menu);
     backdrop-filter: blur(24px) saturate(180%);
     -webkit-backdrop-filter: blur(24px) saturate(180%);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--surface-edge);
     border-radius: 16px;
     box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
     z-index: 60;
@@ -4880,10 +4905,10 @@ dialog.examples-dialog .sc-lines {
   & dialog.palette,
   & dialog.help,
   & dialog.history-dialog {
-    background: rgba(16, 20, 30, 0.96);
+    background: var(--surface-menu);
     backdrop-filter: blur(24px) saturate(180%);
     -webkit-backdrop-filter: blur(24px) saturate(180%);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--surface-edge);
     box-shadow: 0 26px 70px rgba(0, 0, 0, 0.72);
   }
   & .menu .seg button[aria-pressed='true'] {
@@ -4898,20 +4923,22 @@ dialog.examples-dialog .sc-lines {
        WebKit header haze and no nested-backdrop-filter glitch on popovers. */
     /* The phones' dot grid (DotGrid): a 2.4 pt dot every 18 pt. */
     & .canvas-ui .main > .left {
+      --cv-dot: var(--surface-dot);
+      background-color: var(--surface-ground);
       background-image: radial-gradient(var(--cv-dot) 1.2px, transparent 1.4px);
       background-size: 18px 18px;
     }
-    &[data-theme='ink'] .canvas-ui .main > .left {
-      --cv-dot: #232836;
-      background-color: #06070c;
-    }
-    &[data-theme='oled'] .canvas-ui .main > .left {
-      --cv-dot: #232836;
-      background-color: #000000;
-    }
-    & .canvas-ui .main > .left > :is(.tape, .composer-dock, .keypad) {
+    & .canvas-ui .main > .left > .tape {
       position: relative;
       z-index: 1;
+    }
+    & .canvas-ui .main > .left > .composer-dock {
+      position: relative;
+      z-index: 2;
+    }
+    & .canvas-ui .main > .left > .keypad {
+      position: relative;
+      z-index: 3;
     }
     & .canvas-ui .tape.cv-viewport,
     &[data-theme='ink'] .canvas-ui .tape.cv-viewport,
@@ -4926,13 +4953,7 @@ dialog.examples-dialog .sc-lines {
        button blurs on its own. */
     & .canvas-ui .main > .left {
       --head-h: calc(54px + env(safe-area-inset-top, 0px));
-      --head-fade: var(--bg);
-    }
-    &[data-theme='ink'] .canvas-ui .main > .left {
-      --head-fade: #06070c;
-    }
-    &[data-theme='oled'] .canvas-ui .main > .left {
-      --head-fade: #000000;
+      --head-fade: var(--surface-ground);
     }
     & #app.canvas-ui .left > .modebar {
       position: absolute;
@@ -4947,11 +4968,14 @@ dialog.examples-dialog .sc-lines {
       -webkit-backdrop-filter: none;
       border-bottom: 0;
     }
-    /* CanvasColumn starts its fade at the top of the screen, behind the status bar. Where the page starts under the
-       status bar (Safari, or a home-screen app with the default bar) the fade starts as far above it, so it is as
-       thin under the buttons as on the phones. */
+    /* The fade stays solid down to the bottom of the status bar, then thins across the buttons to nothing 30 px under
+       them. iOS 27 frosts a bar over the top of a home-screen app (WebKit bug 301994), and Safari blurs what scrolls
+       under its own top edge; a block showing through there came out as a blurred ghost behind the clock. Where the
+       page starts under the status bar (Safari) the layer starts that far above the page, so the button row looks the
+       same either way. */
     & #app.canvas-ui .left > .modebar::after {
       --status-gap: max(0px, calc(62px - env(safe-area-inset-top, 0px)));
+      --status-end: calc(var(--status-gap) + env(safe-area-inset-top, 0px));
       content: '';
       position: absolute;
       left: 0;
@@ -4960,7 +4984,13 @@ dialog.examples-dialog .sc-lines {
       z-index: -1;
       height: calc(100% + 30px + var(--status-gap));
       pointer-events: none;
-      background: linear-gradient(180deg, var(--head-fade) 0%, color-mix(in srgb, var(--head-fade) 72%, transparent) 38%, color-mix(in srgb, var(--head-fade) 26%, transparent) 72%, transparent 100%);
+      background: linear-gradient(
+        180deg,
+        var(--head-fade) var(--status-end),
+        color-mix(in srgb, var(--head-fade) 72%, transparent) calc(var(--status-end) + 27px),
+        color-mix(in srgb, var(--head-fade) 26%, transparent) calc(var(--status-end) + 54px),
+        transparent 100%
+      );
     }
     & .canvas-ui .cv-narrow > .rows {
       padding-top: calc(var(--head-h) + 36px);
@@ -4968,9 +4998,9 @@ dialog.examples-dialog .sc-lines {
     & .canvas-ui .cv-narrow > .rows:not(.has-example) {
       padding-top: calc(var(--head-h) + 14px);
     }
-    /* The last block rests 32 px above the composer, as CanvasColumn pads its foot. */
+    /* The last block rests ~29 px above the floating 61 px composer, as CanvasColumn pads its foot. */
     & .canvas-ui .cv-narrow > .rows {
-      padding-bottom: 32px;
+      padding-bottom: 90px;
     }
     /* The deck bar keeps DECK_BAR_H on every height (its 27 px pills 5 and 6 px from its edges, and its rule), and
        upright the keys clear the home indicator as the tray does: max(8, inset - 6). On its side the phone keeps its
@@ -5007,41 +5037,40 @@ dialog.examples-dialog .sc-lines {
     /* .menu and .mode-sheet frost on their own: neither sits inside a blurred button (the File menu is the button's
        sibling, the Modes sheet lives outside the bar), and the bar itself never blurs. */
     & .menu {
-      background: rgba(20, 24, 36, 0.76);
+      background: var(--surface-menu);
       backdrop-filter: blur(28px) saturate(190%);
       -webkit-backdrop-filter: blur(28px) saturate(190%);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.22), 0 22px 60px rgba(0, 0, 0, 0.68);
-    }
-    &[data-theme='oled'] .menu {
-      background: rgba(14, 15, 20, 0.8);
+      border: 1px solid var(--surface-edge);
+      box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.2), 0 22px 60px rgba(0, 0, 0, 0.68);
     }
     & .mode-sheet {
-      background: rgba(18, 22, 32, 0.84);
+      background: var(--surface-menu);
       backdrop-filter: blur(28px) saturate(190%);
       -webkit-backdrop-filter: blur(28px) saturate(190%);
       box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.18), 0 -12px 44px rgba(0, 0, 0, 0.56);
     }
-    &[data-theme='oled'] .mode-sheet {
-      background: rgba(12, 13, 18, 0.88);
-    }
     & #app.canvas-ui .left > .modebar :is(.cv-nodes-pill, .desk-modes .seg, .modes .more, .head-pill .head-find, .head-pill .menu-btn, .head-pill .head-history) {
       height: 34px;
       border-radius: 999px;
-      /* Glass each button wears on its own (never the bar, which hazes iOS WebKit's top edge): a block passing under
-         shows through blurred, as through the phones' Liquid Glass. */
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent) rgba(32, 36, 48, 0.62);
-      backdrop-filter: blur(14px) saturate(170%);
-      -webkit-backdrop-filter: blur(14px) saturate(170%);
+      /* Native GPU Liquid Glass: stays live at 120 fps while blocks scroll underneath with zero JS snapshot lag. */
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), transparent) var(--surface-glass);
+      backdrop-filter: blur(22px) saturate(180%) brightness(0.92);
+      -webkit-backdrop-filter: blur(22px) saturate(180%) brightness(0.92);
+      transform: translateZ(0);
       border: 0;
       color: rgba(248, 250, 252, 0.94);
       box-shadow:
-        inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.26),
         inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.06),
-        0 4px 12px rgba(0, 0, 0, 0.3);
+        0 4px 14px rgba(0, 0, 0, 0.34);
     }
-    /* As the phone app's header sets them: round buttons 34 pt, words 14 pt in a capsule 9 pt either side, Deg | Rad a
-       31 pt control 86 pt wide, everything in the ink. */
+    /* As the phone apps' header sets them (PHONE_HEADER in src/ui/phoneheader.ts): round buttons 34 pt, words 14 pt in
+       a capsule 9 pt either side plus what its round ends take (design principle 8), Deg | Rad a 31 pt control 80 pt
+       wide, 4 pt between them, everything in the ink. */
+    & #app.canvas-ui .left > .modebar,
+    & #app.canvas-ui .left > .modebar .head-pill {
+      gap: 4px;
+    }
     & #app.canvas-ui .left > .modebar .cv-nodes-pill,
     & #app.canvas-ui .left > .modebar .head-pill .head-history {
       width: 34px;
@@ -5052,13 +5081,13 @@ dialog.examples-dialog .sc-lines {
     & #app.canvas-ui .left > .modebar :is(.modes .more, .head-pill .head-find, .head-pill .menu-btn) {
       height: 33px;
       min-width: 0;
-      padding: 0 9px;
+      padding: 0 calc(9px + 33px * var(--round-end));
       font: 500 14px/1 var(--sans);
       letter-spacing: 0;
       color: var(--ink);
     }
     & #app.canvas-ui .left > .modebar .desk-modes .seg {
-      width: 86px;
+      width: 80px;
       height: 31px;
       padding: 2px;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5093,14 +5122,15 @@ dialog.examples-dialog .sc-lines {
       width: 34px;
       height: 34px;
       border-radius: 999px;
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent) rgba(32, 36, 48, 0.62);
-      backdrop-filter: blur(14px) saturate(170%);
-      -webkit-backdrop-filter: blur(14px) saturate(170%);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), transparent) var(--surface-glass);
+      backdrop-filter: blur(22px) saturate(180%) brightness(0.92);
+      -webkit-backdrop-filter: blur(22px) saturate(180%) brightness(0.92);
+      transform: translateZ(0);
       border: 0;
       box-shadow:
-        inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.26),
         inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.06),
-        0 4px 12px rgba(0, 0, 0, 0.3);
+        0 4px 14px rgba(0, 0, 0, 0.34);
     }
     @media (max-width: 375px) {
       & #app.canvas-ui .left > .modebar {
@@ -5112,7 +5142,7 @@ dialog.examples-dialog .sc-lines {
         gap: 4px;
       }
       & #app.canvas-ui .left > .modebar :is(.modes .more, .head-pill .head-find, .head-pill .menu-btn) {
-        padding: 0 8px;
+        padding: 0 calc(8px + 33px * var(--round-end));
       }
     }
     /* Narrower than any iPhone: the words and Deg | Rad give a little, and under 360 px the Nodes button goes (Modes
@@ -5141,7 +5171,7 @@ dialog.examples-dialog .sc-lines {
       min-height: 56.5px;
       padding: 6.25px 6.25px 6.25px 17.25px;
       gap: 10px;
-      background: color-mix(in srgb, var(--surface-high) 88%, transparent);
+      background: var(--surface-composer);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.28);
     }
     & .canvas-ui .composer-enter {
@@ -5166,45 +5196,28 @@ dialog.examples-dialog .sc-lines {
     }
     & .canvas-ui .main > .left .keypad {
       border-radius: 0;
-      background: #06070b;
-      border-top: 1px solid rgba(255, 255, 255, 0.09);
+      background: var(--surface-ground);
+      border-top: 1px solid var(--surface-sep);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
       box-shadow: none;
     }
-    &[data-theme='oled'] .canvas-ui .main > .left .keypad {
-      background: #000000;
-      border-top-color: rgba(255, 255, 255, 0.11);
-    }
     & .canvas-ui .main > .left .keypad .pad .key.num {
       border-radius: 18px;
-      background-color: #2b2d34;
-      color: #f4f3ef;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 2px 0 #020305, 0 3px 6px rgba(0, 0, 0, 0.42);
-    }
-    &[data-theme='oled'] .canvas-ui .main > .left .keypad .pad .key.num {
-      background-color: #323237;
-      color: #fafafa;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 2px 0 #0a0a0c, 0 3px 6px rgba(0, 0, 0, 0.42);
+      background-color: var(--key);
+      color: var(--key-ink);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 2px 0 rgba(0, 0, 0, 0.6), 0 3px 6px rgba(0, 0, 0, 0.42);
     }
     & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act, .op) {
       border-radius: 13px;
-      background-color: #181a20;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 0 #020305, 0 2.5px 4px rgba(0, 0, 0, 0.36);
+      background-color: var(--key-fn);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 0 rgba(0, 0, 0, 0.6), 0 2.5px 4px rgba(0, 0, 0, 0.36);
     }
-    &[data-theme='oled'] .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act, .op) {
-      background-color: #1c1c1f;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 0 #0a0a0c, 0 2.5px 4px rgba(0, 0, 0, 0.36);
-    }
-    /* Match iOS Keycap.tsx: operators use the same dark matte cap with bright cobalt-blue glyphs, not blue boxes. */
+    /* Match iOS Keycap.tsx: operators use the exact same dark matte cap as fn/act with colored glyphs only. */
     & .canvas-ui .main > .left .keypad .pad .key.op:is([data-key='÷'], [data-key='×'], [data-key='−'], [data-key='+']) {
-      background-color: #181a20;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 0 #020305, 0 2.5px 4px rgba(0, 0, 0, 0.36);
+      background-color: var(--key-fn);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 0 rgba(0, 0, 0, 0.6), 0 2.5px 4px rgba(0, 0, 0, 0.36);
       color: var(--key-op-ink);
-    }
-    &[data-theme='oled'] .canvas-ui .main > .left .keypad .pad .key.op:is([data-key='÷'], [data-key='×'], [data-key='−'], [data-key='+']) {
-      background-color: #1c1c1f;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 0 #0a0a0c, 0 2.5px 4px rgba(0, 0, 0, 0.36);
     }
     &:not([data-motion='off']) .canvas-ui .main > .left .keypad .pad .key:active {
       transform: translateY(1.5px) scale(0.97);
@@ -5272,22 +5285,22 @@ dialog.examples-dialog .sc-lines {
   }
 }
 :root[data-look='modern']:is(:not([data-theme]), [data-theme='paper']) {
-  --lg-fill: rgba(255, 255, 255, 0.7);
-  --lg-fill-strong: rgba(255, 255, 255, 0.86);
+  --lg-fill: var(--surface-glass);
+  --lg-fill-strong: var(--surface-menu);
   --lg-rim: inset 0 1px 0.5px rgba(255, 255, 255, 0.98), inset 0 -0.5px 0.5px rgba(15, 23, 42, 0.05), inset 0 0 0 0.5px rgba(15, 23, 42, 0.09);
   --lg-shadow: 0 8px 26px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.05);
 
   &,
   & body,
   & .canvas-ui .main > .left {
-    background-color: #f3f5f9;
+    background-color: var(--surface-ground);
   }
   & .canvas-ui .tape.cv-viewport {
-    background-color: #f3f5f9;
-    --cv-dot: rgba(15, 23, 42, 0.11);
+    background-color: var(--surface-ground);
+    --cv-dot: var(--surface-dot);
   }
   & #app.canvas-ui > .modebar {
-    background: linear-gradient(180deg, rgba(243, 245, 249, 0.8) 0%, rgba(243, 245, 249, 0.28) 65%, transparent 100%);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--surface-ground) 80%, transparent) 0%, color-mix(in srgb, var(--surface-ground) 28%, transparent) 65%, transparent 100%);
   }
   @media (--desktop) {
     & #app.canvas-ui > .modebar .brand-home {
@@ -5337,11 +5350,11 @@ dialog.examples-dialog .sc-lines {
     color: #475569;
   }
   & .canvas-ui .desk-rail {
-    background: rgba(255, 255, 255, 0.76);
+    background: var(--surface-rail);
     box-shadow: var(--lg-rim), 0 18px 46px rgba(15, 23, 42, 0.12);
   }
   & .canvas-ui .rail-head {
-    border-bottom-color: rgba(15, 23, 42, 0.07);
+    border-bottom-color: var(--surface-sep);
   }
   & .canvas-ui .rail-count {
     background: rgba(15, 23, 42, 0.07);
@@ -5355,7 +5368,7 @@ dialog.examples-dialog .sc-lines {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 0 0 0.5px rgba(15, 23, 42, 0.09);
   }
   & .canvas-ui .composer {
-    background: rgba(255, 255, 255, 0.92);
+    background: var(--surface-composer);
     box-shadow: inset 0 1px 0 #ffffff, 0 4px 16px rgba(15, 23, 42, 0.07);
   }
   & .canvas-ui .composer[data-state='idle']:not(.editing)::before,
@@ -5363,12 +5376,12 @@ dialog.examples-dialog .sc-lines {
     background: rgba(15, 23, 42, 0.12);
   }
   & .canvas-ui .main > .left .keypad {
-    border-top-color: rgba(15, 23, 42, 0.08);
-    background: rgba(241, 245, 249, 0.5);
+    border-top-color: var(--surface-sep);
+    background: color-mix(in srgb, var(--key-bed) 65%, transparent);
     box-shadow: none;
   }
   & .canvas-ui .deck-bar {
-    border-bottom-color: rgba(15, 23, 42, 0.08);
+    border-bottom-color: var(--surface-sep);
   }
   & .canvas-ui .deck-pad.lit {
     background: var(--accent);
@@ -5388,28 +5401,32 @@ dialog.examples-dialog .sc-lines {
     }
   }
   & .canvas-ui .main > .left .keypad .pad .key.num {
-    background-color: rgba(255, 255, 255, 0.96);
+    background-color: var(--key);
     box-shadow: inset 0 1px 0 #ffffff, 0 1.5px 0 rgba(15, 23, 42, 0.12), 0 2px 5px rgba(15, 23, 42, 0.06);
-    color: #0f172a;
+    color: var(--key-ink);
   }
   & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act, .op) {
-    background-color: rgba(235, 238, 246, 0.92);
+    background-color: var(--key-fn);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1.5px 0 rgba(15, 23, 42, 0.1), 0 2px 4px rgba(15, 23, 42, 0.04);
   }
   & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act) .kl {
-    color: #1e293b;
+    color: var(--key-fn-ink);
   }
   & .canvas-ui .main > .left .keypad .pad .key.op:is([data-key='÷'], [data-key='×'], [data-key='−'], [data-key='+']) {
-    background-color: rgba(230, 239, 255, 0.95);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1.5px 0 rgba(37, 99, 235, 0.18), 0 2px 5px rgba(37, 99, 235, 0.06);
+    background-color: var(--key-fn);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1.5px 0 rgba(15, 23, 42, 0.1), 0 2px 4px rgba(15, 23, 42, 0.04);
+    color: var(--key-op-ink);
+  }
+  & .canvas-ui .main > .left .keypad .pad .key.op:is([data-key='÷'], [data-key='×'], [data-key='−'], [data-key='+']) .kl {
+    color: var(--key-op-ink);
   }
   & .canvas-ui .ti-grid .ti-tile {
-    background-color: rgba(240, 243, 250, 0.94);
+    background-color: var(--key-fn);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1.5px 0 rgba(15, 23, 42, 0.1);
   }
   & .menu {
-    background: rgba(255, 255, 255, 0.97);
-    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: var(--surface-menu);
+    border: 1px solid var(--surface-edge);
     box-shadow: 0 18px 46px rgba(15, 23, 42, 0.16);
   }
   & dialog.mx,
@@ -5417,8 +5434,8 @@ dialog.examples-dialog .sc-lines {
   & dialog.palette,
   & dialog.help,
   & dialog.history-dialog {
-    background: rgba(255, 255, 255, 0.97);
-    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: var(--surface-menu);
+    border: 1px solid var(--surface-edge);
   }
   & .menu .seg button[aria-pressed='true'] {
     background: #ffffff;
@@ -5427,33 +5444,32 @@ dialog.examples-dialog .sc-lines {
   }
   @media (--phone) {
     & .canvas-ui .main > .left {
-      --cv-dot: rgba(15, 23, 42, 0.11);
-      background-color: #f3f5f9;
+      --cv-dot: var(--surface-dot);
+      --head-fade: var(--surface-ground);
+      background-color: var(--surface-ground);
     }
     & .canvas-ui .tape.cv-viewport,
     & .canvas-ui .composer-dock {
       background-color: transparent;
       background-image: none;
     }
-    /* The floating header's fade in Paper's page colour. */
-    & .canvas-ui .main > .left {
-      --head-fade: #f3f5f9;
-    }
     & .menu {
-      background: rgba(255, 255, 255, 0.8);
+      background: var(--surface-menu);
       backdrop-filter: blur(28px) saturate(190%);
       -webkit-backdrop-filter: blur(28px) saturate(190%);
-      border: 1px solid rgba(15, 23, 42, 0.12);
+      border: 1px solid var(--surface-edge);
       box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.96), 0 18px 46px rgba(15, 23, 42, 0.18);
     }
     & .mode-sheet {
-      background: rgba(255, 255, 255, 0.86);
+      background: var(--surface-menu);
       backdrop-filter: blur(28px) saturate(190%);
       -webkit-backdrop-filter: blur(28px) saturate(190%);
       box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.98), 0 -12px 40px rgba(15, 23, 42, 0.16);
     }
     & #app.canvas-ui .left > .modebar :is(.cv-nodes-pill, .desk-modes .seg, .modes .more, .head-pill .head-find, .head-pill .menu-btn, .head-pill .head-history, .brand .mark) {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.5), transparent) rgba(246, 248, 252, 0.7);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.5), transparent) var(--surface-glass);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
       color: #0f172a;
       box-shadow:
         inset 0 1px 0.5px rgba(255, 255, 255, 0.98),
@@ -5465,26 +5481,28 @@ dialog.examples-dialog .sc-lines {
       box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.08);
     }
     & .canvas-ui .composer {
-      background: rgba(255, 255, 255, 0.92);
+      background: var(--surface-composer);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
       box-shadow: inset 0 1px 0 #ffffff, 0 6px 18px rgba(30, 45, 90, 0.08);
     }
     & .canvas-ui .main > .left .keypad {
-      background: #e3e4e9;
-      border-top-color: rgba(15, 23, 42, 0.09);
+      background: var(--key-bed);
+      border-top-color: var(--surface-sep);
     }
     & .canvas-ui .main > .left .keypad .pad .key.num {
-      background-color: #ffffff;
-      color: #17171a;
+      background-color: var(--key);
+      color: var(--key-ink);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 2px 0 rgba(23, 23, 26, 0.14), 0 3px 5px rgba(23, 23, 26, 0.08);
     }
     & .canvas-ui .main > .left .keypad .pad .key:is(.fn, .act, .op) {
-      background-color: #d1d3da;
+      background-color: var(--key-fn);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 0 rgba(23, 23, 26, 0.11), 0 2px 3px rgba(23, 23, 26, 0.06);
     }
     & .canvas-ui .main > .left .keypad .pad .key.op:is([data-key='÷'], [data-key='×'], [data-key='−'], [data-key='+']) {
-      background-color: #d1d3da;
+      background-color: var(--key-fn);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 0 rgba(23, 23, 26, 0.11), 0 2px 3px rgba(23, 23, 26, 0.06);
-      color: var(--accent);
+      color: var(--key-op-ink);
     }
   }
 }
@@ -5593,8 +5611,14 @@ dialog.examples-dialog .sc-lines {
     background: var(--glass-fill);
     border-color: var(--glass-edge);
     box-shadow: var(--glass-shadow);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(22px) saturate(165%) brightness(0.92);
+    -webkit-backdrop-filter: blur(22px) saturate(165%) brightness(0.92);
+  }
+  & .canvas-ui .composer {
+    background: var(--surface-composer);
+    backdrop-filter: blur(22px) saturate(175%) brightness(0.92);
+    -webkit-backdrop-filter: blur(22px) saturate(175%) brightness(0.92);
+    transform: translateZ(0);
   }
 }
 :root[data-look='modern'][data-theme='ink'] {
@@ -5610,8 +5634,8 @@ dialog.examples-dialog .sc-lines {
 }
 :root[data-look='modern'][data-theme='oled'] {
   & .toast {
-    background: rgba(24, 26, 34, 0.84);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 12px 32px rgba(0, 0, 0, 0.52);
+    background: var(--surface-menu);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px var(--surface-edge), 0 12px 32px rgba(0, 0, 0, 0.52);
   }
   & .toast button {
     color: var(--accent);
@@ -5632,6 +5656,11 @@ dialog.examples-dialog .sc-lines {
   }
 }
 :root[data-look='modern']:is(:not([data-theme]), [data-theme='paper']) {
+  & .canvas-ui .rows > :is(.row.blk, .blk-graph, .blk-example-graph, .blk-psych),
+  & .canvas-ui .composer {
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+  }
   @media (hover: hover) and (pointer: fine) {
     & .canvas-ui .rows > .row.blk:hover {
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 5px 16px rgba(32, 48, 96, 0.1), 0 0 0 0.5px rgba(23, 23, 26, 0.1);
@@ -5700,33 +5729,32 @@ dialog.examples-dialog .sc-lines {
     animation: cv-orbit 9s cubic-bezier(0.45, 0, 0.55, 1) 1 both;
   }
   & .canvas-ui .composer::after {
-    /* The light runs the whole way round, the two colors meeting on each side, so both ends of the bar match. */
+    /* The light runs the whole way round, the two colors meeting on each side, so both ends of the bar match.
+       Fades cleanly on return to idle without rewinding clip-path (matching mobile Aurora.tsx). */
     background: conic-gradient(from var(--cv-ang), var(--au-a), var(--au-b) 25%, var(--au-a) 50%, var(--au-b) 75%, var(--au-a));
     opacity: 0;
-    clip-path: inset(0 100% 0 0 round var(--cv-comp-r));
-    transition: opacity 0.28s ease-out, clip-path 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 0.28s ease-out;
   }
   & .canvas-ui .composer[data-state='typing']::after {
     opacity: 0.78;
-    clip-path: inset(0 0 0 0 round var(--cv-comp-r));
   }
   & .canvas-ui .composer[data-state='err']::after {
     opacity: 0.72;
-    clip-path: inset(0 0 0 0 round var(--cv-comp-r));
   }
   & .canvas-ui .composer[data-state='ok']::after {
     opacity: 1;
-    clip-path: inset(0 0 0 0 round var(--cv-comp-r));
   }
-  /* The bloom, as Aurora draws it: two ovals behind the island, each 62% of its width and 104% of its height, centred
-     at 30% and 70% across, blurred 10 pt. */
+  /* The bloom, matching Aurora.tsx AURORA_BLEED: two soft ovals bleeding smoothly outside the composer edges. */
+  & .canvas-ui .composer-dock {
+    overflow-x: clip;
+  }
   & .canvas-ui .composer .composer-halo {
-    inset: 0;
-    border-radius: 0;
+    inset: -12px -6px;
+    border-radius: calc(var(--cv-comp-r) + 12px);
     background:
-      radial-gradient(31% 52% at 30% 50%, var(--au-a) 97%, transparent),
-      radial-gradient(31% 52% at 70% 50%, var(--au-b) 97%, transparent);
-    filter: blur(10px);
+      radial-gradient(36% 58% at 30% 50%, var(--au-a) 68%, transparent),
+      radial-gradient(36% 58% at 70% 50%, var(--au-b) 68%, transparent);
+    filter: blur(16px);
     opacity: 0;
     transition: opacity 0.36s ease-out;
   }
@@ -5744,10 +5772,6 @@ dialog.examples-dialog .sc-lines {
   }
   & .canvas-ui .composer-enter {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 8px color-mix(in srgb, var(--cv-accent) 24%, transparent);
-  }
-  /* Blocks keep their glass edge, as on the phones. Only a block that just landed glows, and only for a moment. */
-  & .canvas-ui .rows > .row.blk.landed {
-    animation: au-land 1.2s ease-out 1;
   }
   & .canvas-ui .deck-pad.lit {
     box-shadow: 0 0 14px color-mix(in srgb, var(--cv-accent) 62%, transparent);
@@ -5770,14 +5794,6 @@ dialog.examples-dialog .sc-lines {
     transform: translate(0, 0) scale(1);
   }
 }
-@keyframes au-land {
-  from {
-    box-shadow: 0 0 18px color-mix(in srgb, var(--c, var(--cv-accent)) 45%, transparent);
-  }
-  to {
-    box-shadow: 0 0 18px transparent;
-  }
-}
 :root[data-glow][data-motion='off'] .canvas-ui .composer,
 :root[data-glow][data-motion='reduced'] .canvas-ui .composer,
 :root[data-glow][data-motion='off'] .canvas-ui .composer::after,
@@ -5786,12 +5802,12 @@ dialog.examples-dialog .sc-lines {
   --cv-ang: 35deg;
   clip-path: none;
 }
-:root[data-glow][data-motion='off'] .canvas-ui :is(.composer-halo, .rows > .row.blk.landed),
-:root[data-glow][data-motion='reduced'] .canvas-ui :is(.composer-halo, .rows > .row.blk.landed) {
+:root[data-glow][data-motion='off'] .canvas-ui .composer-halo,
+:root[data-glow][data-motion='reduced'] .canvas-ui .composer-halo {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root[data-glow] .canvas-ui :is(.composer, .composer-halo, .rows > .row.blk.landed),
+  :root[data-glow] .canvas-ui :is(.composer, .composer-halo),
   :root[data-glow] .canvas-ui .composer::after {
     animation: none;
   }
@@ -5808,8 +5824,8 @@ dialog.examples-dialog .sc-lines {
   pointer-events: none;
   background:
     radial-gradient(60% 55% at 12% 10%, var(--au-a), transparent 72%),
-    radial-gradient(46% 52% at 90% 54%, color-mix(in srgb, var(--au-a) 55%, #7c8cff), transparent 72%);
-  opacity: 0.18;
+    radial-gradient(46% 52% at 90% 54%, color-mix(in srgb, var(--au-a) 55%, #5b6ee6), transparent 72%);
+  opacity: 0.13;
   transition: --au-a 0.42s ease-out;
 }
 :root[data-look='modern'][data-glow]:is(:not([data-theme]), [data-theme='paper']) .canvas-ui .tape.cv-viewport::before {
@@ -5972,7 +5988,7 @@ dialog.examples-dialog .sc-lines {
 .canvas-ui .cv-empty-chip {
   pointer-events: auto;
   height: 38px;
-  padding: 0 18px;
+  padding: 0 calc(18px + 38px * var(--round-end));
   border: 1px solid var(--cv-edge);
   border-radius: 999px;
   background: color-mix(in srgb, var(--cv-block) 72%, transparent);
@@ -6364,6 +6380,7 @@ dialog.examples-dialog .sc-lines {
   display: none;
 }
 @media (--desktop) and (max-width: 900px) {
+  :root[data-look='modern']:not([data-theme^='contrast']) #app.canvas-ui > .modebar,
   #app.canvas-ui > .modebar {
     gap: 6px;
     padding-inline: 14px;
@@ -6378,3 +6395,309 @@ dialog.examples-dialog .sc-lines {
     display: none;
   }
 }
+
+/* ---------- Mobile-web WebGL2 Liquid Glass (src/app/liquidglass.ts) ---------- */
+:where([data-glass-host]) {
+  position: relative;
+  isolation: isolate;
+}
+/* Once WebGL2 draws its first frame on a host, drop its CSS fill/border/blur so the refracting canvas owns the surface. */
+[data-glass-host][data-glass-ready] {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+/* Native GPU Liquid Glass sliding thumb for Deg | Rad on phone web. */
+.desk-modes .seg[data-seg-live] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: visible;
+}
+.desk-modes .seg[data-seg-live]::before {
+  display: none !important;
+}
+.desk-modes .seg .seg-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  height: calc(100% - 4px);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.25) 0%, rgba(255, 255, 255, 0.14) 100%);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.44),
+    inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.08),
+    0 2px 6px rgba(0, 0, 0, 0.28);
+  transition: background 140ms ease-out, box-shadow 140ms ease-out;
+}
+.desk-modes .seg .seg-thumb[data-seg-anim='1'] {
+  transition:
+    transform 280ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 140ms ease-out,
+    box-shadow 140ms ease-out;
+}
+.desk-modes .seg[data-seg-dragging] .seg-thumb {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 100%);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.68),
+    inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.2),
+    0 4px 12px rgba(0, 0, 0, 0.34);
+}
+:root[data-look='modern']:is(:not([data-theme]), [data-theme='paper']) .desk-modes .seg .seg-thumb {
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+}
+:root[data-look='modern']:is(:not([data-theme]), [data-theme='paper']) .desk-modes .seg[data-seg-dragging] .seg-thumb {
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow:
+    inset 0 1px 0.5px #ffffff,
+    0 4px 12px rgba(15, 23, 42, 0.16),
+    0 0 0 0.5px rgba(15, 23, 42, 0.1);
+}
+.desk-modes .seg[data-seg-live] button {
+  position: relative;
+  z-index: 2;
+}
+.desk-modes .seg[data-seg-dragging] button[data-seg-hover] {
+  font-weight: 600;
+}
+
+/* Phone dialogs (History, Sheets, etc.): pin inside the visual viewport above the iOS keyboard so headers, lists, and actions stay reachable. */
+@media (--phone) {
+  dialog.sheet-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    margin: calc(14px + env(safe-area-inset-top, 0px)) auto auto;
+    max-height: calc(var(--vvh, 100dvh) - 28px - env(safe-area-inset-top, 0px));
+    overflow: hidden;
+  }
+  dialog.sheet-dialog > form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+  dialog.sheet-dialog .sheet-list {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* Phone-web Liquid Glass Find (native GPU glass bar, compact filter pills, close button, and keyboard-safe results sheet). */
+:root[data-look='modern'] dialog.palette.pal-glass[open],
+:root[data-look='modern'][data-theme] dialog.palette.pal-glass[open] {
+  display: flex;
+  flex-direction: column;
+}
+:root[data-look='modern'] dialog.palette.pal-glass,
+:root[data-look='modern'][data-theme] dialog.palette.pal-glass {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  overflow: visible;
+  gap: 10px;
+  padding: 0;
+  width: min(420px, calc(100vw - 24px));
+  max-height: calc(var(--vvh, 100dvh) - 24px - env(safe-area-inset-top, 0px));
+  margin: calc(12px + env(safe-area-inset-top, 0px)) auto auto;
+}
+dialog.palette.pal-glass::backdrop {
+  background: rgb(0 0 0 / 0.56);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+:root[data-theme='paper'] dialog.palette.pal-glass::backdrop {
+  background: rgb(15 23 42 / 0.28);
+}
+dialog.palette.pal-glass .pal-bar {
+  position: relative;
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+dialog.palette.pal-glass .pal-bar-row {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  flex: 1;
+  min-width: 0;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(16, 17, 22, 0.78);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.24), 0 10px 28px rgba(0, 0, 0, 0.44);
+}
+dialog.palette.pal-glass .pal-lens {
+  flex: none;
+  display: inline-flex;
+  color: var(--ink-3);
+}
+dialog.palette.pal-glass .pal-field-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+}
+dialog.palette.pal-glass .pal-scope {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cv-accent) 24%, transparent);
+  color: var(--cv-accent);
+  font: 600 12px/24px var(--sans);
+  cursor: pointer;
+}
+dialog.palette.pal-glass .pal-input {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: 500 16px/1.2 var(--sans);
+  color: var(--ink);
+}
+dialog.palette.pal-glass .pal-input:focus {
+  outline: none;
+}
+dialog.palette.pal-glass .pal-ghost {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: pre;
+  font: 500 16px/1.2 var(--sans);
+}
+dialog.palette.pal-glass .pal-ghost-pad {
+  visibility: hidden;
+}
+dialog.palette.pal-glass .pal-ghost-tail {
+  color: var(--ink-3);
+  opacity: 0.7;
+}
+dialog.palette.pal-glass .pal-drop {
+  flex: none;
+  height: 44px;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(16, 17, 22, 0.78);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  color: var(--ink);
+  font: 600 12px/1 var(--sans);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  opacity: 0;
+  transform: scale(0.84);
+  pointer-events: none;
+  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-left 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+dialog.palette.pal-glass .pal-bar.budding .pal-drop {
+  width: 40px;
+  margin-left: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.24), 0 8px 22px rgba(0, 0, 0, 0.4);
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+dialog.palette.pal-glass .pal-close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(16, 17, 22, 0.78);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.24), 0 8px 22px rgba(0, 0, 0, 0.4);
+  color: var(--ink);
+  font: 400 22px/1 var(--sans);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+dialog.palette.pal-glass .pal-glass-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  border-radius: 22px;
+  overflow: hidden;
+  background: rgba(14, 15, 20, 0.84);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.18), 0 18px 48px rgba(0, 0, 0, 0.52);
+}
+:root[data-theme='paper'] dialog.palette.pal-glass :is(.pal-bar-row, .pal-bar.budding .pal-drop, .pal-close, .pal-glass-sheet) {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(22, 24, 30, 0.12);
+  box-shadow: inset 0 1px 0.5px #ffffff, 0 10px 28px rgba(32, 48, 96, 0.14);
+}
+dialog.palette.pal-glass .pal-list {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 8px 10px;
+}
+dialog.palette.pal-glass .pal-item {
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+dialog.palette.pal-glass .pal-item.sel {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+dialog.palette.pal-glass .pal-label {
+  color: var(--ink);
+  font-weight: 600;
+}
+dialog.palette.pal-glass .pal-detail {
+  color: color-mix(in srgb, var(--ink) 74%, transparent);
+}
+dialog.palette.pal-glass .pal-keys {
+  color: color-mix(in srgb, var(--ink) 74%, transparent);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  border-color: color-mix(in srgb, var(--ink) 16%, transparent);
+}
+

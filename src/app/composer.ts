@@ -9,6 +9,7 @@ import { AC, ENTER } from '../ui/keypad';
 import { flashBlock, liftFrom } from './canvas';
 import { blankRow } from './docmodel';
 import { h } from './dom';
+import { pauseSlider } from './sliderplay';
 import { addRow, dragEnds, pushStep, setEnterHandler, setLineText } from './edits';
 import { motionNow, pulse } from './feedback';
 import { slotForEnd } from '../ui/slots';
@@ -56,9 +57,23 @@ let breathe = false;
  */
 export function stirAurora(): void {
   if (motionNow() !== 'full') return;
-  composerBox.classList.remove('stir');
-  void composerBox.offsetWidth;
-  composerBox.classList.add('stir');
+  if (!composerBox.classList.contains('stir')) {
+    composerBox.classList.add('stir');
+    return;
+  }
+  const anims = typeof composerBox.getAnimations === 'function' ? composerBox.getAnimations() : [];
+  let restarted = false;
+  for (const a of anims) {
+    if (a instanceof CSSAnimation && a.animationName === 'cv-orbit') {
+      a.currentTime = 0;
+      a.play();
+      restarted = true;
+    }
+  }
+  if (!restarted) {
+    composerBox.classList.remove('stir');
+    composerBox.classList.add('stir');
+  }
 }
 
 /** The draft row, kept as the sheet's last line: added when a sheet has none, which also covers one loaded or undone. */
@@ -89,6 +104,7 @@ export const isDraft = (id: string): boolean => id === draftRow;
 export function editLine(id: string, caret?: number): void {
   const row = doc.rows[rowIndex(id)];
   if (!row || row.kind !== 'expr') return;
+  pauseSlider(id);
   if (id === composerRowId()) { focusRow(id); return; }
   dragEnds();
   closeThumb();

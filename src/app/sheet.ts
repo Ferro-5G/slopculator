@@ -2,6 +2,7 @@ import { type RowResult, evaluateDocument } from '../engine/document';
 import type { DisplayOpts } from '../engine/format';
 import { SAVE_DELAY_MS, SAVED_SHEETS_FAILED, saveFailureReporter } from '../ui/document';
 import { loadDoc, restoredSheet, store, KEYS, writeSheet } from './persistence';
+import { advanceSliders, hasSliderPlayback, pauseSliders } from './sliderplay';
 import { showToast } from './toast';
 
 export interface SheetScreen {
@@ -45,8 +46,12 @@ export const saveSoon = (() => {
   };
   // A change made just before closing the tab would otherwise never reach storage. A phone can discard a tab in the
   // background without a pagehide, so going to the background saves too.
-  window.addEventListener('pagehide', () => { if (t) save(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && t) save(); });
+  const suspend = () => {
+    pauseSliders();
+    if (t) save();
+  };
+  window.addEventListener('pagehide', suspend);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); });
   return Object.assign(() => {
     clearTimeout(t);
     t = window.setTimeout(save, SAVE_DELAY_MS);
@@ -81,7 +86,7 @@ export function rowsChanged(focus?: string): void {
   sheetChanged();
   if (focus) screen.focusRow(focus);
 }
-export const opts = (): DisplayOpts => ({ places: doc.display.places, exact: doc.display.exact, percent: doc.display.percent, fullDigits: !!doc.display.fullDigits });
+export const opts = (): DisplayOpts => ({ places: doc.display.places, exact: doc.display.exact, percent: doc.display.percent, fullDigits: !!doc.display.fullDigits, fullInput: !!doc.display.fullInput });
 // A fallback blank document must never inherit a saved name and overwrite that saved sheet on the next edit.
 export let currentSheet: string | null = restoredSheet(loaded.restored);
 storedNameIsOurs();
@@ -104,21 +109,34 @@ export function setEvalRows(fn: typeof evalRows): void {
 }
 /** Results as of this moment: a keystroke's recompute waits for the next frame, and Enter can arrive first. */
 export function currentResults(): RowResult[] {
-  if (scheduled) results = evaluateDocument(evalRows(doc.rows), doc.settings);
+  if (dirty) results = evaluateDocument(evalRows(doc.rows), doc.settings);
   return results;
 }
 let scheduled = false;
+let dirty = false;
 export function recompute(): void {
+  dirty = true;
+  scheduleFrame();
+}
+function scheduleFrame(): void {
   if (scheduled) return;
   scheduled = true;
-  requestAnimationFrame(() => {
+  // One frame serves both pending edits and playback, with a render only when a slider hits a new stop.
+  requestAnimationFrame((now) => {
     scheduled = false;
-    results = evaluateDocument(evalRows(doc.rows), doc.settings);
-    screen.renderResults();
+    const moved = hasSliderPlayback() && advanceSliders(now);
+    if (moved) saveSoon();
+    if (dirty || moved) {
+      dirty = false;
+      results = evaluateDocument(evalRows(doc.rows), doc.settings);
+      screen.renderResults();
+    }
+    if (hasSliderPlayback()) scheduleFrame();
   });
 }
 
 export function setDoc(value: typeof doc): void {
+  pauseSliders();
   doc = value;
 }
 

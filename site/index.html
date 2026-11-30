@@ -4,11 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Slopculator</title>
-    <meta name="description" content="Free, open-source graphing calculator in your browser. Works offline." />
-    <meta name="theme-color" content="#09090b" />
+    <meta name="description" content="Open-source graphing calculator for the web." />
+    <meta name="theme-color" content="#000000" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Slopculator" />
-    <meta property="og:description" content="Free, open-source graphing calculator in your browser. Works offline." />
+    <meta property="og:description" content="Open-source graphing calculator for the web." />
     <meta name="twitter:card" content="summary_large_image" />
     {{head}}
     {{icon}}
@@ -20,58 +20,39 @@
   <body>
     <header class="nav">
       <div class="wrap">
-        <a class="brand" href="./"><img src="{{logo}}" alt="" width="24" height="24" />Slopculator</a>
-        <a class="hide-narrow" href="https://github.com/Ferro-5G/slopculator">GitHub</a>
+        <a class="brand" href="./"><img src="{{logo}}" alt="" width="22" height="22" />Slopculator</a>
+        <span class="ver">{{version}}</span>
+        <nav class="nav-links" aria-label="Links">
+          <a href="https://github.com/Ferro-5G/slopculator">GitHub</a>
+        </nav>
         <a class="btn primary small" href="app">Open app</a>
       </div>
     </header>
 
     <main>
-      <section class="hero">
+      <section class="hero" aria-labelledby="hero-title">
         <div class="wrap">
-          <div class="pitch">
-            <p class="fine"><span class="badge">Open source · {{version}}</span></p>
-            <h1>Slopculator</h1>
-            <p class="lead">Free, open-source graphing calculator that runs offline in your browser.</p>
+          <div class="intro">
+            <h1 id="hero-title">Slopculator</h1>
+            <p class="lead">Open-source graphing calculator. Type expressions, wire variables together, and graph curves in your browser or offline.</p>
             <div class="cta">
-              <a class="btn primary" href="app">Open Slopculator</a>
-              <a class="btn" href="https://github.com/Ferro-5G/slopculator">Source on GitHub</a>
+              <a class="btn primary" href="app">Open app</a>
+              <a class="btn" href="https://github.com/Ferro-5G/slopculator/releases/latest">Download</a>
+              <a class="btn" href="https://github.com/Ferro-5G/slopculator">GitHub</a>
             </div>
           </div>
-          <div class="shots">
-            <div class="shot-frame">
-              <div class="shot-bar" aria-hidden="true">
-                <span class="shot-dots"><i></i><i></i><i></i></span>
-                <span class="shot-url">slopculator.com/app</span>
-              </div>
-              <img class="shot desktop" src="{{desktop}}" width="1440" height="900" alt="Slopculator on desktop in dark mode, showing a slider wired to an area formula and two graphed curves." />
-            </div>
-            <img class="shot phone" src="{{phone}}" width="390" height="844" alt="Slopculator on a phone in dark mode, showing a slider, curve, and keypad." />
-          </div>
-        </div>
-      </section>
 
-      <section class="facts">
-        <div class="wrap">
-          <article class="fact">
-            <p>Exact math</p>
-            <p><code>0.1 + 0.2</code> is <code>3/10</code> and <code>25!</code> keeps every digit. Type <code>2x</code>, <code>sin 30</code>, or <code>√16</code> like on paper.</p>
-          </article>
-          <article class="fact">
-            <p>296 functions</p>
-            <p>Graphing, statistics, matrices, calculus, units, and HVAC tools on one sheet. <a href="https://github.com/Ferro-5G/slopculator/blob/main/docs/functions.md">Function list</a>.</p>
-          </article>
-          <article class="fact">
-            <p>Offline and private</p>
-            <p>No accounts, ads, or tracking. Sheets stay in your browser, or <a href="https://github.com/Ferro-5G/slopculator/releases/latest">download one HTML file</a>. <a href="privacy">Privacy policy</a>.</p>
-          </article>
+          <div class="shots">
+            <img class="shot desktop" src="{{desktop}}" width="1440" height="900" alt="Slopculator on desktop showing a slider wired to a sine wave graph." />
+            <img class="shot phone" src="{{phone}}" width="390" height="844" alt="Slopculator on a phone showing a slider wired to a sine wave graph above the keypad." />
+          </div>
         </div>
       </section>
     </main>
 
     <footer>
       <div class="wrap">
-        <span>© 2026 Ferro-5G · MIT licensed</span>
+        <span>© 2026 Ferro-5G · MIT</span>
         <nav aria-label="Footer">
           <a href="https://github.com/Ferro-5G/slopculator">GitHub</a>
           <a href="https://github.com/Ferro-5G/slopculator/releases">Releases</a>

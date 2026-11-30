@@ -21,11 +21,14 @@ const SEG_WORDS = {
   angle: ['Angle unit', 'Deg', 'Rad'],
   answers: ['Display', 'Dec', 'Exact'],
   huge: ['Huge answers', 'Short', 'Every digit'],
+  longInputs: ['Long numbers', 'Truncate', 'Show all digits'],
   sd: ['Standard deviation', 'Pop', 'Sample'],
   addPercent: ['Adding a percent', '92', '80.15'],
   working: ['Working', 'Show', 'Hide'],
 } satisfies Record<keyof typeof CHOICES, [string, string, string]>;
 const segWord = (id: keyof typeof CHOICES) => () => SEG_WORDS[id][MODES[id].on() ? 1 : 2];
+syncers.push(() => { app.toggleAttribute('data-full-input', !!doc.display.fullInput); });
+app.toggleAttribute('data-full-input', !!doc.display.fullInput);
 function modeSeg(id: keyof typeof CHOICES): HTMLElement {
   const [label, a, b] = SEG_WORDS[id], m = MODES[id];
   return seg(label, a, b, m.on, (v) => setMode(m, v), m.key ?? '');

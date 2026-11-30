@@ -32,6 +32,7 @@ import { deleteRow, pushStep, setDragListener } from './edits';
 import { copy, motionNow } from './feedback';
 import { app, composerDock, deskRail, exampleGraph, exampleGraphPane, graph, graphGrip, graphPane, graphResize, graphUnpin, listEl, tape, modeBar } from './layout';
 import { insertText } from './lineeditor';
+import { registerEmptyGlass, repaintGlassBackdrop } from './liquidglass';
 import { setRailReveal, syncRail } from './rail';
 import { narrow, kb } from './platform';
 import { focusRow, setHostedCheck, views } from './rowviews';
@@ -416,6 +417,9 @@ function layoutNarrow(cid: string): void {
   tape.classList.remove('cv-wide');
   // The example's title takes room above the column; set it before anything is measured.
   listEl.classList.toggle('has-example', doc.rows.some((r) => isExampleRow(r) && r.id !== cid));
+  // Only the example on the sheet: no wire of its own takes the margin, so the column sits on the composer's rails.
+  const placed = doc.rows.filter((r) => r.id !== cid && (r.kind !== 'expr' || r.text.trim()));
+  listEl.classList.toggle('example-only', placed.length > 0 && placed.every(isExampleRow));
   for (const row of doc.rows) {
     const el = views.get(row.id)?.el;
     if (el) el.style.left = el.style.top = '';
@@ -467,7 +471,8 @@ function layoutNarrow(cid: string): void {
     }
     return [[id, { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }] as const];
   }));
-  frameExample(8, tape.clientHeight > 0 && tape.clientHeight < 340 ? 28 : 34);
+  // Above the example's first block: Clear example (26 px, at the frame's top) and the clear room under it.
+  frameExample(8, tape.clientHeight > 0 && tape.clientHeight < 340 ? 34 : 40);
   syncNodeControls();
   syncMobileSelection();
   applyView();
@@ -938,22 +943,12 @@ function settleLift(): void {
   if (m !== 'full') return;
   const to = el.getBoundingClientRect();
   const s = wide() ? view.scale : 1;
-  el.animate([
-    { transform: `translate(${(l.from.left - to.left) / s}px, ${(l.from.top - to.top) / s}px)`, opacity: 0.55 },
-    { transform: 'none', opacity: 1 },
+  el.style.willChange = 'transform, opacity';
+  const anim = el.animate([
+    { transform: `translate3d(${(l.from.left - to.left) / s}px, ${(l.from.top - to.top) / s}px, 0) scale(0.96)`, opacity: 0.6 },
+    { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
   ], { duration: DURATIONS.launch, easing: CURVES.launch });
-  // Aurora Glow: only the block that just landed glows, briefly (its look's animation takes the class off).
-  if (document.documentElement.hasAttribute('data-glow')) {
-    el.classList.remove('landed');
-    void el.offsetWidth;
-    el.classList.add('landed');
-    const off = (e: AnimationEvent) => {
-      if (e.animationName !== 'au-land') return;
-      el.classList.remove('landed');
-      el.removeEventListener('animationend', off);
-    };
-    el.addEventListener('animationend', off);
-  }
+  anim.finished.then(() => { el.style.willChange = ''; }, () => { el.style.willChange = ''; });
 }
 
 /** A gentle bell curve over its baseline, in a 64-unit square: the empty canvas's mark. */
@@ -997,6 +992,7 @@ function emptyCanvas(): HTMLElement {
   emptyEl = h('div', { class: 'cv-empty', hidden: true },
     h('div', { class: 'cv-empty-badge', 'aria-hidden': 'true' }, mark),
     h('div', { class: 'cv-empty-starters', role: 'group', 'aria-label': 'Start with an example' }, ...chips));
+  registerEmptyGlass(emptyEl);
   return emptyEl;
 }
 /** Shows the empty canvas while the sheet has no blocks, graphs, or active edit; fades it out otherwise. */
@@ -1011,6 +1007,7 @@ function syncEmpty(): void {
   if (el.parentElement !== tape) tape.append(el);
   if (empty) el.hidden = false;
   el.classList.toggle('gone', !empty);
+  repaintGlassBackdrop();
 }
 
 /** A ring that comes and goes on a block: where an edit or an update landed. */

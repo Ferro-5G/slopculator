@@ -23,7 +23,7 @@ describe('the modes table', () => {
   it('starts a new sheet as it always has', () => {
     const on = (m: { read: (d: ModeDoc) => boolean }) => m.read(blank());
     expect(Object.fromEntries(Object.entries(all).map(([id, m]) => [id, on(m)]))).toEqual({
-      angle: true, answers: true, huge: true, sd: true, addPercent: true, working: true, percent: false, letters: false, complex: false,
+      angle: true, answers: true, huge: true, longInputs: true, sd: true, addPercent: true, working: true, percent: false, letters: false, complex: false,
     });
   });
 

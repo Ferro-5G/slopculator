@@ -7,6 +7,7 @@ import { changeHistory } from './persistence';
 import { narrow } from './platform';
 import { listEl } from './layout';
 import { autosaveSheet, renderNow, rowsChanged, sheetChanged, screen, doc, rowIndex, saveSoon, currentSheet, activeId, results } from './sheet';
+import { pauseSlider, pauseSliders } from './sliderplay';
 import { showToast, hideToast } from './toast';
 
 /** A line field never falls back on its own undo, which knew nothing of moves and once ate a moved line's text. */
@@ -25,12 +26,13 @@ export function asOwnStep(label: string | undefined, write: () => void): void {
   write();
   ownStep = undefined;
 }
-function putLine(row: Extract<Row, { kind: 'expr' }>, text: string): void {
+export function putLine(row: Extract<Row, { kind: 'expr' }>, text: string): void {
   row.text = text;
   const input = screen.inputOf(row.id);
   if (input) input.value = text;
 }
 function writeLine(row: Extract<Row, { kind: 'expr' }>, text: string): void {
+  pauseSlider(row.id);
   dragEnds();
   putLine(row, text);
 }
@@ -40,6 +42,7 @@ export function setDragListener(fn: (rowId: string) => void): void {
   onDrag = fn;
 }
 export function dragLine(row: Extract<Row, { kind: 'expr' }>, text: string): void {
+  pauseSlider(row.id);
   dragBegins(row.id, row.text);
   putLine(row, text);
   onDrag(row.id);
@@ -99,6 +102,7 @@ export function pushStep(step: Step, actionOnly = true): void {
   showToast(step.label, () => undoOwn(step), actionOnly);
 }
 export function runUndo(): void {
+  pauseSliders();
   dragEnds();
   try {
     const s = undos.undo();
@@ -108,6 +112,7 @@ export function runUndo(): void {
   }
 }
 export function runRedo(): void {
+  pauseSliders();
   dragEnds();
   try {
     const s = undos.redo();
@@ -117,6 +122,7 @@ export function runRedo(): void {
   }
 }
 function undoOwn(step: Step): void {
+  pauseSliders();
   dragEnds();
   if (undos.newestChange() !== step) return hideToast();
   try {
@@ -166,6 +172,7 @@ export function appendLinkLines(texts: string[], label: string): void {
   pushStep({ label, undo: () => put(before), redo: () => put(rows) }, false);
 }
 export function replaceLines(texts: string[]): void {
+  pauseSliders();
   dragEnds();
   commitRow(activeId);
   const before = doc.rows, beforeActive = activeId;
@@ -203,6 +210,7 @@ export function leaveSheet(): boolean {
 }
 /** Wipe every line at once. Undo brings them back; no confirm dialog in the way. */
 export function clearAll(): void {
+  pauseSliders();
   dragEnds();
   commitRow(activeId);
   const before = doc.rows;
@@ -279,6 +287,7 @@ export function addTable(): void {
   addRow(activeId, { kind: 'table', columns: [{ header: 'x', cells: ['', '', ''] }, { header: 'P', cells: ['', '', ''] }] });
 }
 function removeRow(id: string, focusPrev: boolean, replacement?: Row) {
+  pauseSlider(id);
   dragEnds();
   const i = rowIndex(id);
   if (i < 0) return null;

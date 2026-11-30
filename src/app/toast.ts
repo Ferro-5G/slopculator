@@ -1,5 +1,6 @@
 import { h } from './dom';
 import { toast, composerDock, deskRail, listEl, railList, tape } from './layout';
+import { refreshToastGlass } from './liquidglass';
 import { narrow } from './platform';
 import { TOAST_GAP, TOAST_MS } from '../ui/feedback';
 
@@ -52,10 +53,11 @@ export function showToast(msg: string, undo?: () => void, actionOnly = false): v
   toast.classList.toggle('actionable', !!undo);
   placeToast();
   toast.classList.add('show');
+  refreshToastGlass();
   toastTimer = window.setTimeout(hideToast, undo ? TOAST_MS.action : TOAST_MS.note);
 }
 // Keep an open toast centred over the composer if the window resizes, crosses the phone breakpoint, or the composer shifts.
-export const replaceToast = () => { if (toast.classList.contains('show')) placeToast(); };
+export const replaceToast = () => { if (toast.classList.contains('show')) { placeToast(); refreshToastGlass(); } };
 window.addEventListener('resize', replaceToast);
 narrow.addEventListener('change', replaceToast);
 composerDock.addEventListener('transitionend', (e) => { if (e.target === composerDock) replaceToast(); });

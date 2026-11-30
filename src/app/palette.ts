@@ -19,6 +19,7 @@ import { graph } from './layout';
 import { insertFromSearch } from './lineeditor';
 import { COMBINE_HELP, COMBINE_OPS } from '../ui/combine';
 import { openBuilder, openMatrixEditor, openShapeEditor, openVectorEditor } from './editors';
+import { phoneGlassActive } from './liquidglass';
 import { coarse, kb, narrow } from './platform';
 import { showPrivacy } from './privacydialog';
 import { focusLine } from './rowviews';
@@ -145,34 +146,107 @@ function fuzzy(q: string, text: string): number {
   if (words.length > 1 && words.every((w) => at(w) >= 0)) return 400 - t.length / 10;
   return -1;
 }
+type LayerGroup = Command['group'];
+const LAYERS: readonly { id: LayerGroup; short: string; label: string }[] = [
+  { id: 'Function', short: 'f(x)', label: 'Functions' },
+  { id: 'Action', short: 'do', label: 'Actions' },
+  { id: 'Example', short: 'try', label: 'Examples' },
+];
+const SEARCH_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+
 export function openPalette(): void {
   if (document.querySelector('dialog.palette[open]')) return;
   closePopovers();
   const all = paletteCommands();
-  const input = h('input', { class: 'pal-input', type: 'text', placeholder: 'Search functions, actions, and examples', spellcheck: 'false', autocomplete: 'off',
+  const glassMode = phoneGlassActive();
+  const input = h('input', { class: 'pal-input', type: 'text', placeholder: glassMode ? 'Search' : 'Search functions, actions, and examples', spellcheck: 'false', autocomplete: 'off',
     role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'pal-list', 'aria-autocomplete': 'list', 'aria-label': 'Command palette' });
   const list = h('div', { class: 'pal-list', id: 'pal-list', role: 'listbox' });
-  const dialog = h('dialog', { class: 'palette', 'aria-label': 'Command palette' }, input, list);
+  let activeLayer: LayerGroup | null = null;
+  let ghostEl: HTMLElement | null = null;
+  let scopeBadge: HTMLButtonElement | null = null;
+  let barEl: HTMLElement | null = null;
+  let dialog: HTMLDialogElement;
+
+  const setLayer = (next: LayerGroup | null) => {
+    activeLayer = activeLayer === next ? null : next;
+    sel = input.value.trim() || activeLayer || recentFns.length ? 0 : -1;
+    draw();
+    input.focus();
+  };
+
+  if (glassMode) {
+    const iconWrap = h('span', { class: 'pal-lens', 'aria-hidden': 'true' });
+    iconWrap.innerHTML = SEARCH_SVG;
+    ghostEl = h('span', { class: 'pal-ghost', 'aria-hidden': 'true' });
+    scopeBadge = h('button', { type: 'button', class: 'pal-scope', hidden: true, 'aria-label': 'Clear filter' });
+    scopeBadge.addEventListener('mousedown', (e) => e.preventDefault());
+    scopeBadge.addEventListener('click', () => setLayer(null));
+    const fieldWrap = h('div', { class: 'pal-field-wrap' }, scopeBadge, input, ghostEl);
+    const barRow = h('div', { class: 'pal-bar-row' }, iconWrap, fieldWrap);
+    const drops = LAYERS.map((layer, idx) => {
+      const btn = h('button', {
+        type: 'button',
+        class: `pal-drop d${idx}`,
+        'data-glass-drop': '',
+        'aria-label': `Filter by ${layer.label}`,
+      }, layer.short);
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+      btn.addEventListener('click', () => setLayer(layer.id));
+      return btn;
+    });
+    const closeBtn = h('button', { type: 'button', class: 'pal-close', 'aria-label': 'Close Find' }, '×');
+    closeBtn.addEventListener('click', () => dialog.close());
+    barEl = h('div', { class: 'pal-bar' }, barRow, ...drops, closeBtn);
+    const sheetEl = h('div', { class: 'pal-glass-sheet' }, list);
+    dialog = h('dialog', { class: 'palette pal-glass', 'aria-label': 'Command palette' }, barEl, sheetEl);
+  } else {
+    dialog = h('dialog', { class: 'palette', 'aria-label': 'Command palette' }, input, list);
+  }
+
   if (coarse.matches) input.inputMode = 'search';
   let shown: Command[] = [];
   // Nothing chosen yet and nothing typed: nothing is selected, so Enter on a fresh palette does nothing (it once inserted
   // ln()). With recent functions the newest is selected, ready to insert again.
   let sel = recentFns.length ? 0 : -1;
+  const syncGlassUi = (q: string) => {
+    if (!glassMode || !barEl) return;
+    const apart = !q && !activeLayer;
+    barEl.classList.toggle('budding', apart);
+    if (scopeBadge) {
+      const layer = LAYERS.find((l) => l.id === activeLayer);
+      scopeBadge.hidden = !layer;
+      scopeBadge.textContent = layer ? `${layer.label} ×` : '';
+    }
+    if (ghostEl) {
+      const top = q && shown[0] ? shown[0] : null;
+      const raw = input.value;
+      if (top && raw && top.label.toLowerCase().startsWith(raw.toLowerCase()) && top.label.length > raw.length) {
+        ghostEl.replaceChildren(
+          h('span', { class: 'pal-ghost-pad' }, raw),
+          h('span', { class: 'pal-ghost-tail' }, top.label.slice(raw.length)),
+        );
+      } else {
+        ghostEl.replaceChildren();
+      }
+    }
+  };
   const draw = () => {
     const q = input.value.trim().toLowerCase();
+    const pool = activeLayer ? all.filter((c) => c.group === activeLayer) : all;
     const rank = (c: Command): number => {
       if (!c.fn) return Math.max(fuzzy(q, c.label), fuzzy(q, c.detail) - 300, c.keys ? fuzzy(q, c.keys) - 400 : -1);
       const s = searchScore(q, c.fn);
       return s < SHOW_FROM ? -1 : s + (PRIORITY.includes(c.label) ? 40 : 0);
     };
-    const scored = all
+    const scored = pool
       .map((c) => ({ c, s: q ? rank(c) : 0 }))
       .filter((x) => x.s >= 0 || !q)
       .sort((a, b) => b.s - a.s || (a.c.group === b.c.group ? 0 : a.c.group === 'Action' ? -1 : 1));
     if (!q) {
-      const fns = new Map(all.filter((c) => c.fn).map((c) => [c.label, c]));
-      const first = findDefaults(all.flatMap((c) => (c.fn ? [c.fn] : [])), recentFns).map((e) => fns.get(e.name)!).filter(Boolean);
-      const rest = all.filter((c) => !c.fn);
+      const fns = new Map(pool.filter((c) => c.fn).map((c) => [c.label, c]));
+      const first = findDefaults(pool.flatMap((c) => (c.fn ? [c.fn] : [])), recentFns).map((e) => fns.get(e.name)!).filter(Boolean);
+      const rest = pool.filter((c) => !c.fn);
       shown = [...first, ...rest.filter((c) => !c.danger), ...rest.filter((c) => c.danger)].slice(0, 60);
     } else shown = scored.slice(0, 60).map((x) => x.c);
     sel = Math.min(sel, shown.length - 1);
@@ -189,6 +263,7 @@ export function openPalette(): void {
     }));
     if (!shown.length) list.append(h('div', { class: 'pal-empty' }, 'No matches.'));
     input.setAttribute('aria-activedescendant', shown.length && sel >= 0 ? `pal-${sel}` : '');
+    syncGlassUi(q);
   };
   const mark = () => {
     list.querySelectorAll('.pal-item').forEach((el, i) => { el.classList.toggle('sel', i === sel); el.setAttribute('aria-selected', String(i === sel)); });
@@ -202,8 +277,15 @@ export function openPalette(): void {
     if (c.group === 'Function') focusLine();
     c.run();
   };
-  input.addEventListener('input', () => { sel = input.value.trim() || recentFns.length ? 0 : -1; draw(); });
+  input.addEventListener('input', () => { sel = input.value.trim() || activeLayer || recentFns.length ? 0 : -1; draw(); });
   input.addEventListener('keydown', (e) => {
+    if (e.key === 'Backspace' && !input.value && activeLayer) {
+      e.preventDefault();
+      activeLayer = null;
+      sel = recentFns.length ? 0 : -1;
+      draw();
+      return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (!shown.length) return;
@@ -214,8 +296,11 @@ export function openPalette(): void {
       choose();
     }
   });
-  dialog.addEventListener('close', () => { if (!document.activeElement || document.activeElement === document.body) focusLine(); });
+  dialog.addEventListener('close', () => {
+    if (!document.activeElement || document.activeElement === document.body) focusLine();
+  });
   dialog.addEventListener('mousedown', (e) => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
   mountDialog(dialog);
   draw();
   dialog.showModal();

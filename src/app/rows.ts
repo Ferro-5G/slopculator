@@ -8,6 +8,7 @@ import { backspaceEdit, matrixPrevCell, matrixRowStep, slotForEnd, slotStep } fr
 import type { Row } from './docmodel';
 import { h, lineIcon } from './dom';
 import { COMBINE_OPS, combineLines as numericLines } from '../ui/combine';
+import { pauseSlider } from './sliderplay';
 import { moveRow, addRow, combineAll, deleteRow, dragEnds, recordTyping, pushStep, setLineText, commitRow, committed } from './edits';
 import { pulse, copy } from './feedback';
 
@@ -254,6 +255,7 @@ function makeExprView(row: Extract<Row, { kind: 'expr' }>): RowView {
   input.addEventListener('blur', () => requestAnimationFrame(renderResults));
   input.addEventListener('focus', () => { if (el.classList.contains('has-error') || el.classList.contains('calm')) renderResults(); });
   input.addEventListener('input', () => {
+    pauseSlider(row.id);
     dragEnds();
     el.classList.add('typing');
     clearTimeout(typingTimer);
@@ -299,6 +301,7 @@ function makeExprView(row: Extract<Row, { kind: 'expr' }>): RowView {
     const parts = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     if (parts.length < 2) return;
     e.preventDefault();
+    pauseSlider(row.id);
     dragEnds();
     const before = row.text;
     const s = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? input.value.length;
@@ -422,7 +425,7 @@ export function syncRowTabStops(): void {
   for (const [id, v] of views) {
     const on = id === activeId;
     v.el.querySelectorAll<HTMLElement>('input, button, select').forEach((el) => {
-      if (el.classList.contains('cv-steps')) { el.tabIndex = 0; return; }
+      if (el.matches('.cv-steps, .slider-play, .slider-speed')) { el.tabIndex = 0; return; }
       const mouseOnly = el.classList.contains('del') || el.classList.contains('result') || el.classList.contains('chip') || el.classList.contains('add-col');
       el.tabIndex = on && !mouseOnly ? 0 : -1;
     });

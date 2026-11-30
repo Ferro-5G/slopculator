@@ -14,6 +14,8 @@ export interface DisplayOpts {
   percent: boolean;
   /** Every digit of a huge answer on screen, not d.ddd × 10ⁿ past 16 digits (the "Huge answers" setting). Off when unset. */
   fullDigits?: boolean;
+  /** Show every digit of long typed numbers on blocks (wrapping across lines) instead of truncating with an ellipsis. Off when unset. */
+  fullInput?: boolean;
 }
 
 const MINUS = '−';
@@ -89,8 +91,8 @@ export function toFraction(x: number, maxDen = 100000): [number, number] | null 
   return null;
 }
 
-function fracString(n: number, d: number, big?: bigint): string {
-  const an = big === undefined ? `${Math.abs(n)}` : `${big < 0n ? -big : big}`;
+function fracString(n: number, d: number): string {
+  const an = `${Math.abs(n)}`;
   const s = d === 1 ? an : `${an}/${d}`;
   return (n < 0 ? MINUS : '') + s;
 }
@@ -160,8 +162,24 @@ function confirms(form: Form, ex: X.Real): boolean {
   }
 }
 
+/** The longest denominator a fraction shows: det(hilbert(10)) is 1 over 53 digits. */
+const LONG_DEN = 10n ** 60n;
+
+/** A fraction's text. A denominator past MAX_DEN shows only under a small numerator, and only when the decimal never ends. */
+function exactFraction(q: X.Rat): string | null {
+  if (q.d === 1n) return null;
+  if (q.d > MAX_DEN_BIG) {
+    if (q.n < -1000000n || q.n > 1000000n || q.d >= LONG_DEN) return null;
+    let d = q.d;
+    while (d % 2n === 0n) d /= 2n;
+    while (d % 5n === 0n) d /= 5n;
+    if (d === 1n) return null;
+  }
+  return `${q.n}/${q.d}`;
+}
+
 export function fractionText(x: number, ex?: Num): string | null {
-  if (ex && ex.k === 'q') return ex.d === 1n || ex.d > MAX_DEN_BIG ? null : `${ex.n}/${ex.d}`;
+  if (ex && ex.k === 'q') return exactFraction(ex);
   if (ex && ex.k === 'pi') return null;
   const f = Number.isInteger(x) ? null : toFraction(x, MAX_DEN);
   if (!f) return null;
@@ -170,7 +188,7 @@ export function fractionText(x: number, ex?: Num): string | null {
 
 export function exactText(x: number, ex?: Num): string | null {
   if (!ex) return exactForm(x);
-  if (ex.k === 'q') return ex.d === 1n || ex.d > MAX_DEN_BIG ? null : fracString(Number(ex.n), Number(ex.d), ex.n);
+  if (ex.k === 'q') return exactFraction(ex)?.replace('-', MINUS) ?? null;
   if (ex.k === 'pi') {
     if (ex.d > MAX_DEN_BIG || ex.n > 1000000n || ex.n < -1000000n) return null;
     return formText({ n: Number(ex.n), d: Number(ex.d), pi: true });
@@ -195,8 +213,8 @@ const isNum = (v: Precise): v is Num => 'k' in v;
 function part(ex: Precise | undefined, i: number): Precise | undefined {
   if (!ex || isNum(ex)) return undefined;
   if (ex.t === 'list') return ex.items[i];
-  if (ex.t === 'matrix') return undefined;
-  return ex.c[i];
+  if (ex.t === 'point' || ex.t === 'vector') return ex.c[i];
+  return undefined;
 }
 const numOf = (ex: Precise | undefined): Num | undefined => (ex && isNum(ex) ? ex : undefined);
 const cell = (ex: Precise | undefined, i: number, j: number): Num | undefined => (ex && !isNum(ex) && ex.t === 'matrix' ? ex.m[i]?.[j] : undefined);
@@ -205,9 +223,12 @@ export function formatValue(v: Value, o: DisplayOpts, prob = false, ex?: Precise
   if (typeof v === 'number') return formatNumber(v, o, prob, numOf(ex));
   switch (v.t) {
     case 'complex': {
-      const re = v.re === 0 ? '' : formatNumber(v.re, o);
+      const z = ex && !isNum(ex) && ex.t === 'complex' ? ex : undefined;
+      const re = (z ? X.isZeroNum(z.re) : v.re === 0) ? '' : formatNumber(v.re, o, false, z?.re);
       const mag = Math.abs(v.im);
-      const im = (mag === 1 ? '' : formatNumber(mag, o)) + 'i';
+      const exactMag = z && (z.im.n < 0n ? X.neg(z.im) : z.im);
+      const unit = z ? z.im.n === z.im.d || z.im.n === -z.im.d : mag === 1;
+      const im = (unit ? '' : formatNumber(mag, o, false, exactMag)) + 'i';
       if (!re) return (v.im < 0 ? MINUS : '') + im;
       return `${re} ${v.im < 0 ? MINUS : '+'} ${im}`;
     }
@@ -238,7 +259,14 @@ export function plainValue(v: Value, o: DisplayOpts, prob = false, ex?: Precise)
     return plainNum(v, o.places, e);
   }
   switch (v.t) {
-    case 'complex': return `${plainNumber(v.re, o.places)}${v.im < 0 ? '-' : '+'}${plainNumber(Math.abs(v.im), o.places)}i`;
+    case 'complex': {
+      const z = ex && !isNum(ex) && ex.t === 'complex' ? ex : undefined;
+      const mag = Math.abs(v.im);
+      const exactMag = z && (z.im.n < 0n ? X.neg(z.im) : z.im);
+      const re = (o.exact && z && fractionText(v.re, z.re)) || plainNum(v.re, o.places, z?.re);
+      const im = (o.exact && z && fractionText(mag, exactMag)) || plainNum(mag, o.places, exactMag);
+      return `${re}${v.im < 0 ? '-' : '+'}${im}i`;
+    }
     case 'list': return `{${v.items.map((it, i) => plainValue(it, o, prob, part(ex, i))).join(', ')}}`;
     case 'point': return `(${v.c.map((c, i) => plainNum(c, o.places, numOf(part(ex, i)))).join(', ')})`;
     case 'vector': return `<${v.c.map((c, i) => plainNum(c, o.places, numOf(part(ex, i)))).join(', ')}>`;

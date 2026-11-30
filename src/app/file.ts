@@ -265,11 +265,16 @@ export function openSessionDialog(): void {
 export function exportJSON(): void {
   downloadBlob(new Blob([JSON.stringify({ app: 'slopculator', version: 1, ...doc }, null, 2)], { type: 'application/json' }), `${fileStem(currentSheet)}-${fileDate()}.json`);
 }
+export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 export function importJSON(): void {
   const input = h('input', { type: 'file', accept: '.json,application/json' });
   input.addEventListener('change', async () => {
     const f = input.files?.[0];
     if (!f) return;
+    if (f.size > MAX_IMPORT_BYTES) {
+      showToast(`Couldn't read ${f.name}: file is larger than 5 MB`);
+      return;
+    }
     try {
       const parsed: unknown = JSON.parse(await f.text());
       // Checked before anything changes: another kind of JSON would otherwise replace the sheet with a blank one.
@@ -318,8 +323,8 @@ function followOtherTab(): void {
   for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) dialog.close('cancel');
   dragEnds();
   hideToast();
-  undos.clear();
   setDoc(next.doc);
+  undos.clear();
   setCurrentSheet(next.name, false);
   rebuildRows();
   applyTheme();

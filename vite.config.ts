@@ -63,6 +63,23 @@ function sharedBreakpoints(): Plugin {
   };
 }
 
+/**
+ * The stylesheets write backdrop-filter and then its -webkit- twin. The minifier (Lightning CSS) keeps only the later
+ * of the pair, the prefixed one, which Chrome, Edge and Firefox don't read: a built copy blurred nothing outside Safari.
+ * With the twin dropped here, the minifier writes the prefix back itself, ahead of the standard property.
+ */
+function standardBackdropFilter(): Plugin {
+  return {
+    name: 'standard-backdrop-filter',
+    enforce: 'pre',
+    apply: 'build',
+    transform(code, id) {
+      if (!id.split('?')[0].endsWith('.css') || !code.includes('-webkit-backdrop-filter')) return null;
+      return { code: code.replace(/((?<![-\w])backdrop-filter:\s*([^;{}]+);\s*)-webkit-backdrop-filter:\s*\2;/g, '$1'), map: null };
+    },
+  };
+}
+
 /** The stylesheet writes @palette; where its colors go; this fills them in from the palettes both platforms draw. */
 function sharedColors(): Plugin {
   return {
@@ -150,8 +167,8 @@ function siteMeta(): Plugin {
           start_url: '/app',
           scope: '/',
           display: 'standalone',
-          background_color: '#06070c',
-          theme_color: '#06070c',
+          background_color: '#000000',
+          theme_color: '#000000',
           icons: [{ src: '/apple-touch-icon.png', sizes: '1024x1024', type: 'image/png', purpose: 'any' }],
         }, null, 2) + '\n',
       });
@@ -217,7 +234,7 @@ const mobile = mobileTests();
 
 export default defineConfig({
   base: './',
-  plugins: [sharedBreakpoints(), sharedColors(), woff2Only(), siteMeta(), viteSingleFile()],
+  plugins: [sharedBreakpoints(), sharedColors(), standardBackdropFilter(), woff2Only(), siteMeta(), viteSingleFile()],
   build: { assetsInlineLimit: 100_000_000 },
   test: {
     include: ['test/**/*.test.ts', ...mobile.include],

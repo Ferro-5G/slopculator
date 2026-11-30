@@ -32,8 +32,7 @@ function shiftFloor(x: bigint, k: number): bigint {
 /** x·2^k, rounding up when k < 0. */
 function shiftCeil(x: bigint, k: number): bigint {
   if (k >= 0) return x << BigInt(k);
-  const K = BigInt(-k);
-  return (x + (1n << K) - 1n) >> K;
+  return -((-x) >> BigInt(-k));
 }
 
 /** x·2^−k rounded to nearest, ties away from zero. */
@@ -369,3 +368,89 @@ export function atan(x: Ball, p: number): Ball {
   const err = BigInt((2 * n + 16) << halvings);
   return norm(R, -w, err + lipschitz1(x, -w), p);
 }
+
+/** Enclose a lower and an upper bound, rounding their outer endpoints to a common exponent. */
+function hull(a: Ball, b: Ball, p: number): Ball {
+  const e = Math.max(a.e, b.e);
+  const lo = shiftFloor(a.m - a.r, a.e - e);
+  const hi = shiftCeil(b.m + b.r, b.e - e);
+  const m = (lo + hi) >> 1n;
+  return norm(m, e, hi - m, p);
+}
+
+function erfSeries(x: Ball, square: Ball, p: number, tick: () => void): Ball {
+  const q = p + 24;
+  const limit = top(x) - p - 12;
+  let term = x, sum = x;
+  for (let k = 1; k <= 20000; k++) {
+    tick();
+    const index = fromInt(BigInt(k), q);
+    term = div(mul(term, neg(square), q), index, q);
+    const delta = div(term, fromInt(BigInt(2 * k + 1), q), q);
+    // The omitted alternating terms decrease after k >= x². The first omitted term bounds the remainder.
+    if (top(delta) <= limit && (sign(sub(index, square, q)) ?? -1) >= 0) {
+      const magnitude = abs(delta.m) + delta.r;
+      const bounded = add(sum, { m: 0n, r: magnitude, e: delta.e }, q);
+      return div({ ...bounded, e: bounded.e + 1 }, sqrt(pi(q), q), p);
+    }
+    sum = add(sum, delta, q);
+  }
+  throw new Undecided('error function series did not converge');
+}
+
+/** Bound ∫₀∞ exp(−t² − 2xt) dt with consecutive continued-fraction convergents. */
+function erfcIntegral(x: Ball, p: number, tick: () => void): Ball {
+  const q = p + 32;
+  const twiceX = { ...x, e: x.e + 1 };
+  const denominator = (r: Ball) => add(twiceX, { ...r, e: r.e + 1 }, q);
+  const convergent = (depth: number): Ball => {
+    let ratio = ZERO;
+    for (let k = depth; k > 0; k--) {
+      tick();
+      ratio = div(fromInt(BigInt(k), q), denominator(ratio), q);
+    }
+    return div(ONE, denominator(ratio), q);
+  };
+  for (let depth = 16; depth <= 4096; depth *= 2) {
+    // Integration by parts gives R_k = k/(2x + 2R_(k+1)) for consecutive moments of the integrand.
+    // The two depths start with opposite bounds on the omitted ratio and bracket the integral.
+    const b = hull(convergent(depth + 1), convergent(depth), q);
+    if (b.r << BigInt(p + 8) <= b.m) return norm(b.m, b.e, b.r, p);
+  }
+  throw new Undecided('error function continued fraction did not converge');
+}
+
+function errorPoint(x: Ball, complement: boolean, p: number, tick: () => void): Ball {
+  if (isZero(x)) return complement ? ONE : ZERO;
+  const negative = x.m < 0n;
+  const mag = negative ? neg(x) : x;
+  const estimate = approx(mag.m, mag.e);
+  if (!(estimate < 2 ** 20)) throw new Undecided('error function argument too large');
+  const squareEstimate = estimate * estimate;
+  if (squareEstimate <= Math.max(32, p / 8)) {
+    // Allow for the growth of the series terms and the cancellation in 1 − erf(x).
+    const q = p + Math.ceil(3 * squareEstimate) + 48;
+    const result = erfSeries(mag, mul(mag, mag, q + 24), q, tick);
+    const signed = negative ? neg(result) : result;
+    return complement ? sub(ONE, signed, p) : norm(signed.m, signed.e, signed.r, p);
+  }
+  const q = p + 24;
+  const square = mul(mag, mag, q + 2 * top(mag) + 12);
+  const prefactor = div(exp(neg(square), q), sqrt(pi(q), q), q);
+  const half = mul(prefactor, erfcIntegral(mag, q, tick), q);
+  const tail = { ...half, e: half.e + 1 };
+  if (complement) return negative ? sub(fromInt(2n, p), tail, p) : norm(tail.m, tail.e, tail.r, p);
+  const result = sub(ONE, tail, p);
+  return negative ? neg(result) : result;
+}
+
+function errorFunction(x: Ball, complement: boolean, p: number, tick: () => void): Ball {
+  if (x.r === 0n) return errorPoint(x, complement, p, tick);
+  // erf is increasing and erfc is decreasing, so the endpoint values bound the whole input ball.
+  const lo = errorPoint({ ...x, m: x.m - x.r, r: 0n }, complement, p + 8, tick);
+  const hi = errorPoint({ ...x, m: x.m + x.r, r: 0n }, complement, p + 8, tick);
+  return complement ? hull(hi, lo, p) : hull(lo, hi, p);
+}
+
+export const erf = (x: Ball, p: number, tick: () => void): Ball => errorFunction(x, false, p, tick);
+export const erfc = (x: Ball, p: number, tick: () => void): Ball => errorFunction(x, true, p, tick);

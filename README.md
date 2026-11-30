@@ -11,7 +11,7 @@ A free, open-source graphing calculator on a live canvas. Use it at **[slopculat
 
 - **Connected lines.** `a = 3` makes a slider, `f(x) = x^2` graphs and can be called later, and linked blocks update as you drag.
 - **Exact math.** `0.1 + 0.2` is `3/10`, `2^64` keeps every digit, and roots, logs, and trig only show proven digits.
-- **296 functions.** Statistics, distributions, regressions, matrices, vectors, calculus, units, and HVAC tools. See [docs/functions.md](docs/functions.md).
+- **297 functions.** Statistics, distributions, regressions, matrices, vectors, calculus, units, and HVAC tools. See [docs/functions.md](docs/functions.md).
 - **Offline and private.** No accounts, analytics, or network requests. Sheets stay in your browser. See [PRIVACY.md](PRIVACY.md).
 
 ## Run locally

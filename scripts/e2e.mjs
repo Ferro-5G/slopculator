@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { appUrl, exposeKeys, launchBrowser, openApp } from './lib/app.mjs';
+import { exposeKeys, KEYS, launchBrowser } from './lib/app.mjs';
 
 mkdirSync('.shots', { recursive: true });
 // Independent browser profiles make optional parallel batches safe. E2E_SHARD=0/4 runs the first of four.
@@ -9,6 +9,16 @@ let checkIndex = 0;
 const browser = await launchBrowser();
 const results = [];
 const errors = [];
+// Give storage and clipboard a web origin while keeping the suite on the built, self-contained artifact.
+const appUrl = 'http://localhost/';
+const appOrigin = new URL(appUrl).origin;
+const appHtml = readFileSync('dist/index.html');
+const waitForBoot = (page) => page.waitForFunction(() =>
+  window.slopculator && document.activeElement?.matches('.composer .expr'), null, { timeout: 10000 });
+async function openApp(page) {
+  await page.goto(appUrl);
+  await waitForBoot(page);
+}
 
 /** @param phone true for a 390 × 844 phone, or a phone's viewport ({ width: 375, height: 667 }). */
 /** @param open opens the app in the page, for a check that serves it its own way. */
@@ -21,17 +31,18 @@ async function check(name, fn, phone = false, { folded = false, clock = false, o
     : { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await exposeKeys(context);
+  await context.route((url) => url.origin === appOrigin && url.pathname === '/',
+    (route) => route.fulfill({ contentType: 'text/html', body: appHtml }));
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
   // Before the app starts, so a timer from before a freeze can't fire past it and clearTimeout can't miss one.
   if (clock) await page.clock.install();
-  // A reload waits for the app to finish booting (its agent API is the last thing boot sets up), so a check never reads
-  // the page before the saved sheet and settings are back. A fixed wait after it wasn't always enough on CI.
+  // As with openApp, let boot's first render and focus run before interacting with the reloaded sheet.
   if (!clock) {
     const reload = page.reload.bind(page);
     page.reload = async (options) => {
       const r = await reload(options);
-      await page.waitForFunction(() => !!window.slopculator, null, { timeout: 10000 }).catch(() => {});
+      await waitForBoot(page);
       return r;
     };
   }
@@ -69,6 +80,11 @@ const drawSomething = async (page, { text = 'y = x', clock = false } = {}) => {
   else await page.waitForFunction(() => !!document.querySelector('.tape .graph-pane'));
 };
 const lines = (page) => page.evaluate(() => window.slopculator.lines());
+/** Wait for a debounced save before a check that needs the saved value on the next navigation. */
+const waitForSaved = (page, path, value) => page.waitForFunction(({ path, value }) => {
+  const saved = JSON.parse(localStorage.getItem(window.slopKeys.document) ?? 'null');
+  return path.reduce((node, key) => node?.[key], saved) === value;
+}, { path, value }, { timeout: 8000 });
 /** For a check run with { clock: true }. Only page.clock.runFor moves the page's clock then, so holds and toasts don't depend on how busy the machine is. */
 const freezeClock = (page) => page.clock.pauseAt(Date.now() + 1000);
 /** Records what the graph writes on its canvases, which nothing in the DOM shows. */
@@ -299,6 +315,7 @@ await check('canvas: an unsent Update r survives a reload as the draft, not as a
   await typeLine(page, 'A = πr^2');
   await page.keyboard.type('r = 6');
   await page.waitForFunction(() => document.querySelector('.composer-enter')?.textContent === 'Update r');
+  await waitForSaved(page, ['rows', 2, 'text'], 'r = 6');
   await page.reload();
   await page.waitForFunction(() => document.querySelector('.composer-enter')?.textContent === 'Update r');
   const after = await lines(page);
@@ -511,6 +528,89 @@ await check('phone canvas: on a busier sheet sliders leave open canvas on their 
   for (let i = 0; i < routes.length; i++) for (let j = 0; j < i; j++) if (wiresCross(routes[i], routes[j])) pairs++;
   expect(pairs <= 4, `too many crossings: ${pairs}`);
 }, true);
+
+for (const phone of [false, true]) {
+  await check(`animated sliders: ${phone ? 'phone Cascade' : 'desktop'} plays, changes speed, and pauses for a drag or duplicate`, async (page) => {
+    await page.evaluate(async () => {
+      window.slopculator.setLines(['a = 2', 'b = 3', 'c = 2a']);
+      await document.fonts.ready;
+    });
+    const range = page.getByRole('slider', { name: 'a', exact: true });
+    const row = page.locator('.row.blk-slider', { has: range });
+    const play = page.getByRole('button', { name: 'Play animation for a' });
+    const pause = page.getByRole('button', { name: 'Pause animation for a' });
+    const speed = row.locator('.slider-speed');
+    const press = (button) => phone ? button.tap() : button.click();
+    await play.waitFor({ state: 'visible' });
+    await freezeClock(page);
+    const idle = await row.boundingBox();
+    expect(await speed.isHidden(), 'the idle speed button is visible');
+    if (phone) {
+      const c = await column(page);
+      expect(c.column.right - idle.x - idle.width >= 60, 'the idle slider fills the phone column');
+    }
+
+    await press(play);
+    await pause.waitFor({ state: 'visible' });
+    await speed.waitFor({ state: 'visible', timeout: 3000 });
+    expect(await page.locator('.row.blk-slider .slider-playback[data-name="b"] .slider-speed').isHidden(), 'playing a also shows speed for b');
+    for (const label of ['1×', '2×', '0.5×']) {
+      if (label !== '1×') await press(speed);
+      expect(await speed.getAttribute('aria-label') === `Animation speed for a, ${label}` && await speed.textContent() === label, `expected ${label}`);
+    }
+
+    // Run animation frames with the clock under test control, then inspect the slider and its dependent.
+    await page.clock.runFor(650);
+    const advanced = await lines(page);
+    expect(advanced[0].value > 2 && advanced[2].value === 2 * advanced[0].value, `playback did not update the dependent: ${JSON.stringify(advanced)}`);
+    expect(Number(await range.inputValue()) === advanced[0].value, 'the painted slider value did not advance');
+    if (phone) {
+      const fit = await row.evaluate((el) => {
+        const block = el.getBoundingClientRect();
+        const range = el.querySelector('.slider').getBoundingClientRect();
+        const play = el.querySelector('.slider-play').getBoundingClientRect();
+        const speed = el.querySelector('.slider-speed');
+        const pill = speed.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(speed);
+        const ink = text.getBoundingClientRect();
+        return pill.left >= play.right && pill.right <= Math.min(block.right, innerWidth) &&
+          Math.abs(pill.top - play.top) < 1 && Math.abs(pill.y + pill.height / 2 - range.y - range.height / 2) < 1 &&
+          text.getClientRects().length === 1 && ink.left >= pill.left && ink.right <= pill.right;
+      });
+      expect(fit, 'the speed pill wraps, overlaps the controls, or extends past the block');
+    }
+
+    await range.scrollIntoViewIfNeeded();
+    const track = await range.boundingBox();
+    const fraction = await range.evaluate((el) => (Number(el.value) - Number(el.min)) / (Number(el.max) - Number(el.min)));
+    const thumb = track.x + 10 + (track.width - 20) * fraction, y = track.y + track.height / 2;
+    await page.mouse.move(thumb, y);
+    await page.mouse.down();
+    expect(await play.isVisible() && await speed.isHidden(), 'pressing the thumb did not pause playback');
+    const held = await range.boundingBox();
+    expect(Math.abs(held.x - track.x) < 1 && Math.abs(held.width - track.width) < 1, `the track moved when the thumb paused playback: ${JSON.stringify({ track, held })}`);
+    await page.mouse.move(thumb + 24, y, { steps: 4 });
+    await page.mouse.up();
+    await page.clock.runFor(64);
+    const dragged = (await lines(page))[0];
+    expect(dragged.value > advanced[0].value, 'the paused thumb did not drag');
+    await page.clock.runFor(650);
+    expect((await lines(page))[0].text === dragged.text, 'the value kept animating after the drag');
+    if (phone) expect((await row.boundingBox()).width === idle.width, 'the idle block kept the speed pill width');
+
+    await press(play);
+    await page.clock.runFor(650);
+    expect(await pause.isVisible() && (await lines(page))[0].text !== dragged.text, 'playback did not restart');
+    // The composer turns a repeated assignment into Update, so append a separate definition to exercise the conflict.
+    await page.evaluate(() => window.slopculator.addLine('a = 9'));
+    expect(await range.count() === 0 && await pause.count() === 0, 'a duplicate left playback controls for a');
+    const conflict = await lines(page);
+    expect(conflict[0].error && conflict.at(-1).error, `the duplicate was not reported: ${JSON.stringify(conflict)}`);
+    await page.clock.runFor(650);
+    expect((await lines(page))[0].text === conflict[0].text, 'the conflicting slider kept animating');
+  }, phone, { clock: true });
+}
 
 await check('phone canvas: on the example sheet the wires drop straight and the held tag rides on its wire', async (page) => {
   await page.evaluate(() => { sessionStorage.setItem('e2e-first-run', '1'); localStorage.removeItem(window.slopKeys.firstRun); localStorage.removeItem(window.slopKeys.current); localStorage.removeItem(window.slopKeys.document); });
@@ -855,9 +955,10 @@ await check('canvas: the first run shows an editable example; Clear example take
   await page.locator('.menu [role=menuitem]', { hasText: 'Start with an example' }).click();
   expect(await page.locator('.examples-dialog .starter-card', { hasText: 'Welcome example' }).isHidden(), 'Examples offers the welcome example while it is on the sheet');
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem(window.slopKeys.document) ?? 'null')?.rows.some((row) => row.example));
   await page.reload();
-  await page.waitForFunction(() => !!window.slopculator);
   await page.click('.example-clear');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem(window.slopKeys.document) ?? 'null')?.rows.every((row) => !row.example));
   await page.reload();
   await page.waitForFunction(() => !!window.slopculator);
   expect(!(await lines(page)).some((x) => x.text === 'k = 45'), 'the example came back by itself');
@@ -1015,6 +1116,55 @@ await check('click on a curve pins a label, a second click takes it off, and Del
   await page.locator('.graph-host').focus();
   await page.keyboard.press('Delete');
   expect((await pins()).length === 0, 'Delete left the pin');
+});
+
+await check('curve scrubbing: hover reads the curve, a drag snaps to its zero, and open graph pans', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['y = x^2 - 4']));
+  const canvas = page.locator('.graph-canvas');
+  await canvas.waitFor({ state: 'visible' });
+  await page.waitForFunction(() => window.slopculator.graphReadout(3, 5)?.startsWith('('));
+  const box = await canvas.boundingBox();
+  const view = () => page.evaluate(() => window.slopculator.graph.view());
+  const initial = await view();
+  const at = (x, y) => [
+    box.x + (x - initial.xmin) / (initial.xmax - initial.xmin) * box.width,
+    box.y + (initial.ymax - y) / (initial.ymax - initial.ymin) * box.height,
+  ];
+  await watchCanvasText(page);
+  const [x, y] = at(3, 5);
+  await page.mouse.move(x, y + 6);
+  const trace = await page.waitForFunction(() => window.canvasText.find(({ text, font }) =>
+    font.startsWith('12px') && /^\([\d.]+, [\d.]+\)$/.test(text)));
+  const label = (await trace.jsonValue()).text;
+  const [tx, ty] = label.slice(1, -1).split(', ').map(Number);
+  expect(Math.abs(tx - 3) < 0.2 && Math.abs(ty - (tx ** 2 - 4)) < 0.001, `the trace is off the curve: ${label}`);
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  expect((await canvas.getAttribute('class')).includes('scrubbing'), 'a press on the curve did not start scrubbing');
+  await page.evaluate(() => { window.canvasText.length = 0; });
+  const [zeroX, zeroY] = at(2, 0);
+  await page.mouse.move(zeroX, zeroY + 8, { steps: 5 });
+  await page.waitForFunction(() => {
+    const text = window.canvasText.filter(({ font }) => font.startsWith('12px')).map(({ text }) => text);
+    return text.some((label, i) => label === '(2, 0)' && text[i + 1] === 'zero');
+  });
+  expect(JSON.stringify(await view()) === JSON.stringify(initial), 'scrubbing panned the graph');
+  await page.mouse.up();
+  expect(!(await canvas.getAttribute('class')).includes('scrubbing'), 'the graph stayed in scrub mode after release');
+
+  const [blankX, blankY] = at(-5, -4);
+  await page.mouse.move(blankX, blankY);
+  await page.mouse.down();
+  expect((await canvas.getAttribute('class')).includes('dragging'), 'a press on open graph did not start panning');
+  await page.mouse.move(blankX + 40, blankY + 25, { steps: 5 });
+  await page.mouse.up();
+  const panned = await view();
+  const dx = 40 / box.width * (initial.xmax - initial.xmin);
+  const dy = 25 / box.height * (initial.ymax - initial.ymin);
+  expect(Math.abs(panned.xmin - (initial.xmin - dx)) < dx / 20 &&
+    Math.abs(panned.ymin - (initial.ymin + dy)) < dy / 20, `the viewport did not follow the drag: ${JSON.stringify(panned)}`);
+  expect(!(await canvas.getAttribute('class')).includes('dragging'), 'the graph stayed in pan mode after release');
 });
 
 await check('probability is written on the shaded curve', async (page) => {
@@ -1325,9 +1475,8 @@ await check('history keeps finished lines through Clear all and a restart', asyn
   await page.waitForTimeout(50);
   expect((await stored()).length === 2, `after arrows: ${(await stored()).length}`);
   await page.keyboard.press('Control+Alt+Backspace');
-  await page.waitForTimeout(50);
+  await waitForSaved(page, ['rows', 0, 'text'], '');
   await page.reload();
-  await page.waitForTimeout(150);
   list = await stored();
   expect(list.length === 2, `after clearing and reloading: ${list.length}`);
   await page.keyboard.press('Control+Alt+y');
@@ -1871,15 +2020,7 @@ for (const look of ['modern']) {
   });
 
   if (look === 'modern') await check(`${look}: a PNG of a graph pane that has never been shown is not blank`, async (page) => {
-    await setLook(page, look);
-    await page.keyboard.press('Control+Alt+Shift+G');
-    // Reload only once the hidden graph is saved; a slow machine can take longer than any fixed wait.
-    await page.waitForFunction(() => { try { return JSON.parse(localStorage.getItem('slopculator:v1') || '{}').ui?.graph === false; } catch { return false; } }, null, { timeout: 8000 });
-    await page.reload();
-    await page.waitForTimeout(200);
-    expect(await page.evaluate(() => !document.querySelector('.graph-pane')?.isConnected), 'the graph block is shown after the reload');
-    await page.keyboard.type('y = x^2');
-    await page.waitForTimeout(300);
+    expect(await page.locator('.graph-pane').count() === 0, 'the graph was mounted at startup');
     const png = await page.evaluate(async () => {
       const img = new Image();
       await new Promise((r) => { img.onload = r; img.src = window.slopculator.graph.png(); });
@@ -1904,10 +2045,18 @@ for (const look of ['modern']) {
     const size = readFileSync(await download.path()).length;
     expect(size > 5000, `downloaded PNG is ${size} bytes`);
     await page.keyboard.press('Control+Alt+Shift+G');
-    await page.waitForTimeout(300);
-    const box = await page.locator('.graph-canvas').boundingBox();
-    expect(box && box.width > 100, 'the graph shows after the export');
-  });
+    const canvas = page.locator('.graph-canvas');
+    await canvas.waitFor({ state: 'visible' });
+    expect((await canvas.boundingBox()).width > 100, 'the shown graph has no room after the export');
+  }, false, { open: async (page) => {
+    await page.addInitScript((key) => {
+      localStorage.setItem(key, JSON.stringify({
+        rows: [{ id: 'parabola', kind: 'expr', text: 'y = x^2', color: 0 }],
+        ui: { graph: false },
+      }));
+    }, KEYS.document);
+    await openApp(page);
+  } });
 }
 
 await check('Motion: Appearance sets it, and the choice survives a reload', async (page) => {
@@ -1919,9 +2068,8 @@ await check('Motion: Appearance sets it, and the choice survives a reload', asyn
   }
   const off = await page.evaluate(() => getComputedStyle(document.querySelector('.key')).transitionDuration);
   expect(off.split(',').every((d) => parseFloat(d) < 0.01), `transitions finish at once: ${off}`);
-  await page.waitForTimeout(700);
+  await waitForSaved(page, ['ui', 'motion'], 'off');
   await page.reload();
-  await page.waitForFunction(() => document.documentElement.dataset.motion === 'off', null, { timeout: 8000 }).catch(() => {});
   expect((await page.getAttribute('html', 'data-motion')) === 'off', 'Off survives a reload');
 });
 
@@ -2004,7 +2152,7 @@ await check('phone: the top bar is one row with a Modes button, and the sheet ho
   const bar = await page.locator('.modebar').boundingBox();
   expect(box.y >= bar.y + bar.height - 1, 'the sheet leaves the top bar in view');
   const groups = await page.locator('.mode-sheet .choice').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
-  expect(JSON.stringify(groups) === '["Angles","Answers","Huge answers","Standard deviation","Adding a percent","Working"]', `choices: ${groups}`);
+  expect(JSON.stringify(groups) === '["Angles","Answers","Huge answers","Long numbers","Standard deviation","Adding a percent","Working"]', `choices: ${groups}`);
   const switches = await page.locator('.mode-sheet .ms-switch .name').allTextContents();
   expect(JSON.stringify(switches) === '["Node canvas","Percent probabilities","Line letters","Complex numbers"]', `switches: ${switches}`);
   expect(await page.isVisible('.mode-sheet .ms-round'), 'rounding is in the sheet');
@@ -2493,10 +2641,9 @@ await check('Hide graph in Modes wins over a plottable line, and Show graph keep
   await page.click('.modebar .desk-more');
   await page.locator('.mode-menu button', { hasText: 'Graph' }).click();
   await page.keyboard.press('Escape');
-  await page.waitForTimeout(300);
-  expect(!(await paneShown(page)), 'Hide graph left it up');
+  await page.locator('.tape .graph-pane').waitFor({ state: 'hidden' });
+  await waitForSaved(page, ['ui', 'graph'], false);
   await page.reload();
-  await page.waitForTimeout(400);
   expect(!(await paneShown(page)), 'the choice did not survive a reload');
   await page.click('.modebar .desk-more');
   await page.locator('.mode-menu button', { hasText: 'Graph' }).click();
@@ -2517,11 +2664,9 @@ await check('desktop: the keypad is up at the start, under the notebook; the Key
   const pad = await page.locator('.keypad').boundingBox(), left = await page.locator('.left').boundingBox();
   expect(pad.y + pad.height <= 900.5 && pad.x >= left.x - 1 && pad.x + pad.width <= left.x + left.width + 1, `the keypad is not at the foot of the notebook: ${JSON.stringify(pad)}`);
   await toggle.click();
-  await page.waitForTimeout(400);
-  expect(await page.isHidden('.keypad'), 'Keypad did not hide it');
-  await page.waitForTimeout(700);
+  await page.locator('.keypad').waitFor({ state: 'hidden' });
+  await waitForSaved(page, ['ui', 'deskKeypad'], false);
   await page.reload();
-  await page.waitForTimeout(300);
   expect(await page.isHidden('.keypad'), 'the hidden keypad was forgotten');
   await page.locator('.modebar .bar-tog', { hasText: 'Keypad' }).click();
   await page.waitForTimeout(400);
@@ -3468,12 +3613,27 @@ await check('UX3 9: ⌃⌥S says Saved; Open list takes arrows', async (page) =>
 
 await check('R5 phone: Modes, Find and File are word pills, as on the phone apps', async (page) => {
   const g = await page.evaluate(() => {
-    const box = (q) => { const e = document.querySelector(q), r = e.getBoundingClientRect(); return { text: e.innerText.trim(), h: Math.round(r.height), l: r.left, r: r.right, bg: getComputedStyle(e).backgroundColor }; };
+    const box = (q) => { const e = document.querySelector(q), r = e.getBoundingClientRect(); return { text: e.innerText.trim(), h: Math.round(r.height), l: r.left, r: r.right, bg: getComputedStyle(e).backgroundColor, glass: e.hasAttribute('data-glass-ready') }; };
     return { modes: box('.modebar .pill.more'), find: box('.head-find'), file: box('.head-pill .menu-btn'), deg: !!document.querySelector('.modebar .desk-modes .seg')?.offsetParent };
   });
   expect(g.modes.text === 'Modes' && g.find.text.startsWith('Find') && g.file.text === 'File' && g.deg, `the bar's words: ${JSON.stringify(g)}`);
-  expect(g.find.h === g.file.h && g.modes.h === g.file.h && g.file.l - g.find.r >= 5 && g.find.l - g.modes.r >= 5, `pills apart and alike: ${JSON.stringify(g)}`);
-  expect([g.modes, g.find, g.file].every((x) => x.bg !== 'rgba(0, 0, 0, 0)'), `pills with no ground: ${JSON.stringify(g)}`);
+  // 4 px apart, as CanvasHeader.ios.tsx spaces them, which leaves the words room for their round ends.
+  expect(g.find.h === g.file.h && g.modes.h === g.file.h && g.file.l - g.find.r >= 3.5 && g.find.l - g.modes.r >= 3.5, `pills apart and alike: ${JSON.stringify(g)}`);
+  expect([g.modes, g.find, g.file].every((x) => x.bg !== 'rgba(0, 0, 0, 0)' || x.glass), `pills with no ground: ${JSON.stringify(g)}`);
+  // Each word gets back what its capsule's round ends take (design principle 8): more than its 9 px either side.
+  const pad = await page.$eval('.modebar .pill.more', (e) => parseFloat(getComputedStyle(e).paddingLeft));
+  expect(pad > 12 && pad < 13, `Modes' padding with its round ends back: ${pad}`);
+}, { width: 402, height: 874 });
+
+await check('R5 phone: below 402 px Find is a magnifier beside History and the bar still fits', async (page) => {
+  const g = await page.evaluate(() => {
+    const find = document.querySelector('.head-find').getBoundingClientRect();
+    const hist = document.querySelector('.head-history').getBoundingClientRect();
+    const bar = document.querySelector('.modebar');
+    return { fw: Math.round(find.width), fh: Math.round(find.height), hw: Math.round(hist.width), word: document.querySelector('.head-find').innerText.trim(), right: Math.round(hist.right), inner: innerWidth, scroll: bar.scrollWidth - bar.clientWidth };
+  });
+  expect(g.fw === g.fh && g.fw <= g.hw && g.word === '', `Find as a magnifier: ${JSON.stringify(g)}`);
+  expect(g.right <= g.inner && g.scroll <= 0, `the bar fits: ${JSON.stringify(g)}`);
 }, true);
 
 for (const [where, phone] of [['desktop', false], ['phone', true]]) for (const look of ['modern']) {
@@ -3670,9 +3830,8 @@ await check('Percent: desktop Modes flips 80 + 15% between 92 (of x, the default
   await page.keyboard.press('Enter');
   await page.waitForTimeout(300);
   expect((await pctResult(page)) === '80.15', `palette: ${await pctResult(page)}`);
-  await page.waitForTimeout(800);
+  await waitForSaved(page, ['settings', 'percentOf'], false);
   await page.reload();
-  await page.waitForTimeout(400);
   expect((await pctResult(page)) === '80.15' && (await page.evaluate(() => window.slopculator.settings().percentOf)) === false, 'a reload keeps As a number');
 });
 
@@ -3967,6 +4126,7 @@ await check('design system: desktop Undo stays available for ten seconds', async
 
 await check('a link adds its lines as one undoable step, within its limits, and never redefines a name', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['rate = 0.05', 'sqrt(16)']));
+  await waitForSaved(page, ['rows', 0, 'text'], 'rate = 0.05');
   const q = ['sqrt(t) = t*100', 'rate = 1', 'k = 2', '1+1', '9'.repeat(1001)].map((l) => `q=${encodeURIComponent(l)}`).join('&');
   await page.goto('about:blank');
   await page.goto(`${appUrl}#${q}`);
@@ -3984,6 +4144,7 @@ await check('a link adds its lines as one undoable step, within its limits, and 
 
 await check('a ?q= query adds nothing, since a query reaches the host\'s logs', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['1+1']));
+  await waitForSaved(page, ['rows', 0, 'text'], '1+1');
   await page.goto('about:blank');
   await page.goto(`${appUrl}?q=${encodeURIComponent('2*21')}`);
   await page.waitForFunction(() => !!window.slopculator);
@@ -4243,6 +4404,124 @@ await check('slider keeps its min/max locked while focused during a drag and ref
   });
   await page.waitForFunction(() => document.querySelector('.slider-row input[type=range]')?.max === '20');
 });
+
+await check('phone: WebGL2 Liquid Glass renders on header pills and Find layers bud/filter cleanly', async (page) => {
+  await page.waitForFunction(() => document.documentElement.hasAttribute('data-phone-glass') && document.querySelectorAll('.modebar [data-glass-ready]').length >= 5, { timeout: 5000 });
+  const ready = await page.evaluate(() => document.querySelectorAll('.modebar [data-glass-ready]').length);
+  expect(ready >= 5, `expected header pills with Liquid Glass ready, got ${ready}`);
+  await page.locator('.head-find').tap();
+  await page.waitForSelector('dialog.palette.pal-glass[open]');
+  const bud = await page.evaluate(() => ({
+    budding: !!document.querySelector('dialog.palette .pal-bar.budding'),
+    drops: document.querySelectorAll('dialog.palette [data-glass-drop]').length,
+  }));
+  expect(bud.budding && bud.drops === 3, `expected 3 budding Find droplets: ${JSON.stringify(bud)}`);
+  await page.locator('dialog.palette .pal-drop').nth(1).click();
+  await page.waitForFunction(() => !document.querySelector('dialog.palette .pal-bar.budding'));
+  const allActions = await page.evaluate(() => [...document.querySelectorAll('dialog.palette .pal-item .pal-tag')].every((e) => e.textContent === 'do'));
+  expect(allActions, 'clicking the Actions droplet did not scope Find to Action items');
+  await page.keyboard.press('Backspace');
+  await page.waitForFunction(() => !!document.querySelector('dialog.palette .pal-bar.budding'));
+  await page.locator('dialog.palette .pal-input').fill('norm');
+  await page.waitForFunction(() => !document.querySelector('dialog.palette .pal-bar.budding'));
+  await page.keyboard.press('Escape');
+}, true);
+
+await check('theme consistency: OLED is neutral, operator caps match fn caps, and Aurora Glow activates cleanly', async (page) => {
+  const rgbOf = (s) => s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)?.slice(1, 4).map(Number) ?? null;
+  for (const theme of ['ink', 'oled', 'paper']) {
+    await page.evaluate((t) => window.slopculator.setSettings({ theme: t }), theme);
+    await page.waitForTimeout(80);
+    const checkKeys = await page.evaluate(() => {
+      const fn = document.querySelector('.keypad .pad .key.fn');
+      const ops = [...document.querySelectorAll('.keypad .pad .key.op')].filter((k) => ['÷', '×', '−', '+'].includes(k.dataset.key));
+      const fnBg = getComputedStyle(fn).backgroundColor;
+      const fnInk = getComputedStyle(fn.querySelector('.kl')).color;
+      return {
+        fnBg,
+        fnInk,
+        ops: ops.map((k) => ({ key: k.dataset.key, bg: getComputedStyle(k).backgroundColor, ink: getComputedStyle(k.querySelector('.kl')).color })),
+        ground: getComputedStyle(document.querySelector('.tape.cv-viewport')).backgroundColor,
+        composerBg: getComputedStyle(document.querySelector('.composer')).backgroundColor,
+      };
+    });
+    expect(checkKeys.ops.length === 4, `${theme}: expected 4 arithmetic operator keys`);
+    for (const op of checkKeys.ops) {
+      expect(op.bg === checkKeys.fnBg, `${theme}: ${op.key} cap ${op.bg} should match fn cap ${checkKeys.fnBg}`);
+      expect(op.ink !== checkKeys.fnInk, `${theme}: ${op.key} sign ${op.ink} should be colored distinct from fn ${checkKeys.fnInk}`);
+    }
+    if (theme === 'oled') {
+      expect(checkKeys.ground === 'rgb(0, 0, 0)', `oled ground should be pure black, got ${checkKeys.ground}`);
+      const cRgb = rgbOf(checkKeys.composerBg);
+      expect(cRgb && Math.abs(cRgb[0] - cRgb[2]) <= 6, `oled composer should stay neutral, got ${checkKeys.composerBg}`);
+    }
+  }
+  await page.evaluate(() => window.slopculator.setSettings({ theme: 'oled' }));
+  await page.waitForTimeout(80);
+  const idleGlow = await page.evaluate(() => ({
+    state: document.querySelector('.composer').dataset.state,
+    haloOpacity: parseFloat(getComputedStyle(document.querySelector('.composer-halo')).opacity),
+    afterOpacity: parseFloat(getComputedStyle(document.querySelector('.composer'), '::after').opacity),
+  }));
+  expect(idleGlow.state === 'idle' && idleGlow.haloOpacity === 0 && idleGlow.afterOpacity === 0, `idle composer should stay calm: ${JSON.stringify(idleGlow)}`);
+  await page.keyboard.type('5+5');
+  await page.waitForFunction(() => document.querySelector('.composer').dataset.state === 'ok');
+  await page.waitForTimeout(420);
+  const okGlow = await page.evaluate(() => ({
+    haloOpacity: parseFloat(getComputedStyle(document.querySelector('.composer-halo')).opacity),
+    beforeOpacity: parseFloat(getComputedStyle(document.querySelector('.composer'), '::before').opacity),
+    afterOpacity: parseFloat(getComputedStyle(document.querySelector('.composer'), '::after').opacity),
+  }));
+  expect(okGlow.haloOpacity > 0.1 && okGlow.beforeOpacity === 0 && okGlow.afterOpacity > 0.9, `ok composer should light Aurora Glow rim + halo: ${JSON.stringify(okGlow)}`);
+  await page.locator('.composer-tabs .key.ti-tab', { hasText: 'Stats' }).click();
+  await page.waitForTimeout(80);
+  const deck = await page.evaluate(() => ({
+    auA: document.querySelector('.composer-dock').style.getPropertyValue('--au-a'),
+    auDeck: document.querySelector('.main > .left').style.getPropertyValue('--au-deck'),
+  }));
+  expect(deck.auA.startsWith('var(--tab-') && deck.auDeck === deck.auA, `switching to Stats should update Aurora deck color: ${JSON.stringify(deck)}`);
+});
+
+await check('phone: theme consistency holds across Ink, OLED, and Paper with no outer glow on landed cards', async (page) => {
+  const rgbOf = (s) => s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)?.slice(1, 4).map(Number) ?? null;
+  for (const theme of ['ink', 'oled', 'paper']) {
+    await page.evaluate((t) => window.slopculator.setSettings({ theme: t }), theme);
+    await page.waitForTimeout(80);
+    const snap = await page.evaluate(() => {
+      const fn = document.querySelector('.keypad .pad .key.fn');
+      const ops = [...document.querySelectorAll('.keypad .pad .key.op')].filter((k) => ['÷', '×', '−', '+'].includes(k.dataset.key));
+      const rootCs = getComputedStyle(document.documentElement);
+      return {
+        fnBg: getComputedStyle(fn).backgroundColor,
+        fnInk: getComputedStyle(fn.querySelector('.kl')).color,
+        ops: ops.map((k) => ({ key: k.dataset.key, bg: getComputedStyle(k).backgroundColor, ink: getComputedStyle(k.querySelector('.kl')).color })),
+        ground: getComputedStyle(document.querySelector('.main > .left')).backgroundColor,
+        glassTint: rootCs.getPropertyValue('--surface-glass-tint').trim(),
+        composerBg: getComputedStyle(document.querySelector('.composer')).backgroundColor,
+      };
+    });
+    expect(snap.ops.length === 4, `phone ${theme}: expected 4 arithmetic operator keys`);
+    for (const op of snap.ops) {
+      expect(op.bg === snap.fnBg, `phone ${theme}: ${op.key} cap ${op.bg} should match fn cap ${snap.fnBg}`);
+      expect(op.ink !== snap.fnInk, `phone ${theme}: ${op.key} sign ${op.ink} should be colored distinct from fn ${snap.fnInk}`);
+    }
+    if (theme === 'oled') {
+      expect(snap.ground === 'rgb(0, 0, 0)', `phone oled ground should be pure black, got ${snap.ground}`);
+      const cRgb = rgbOf(snap.composerBg);
+      expect(cRgb && Math.abs(cRgb[0] - cRgb[2]) <= 6, `phone oled composer should stay neutral, got ${snap.composerBg}`);
+      const tHex = /^#([0-9a-f]{6})$/i.exec(snap.glassTint);
+      const tRgb = tHex ? [0, 2, 4].map((i) => parseInt(tHex[1].slice(i, i + 2), 16)) : rgbOf(snap.glassTint);
+      expect(tRgb && Math.abs(tRgb[0] - tRgb[2]) <= 6, `phone oled glass tint should stay neutral, got ${snap.glassTint}`);
+    }
+  }
+  await page.evaluate(() => window.slopculator.setSettings({ theme: 'oled' }));
+  await page.locator('.composer .expr').click();
+  await page.keyboard.type('5+5');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(180);
+  const landed = await page.evaluate(() => document.querySelectorAll('.rows > .row.blk.landed').length);
+  expect(landed === 0, `newly entered card should not carry an outer .landed glow class, got ${landed}`);
+}, true);
 
 if (!process.env.E2E_MATCH && !shard) console.log(results.join('\n'));
 console.log(`${results.filter((r) => r.startsWith('PASS')).length} passed, ${results.filter((r) => r.startsWith('FAIL')).length} failed`);

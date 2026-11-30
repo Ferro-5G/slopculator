@@ -200,6 +200,8 @@ export function initShell(): void {
   tallestAt = { width: window.innerWidth, height: window.innerHeight };
   window.visualViewport?.addEventListener('resize', syncVisualViewport);
   window.visualViewport?.addEventListener('scroll', syncVisualViewport);
+  document.addEventListener('focusin', syncVisualViewport);
+  document.addEventListener('focusout', syncVisualViewport);
 }
 /** Between the app's keypad and the system keyboard, on a touch screen. */
 export function toggleSysKeyboard(): void {

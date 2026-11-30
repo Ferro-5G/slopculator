@@ -70,6 +70,54 @@ export const real = (b: Ball): Real => ({ k: 'r', b });
 export const ZERO = rat(0n);
 export const ONE = rat(1n);
 
+export interface ComplexNum { t: 'complex'; re: Rat; im: Rat }
+
+export function complexRat(re: Rat, im: Rat): Rat | ComplexNum {
+  return im.n === 0n ? re : { t: 'complex', re, im };
+}
+
+export function complexOp(op: string, a: ComplexNum, b: ComplexNum, p: number): Rat | ComplexNum {
+  const plus = (x: Rat, y: Rat) => add(x, y, p) as Rat;
+  const minus = (x: Rat, y: Rat) => sub(x, y, p) as Rat;
+  const times = (x: Rat, y: Rat) => mul(x, y, p) as Rat;
+  if (op === '+') return complexRat(plus(a.re, b.re), plus(a.im, b.im));
+  if (op === '-') return complexRat(minus(a.re, b.re), minus(a.im, b.im));
+  if (op === '*') {
+    return complexRat(minus(times(a.re, b.re), times(a.im, b.im)), plus(times(a.re, b.im), times(a.im, b.re)));
+  }
+  if (op === '/') {
+    const d = plus(times(b.re, b.re), times(b.im, b.im));
+    return complexRat(
+      div(plus(times(a.re, b.re), times(a.im, b.im)), d, p) as Rat,
+      div(minus(times(a.im, b.re), times(a.re, b.im)), d, p) as Rat,
+    );
+  }
+  throw new Undecided('complex operator');
+}
+
+/** Reducing a power's parts takes a gcd of this many bits. Past it a keystroke would wait, so the double stays. */
+const COMPLEX_POW_BITS = 8192;
+
+/** base^n for a whole n. One shared denominator keeps the squarings in integers, so only the result is reduced. */
+export function complexPow(base: ComplexNum, n: bigint, p: number): Rat | ComplexNum {
+  if (n < 0n) return complexPow(asComplex(complexOp('/', asComplex(ONE), base, p)), -n, p);
+  const d = (base.re.d / gcd(base.re.d, base.im.d)) * base.im.d;
+  let re = base.re.n * (d / base.re.d), im = base.im.n * (d / base.im.d);
+  // Neither part of the result outgrows (|re| + |im|)^n.
+  if (n > 4096n || Math.max(bits(abs(re) + abs(im)), bits(d)) * Number(n) > COMPLEX_POW_BITS) throw new Undecided('complex power too large');
+  let rr = 1n, ri = 0n;
+  for (let k = n; k > 0n; k >>= 1n) {
+    if (k & 1n) [rr, ri] = [rr * re - ri * im, rr * im + ri * re];
+    if (k > 1n) [re, im] = [re * re - im * im, 2n * re * im];
+  }
+  const scale = d ** n;
+  return complexRat(rat(rr, scale), rat(ri, scale));
+}
+
+export function asComplex(v: Rat | ComplexNum): ComplexNum {
+  return 'k' in v ? { t: 'complex', re: v, im: ZERO } : v;
+}
+
 export function fromDecimal(s: string): Rat {
   const m = /^([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$/.exec(s.trim());
   if (!m || (m[1] === '' && !m[2])) throw new Undecided(`not a decimal: ${s}`);
@@ -237,25 +285,36 @@ function scale2(x: number, e: number): number {
   return x * 2 ** e;
 }
 
-/** The double nearest n/d (a sticky bit keeps ties honest). */
+/** The double nearest n/d (round-to-nearest, ties to even, including subnormals). */
 function ratToNumber(n: bigint, d: bigint): number {
   if (n === 0n) return 0;
   const an = abs(n);
   const LIM = 1n << 53n;
   if (an < LIM && d < LIM) return Number(n) / Number(d);
-  const k = 66 + bitLength(d) - bitLength(an);
-  let q: bigint, rem: bigint;
-  if (k >= 0) {
-    const num = an << BigInt(k);
+  let e = bitLength(an) - bitLength(d);
+  if (e > 1024) return n < 0n ? -Infinity : Infinity;
+  if (e < -1075) return 0;
+  if (e >= 0 ? an < (d << BigInt(e)) : (an << BigInt(-e)) < d) e--;
+  if (e > 1023) return n < 0n ? -Infinity : Infinity;
+  if (e < -1075) return 0;
+  // Normal doubles carry 53 significand bits (ulp = 2^(e - 52)); subnormals have fixed ulp = 2^-1074.
+  const ulpExp = Math.max(e - 52, -1074);
+  const shift = -ulpExp;
+  let q: bigint, rem: bigint, den: bigint;
+  if (shift >= 0) {
+    const num = an << BigInt(shift);
     q = num / d;
     rem = num % d;
+    den = d;
   } else {
-    const den = d << BigInt(-k);
+    den = d << BigInt(-shift);
     q = an / den;
     rem = an % den;
   }
-  if (rem !== 0n) q |= 1n;
-  const v = scale2(Number(q), -k);
+  const twice = rem << 1n;
+  if (twice > den || (twice === den && (q & 1n) === 1n)) q += 1n;
+  const v = scale2(Number(q), ulpExp);
+  if (v === 0) return 0;
   return n < 0n ? -v : v;
 }
 

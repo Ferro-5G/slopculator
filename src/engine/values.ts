@@ -1,4 +1,4 @@
-import { chargeWork, divisionByZeroText, fail, failEdge, failLazy, failOverflow } from './errors';
+import { charge, chargeWork, divisionByZeroText, fail, failEdge, failLazy, failOverflow } from './errors';
 import { hypotOf, isWhole, maxOf } from './numeric';
 
 interface Complex { t: 'complex'; re: number; im: number }
@@ -205,6 +205,8 @@ export function identity(n: number): number[][] {
   return Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => (i === j ? 1 : 0)));
 }
 
+export const INVERSE_SINGULAR = 'Matrix is singular (determinant 0), so it has no inverse';
+
 /** Gauss–Jordan with partial pivoting. Returns null when singular. */
 export function matInverse(a: number[][]): number[][] | null {
   const n = a.length;
@@ -408,7 +410,7 @@ function matPow(m: number[][], p: number): Value {
   let base = m;
   if (p < 0) {
     const inv = matInverse(m);
-    if (!inv) fail('Matrix is singular (determinant 0), so it has no inverse');
+    if (!inv) failEdge(INVERSE_SINGULAR);
     base = inv;
     p = -p;
   }
@@ -432,9 +434,10 @@ export function negate(v: Value): Value {
 }
 
 export function mapNum(v: Value, f: (x: number) => number, what: string): Value {
+  charge(1);
   if (typeof v === 'number') return f(v);
   if (v.t === 'list') return list(v.items.map((x) => mapNum(x, f, what)));
-  if (v.t === 'vector') return vector(v.c.map(f));
+  if (v.t === 'vector') return vector(v.c.map((x) => { charge(1); return f(x); }));
   if (v.t === 'complex') return fail(`${what} needs a real number, got a complex number`);
   return fail(`${what} needs a number, got a ${typeName(v)}`);
 }

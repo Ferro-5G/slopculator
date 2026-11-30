@@ -26,6 +26,8 @@ export const ICONS: Record<string, string> = {
   curve: '<path d="M1.75 13.75h12.5"/><path d="M1.75 11.75c1.9 0 2.6-1.2 3.45-3.8S6.85 3 8 3s1.95 2.35 2.8 4.95 1.55 3.8 3.45 3.8"/>',
   func: '<path d="M8.75 2.75c-1.75-.35-2.6.5-2.9 2.1L4.6 12c-.3 1.6-1.15 2.1-2.35 1.75M3.75 6.25h4.5M9.5 7.75l3.75 4.5M13.25 7.75 9.5 12.25"/>',
   bars: '<rect x="2.75" y="8.75" width="2.5" height="4.5" rx=".5"/><rect x="6.75" y="2.75" width="2.5" height="10.5" rx=".5"/><rect x="10.75" y="5.75" width="2.5" height="7.5" rx=".5"/>',
+  play: '<path d="M6 3.75 12 8 6 12.25Z" fill="currentColor"/>',
+  pause: '<path d="M6 4v8m4-8v8" stroke-width="2"/>',
   sliders: '<path d="M2.25 3.75h6.5M12.25 3.75h1.5M2.25 8h1.5M7.25 8h6.5M2.25 12.25h4.5M10.25 12.25h3.5"/><circle cx="10.5" cy="3.75" r="1.75"/><circle cx="5.5" cy="8" r="1.75"/><circle cx="8.5" cy="12.25" r="1.75"/>',
   sigma: '<path d="M12 3.25H4l4 4.75-4 4.75h8"/>',
   history: '<path d="M2.75 8a5.25 5.25 0 1 0 1.55-3.7"/><path d="M2.6 2.6v2.6h2.6"/><path d="M8 5.25V8l2 1.25"/>',

@@ -4,10 +4,10 @@
 // answer stays. Graphs never come here.
 import type { Node } from './parser';
 import { type Env, percentOperand, settingsKey } from './evaluator';
-import { BUILTINS } from './builtins';
+import { BUILTINS, HILBERT_SIZE_ERROR, SOLVE_SINGULAR } from './builtins';
 import { MAX_CALL_DEPTH, bracketKind, callsValue, isConstantE, oddRootOf, resolveCall, resolveId, rewritePower } from './resolve';
 import type { Builtin } from './builtin-types';
-import type { Value } from './values';
+import { complex, INVERSE_SINGULAR, type Value } from './values';
 import * as X from './exact';
 import { Undecided, type Num } from './exact';
 import * as R from './real';
@@ -18,8 +18,9 @@ import type { Fingerprints } from './fingerprint';
 interface PList { t: 'list'; items: Precise[] }
 interface PCoords { t: 'point' | 'vector'; c: Num[] }
 interface PMatrix { t: 'matrix'; m: Num[][] }
-/** An exact counterpart of a Value: a number, or a list, point, vector, or matrix of them. Holds bigints, so not JSON. */
-export type Precise = Num | PList | PCoords | PMatrix;
+interface PNormal { t: 'normal'; mu: Num; sigma: Num }
+/** An exact counterpart of a Value. Holds bigints, so it cannot be serialized as JSON. */
+export type Precise = Num | X.ComplexNum | PList | PCoords | PMatrix | PNormal;
 
 const isNum = (v: Precise): v is Num => 'k' in v;
 
@@ -28,7 +29,7 @@ const give = (why: string): never => {
 };
 
 /** Working precisions in bits. A result whose balls are too wide at one is recomputed at the next. */
-const PRECISIONS = [128, 320, 800, 2000];
+const PRECISIONS = [128, 320, 800, 2000, 4096];
 const MAX_STEPS = 200000;
 const MAX_LOOP = 20000;
 const BUDGET_MS = 40;
@@ -127,11 +128,11 @@ export class PreciseState {
 /** A line's exact value, null where exact math gave up, or its proof that the line has no value. */
 const memo = new Lru<string, Precise | null | ExactlyUndefined>(500);
 
-/** Every ball narrow enough for 17+ proven digits. Zero-straddling balls keep refining until the last precision. */
+/** Aim for 30 proven digits with guard bits. Zero-straddling balls keep refining until the last precision. */
 function tight(v: Precise): boolean {
   return every(v, (b) => {
     const am = b.m < 0n ? -b.m : b.m;
-    return am > b.r && b.r << 80n <= am;
+    return am > b.r && b.r << 112n <= am;
   });
 }
 
@@ -142,7 +143,7 @@ const ZERO_TOP = -1075;
 
 /**
  * Safe to show: every ball is tight, or contains 0 and sits within 2^−1075 of it, below the smallest double.
- * A wide ball straddling 0, like e^10000 + 1 − e^10000 at 2000 bits, is not.
+ * A wide ball straddling 0, like e^10000 + 1 − e^10000 at 4096 bits, is not.
  */
 function settled(v: Precise): boolean {
   return every(v, (b) => {
@@ -156,14 +157,17 @@ function settled(v: Precise): boolean {
 
 function every(v: Precise, f: (b: R.Ball) => boolean): boolean {
   if (isNum(v)) return v.k !== 'r' || f(v.b);
+  if (v.t === 'complex') return true;
+  if (v.t === 'normal') return every(v.mu, f) && every(v.sigma, f);
   if (v.t === 'list') return v.items.every((x) => every(x, f));
   if (v.t === 'matrix') return v.m.every((r) => r.every((x) => every(x, f)));
   return v.c.every((x) => every(x, f));
 }
 
 export function sameShape(p: Precise, v: Value): boolean {
-  if (isNum(p)) return typeof v === 'number';
+  if (isNum(p)) return typeof v === 'number' || v.t === 'complex';
   if (typeof v === 'number') return false;
+  if (p.t === 'complex' || p.t === 'normal') return v.t === p.t;
   if (p.t === 'list') return v.t === 'list' && v.items.length === p.items.length && p.items.every((x, i) => sameShape(x, v.items[i]));
   if (p.t === 'matrix') return v.t === 'matrix' && v.m.length === p.m.length && v.m.every((r, i) => r.length === p.m[i].length);
   return v.t === p.t && v.c.length === p.c.length;
@@ -171,6 +175,8 @@ export function sameShape(p: Precise, v: Value): boolean {
 
 export function toValue(p: Precise): Value {
   if (isNum(p)) return X.toNumber(p);
+  if (p.t === 'complex') return complex(X.toNumber(p.re), X.toNumber(p.im));
+  if (p.t === 'normal') return { t: 'normal', mu: X.toNumber(p.mu), sigma: X.toNumber(p.sigma) };
   if (p.t === 'list') return { t: 'list', items: p.items.map(toValue) };
   if (p.t === 'matrix') return { t: 'matrix', m: p.m.map((r) => r.map(X.toNumber)) };
   return { t: p.t, c: p.c.map(X.toNumber) };
@@ -283,7 +289,7 @@ function evalId(name: string, locals: Local[], c: Ctx): Precise {
     case 'local': return locals[use.index].v;
     case 'var': return c.st.varAt(name, c);
     case 'ans': return ans(c);
-    case 'i': return give('complex');
+    case 'i': return X.complexRat(X.ZERO, X.ONE);
     case 'constant': return constant(use.name ?? name, c);
     case 'zeroInput': return give('zero-input built-in');
     case 'function': return give('function without a call');
@@ -340,6 +346,11 @@ function num(v: Precise): Num {
   return isNum(v) ? v : give('not a number');
 }
 
+function rationalScalar(v: Precise): X.Rat | X.ComplexNum {
+  if (isNum(v)) return v.k === 'q' ? v : give('needs a rational number');
+  return v.t === 'complex' ? v : give('needs a scalar');
+}
+
 function negate(v: Precise): Precise {
   return isNum(v) ? X.neg(v) : arith('*', X.rat(-1n), v, null);
 }
@@ -367,6 +378,7 @@ function arith(op: string, a: Precise, b: Precise, c: Ctx | null): Precise {
   // matrix over it is the same division, entry by entry.
   if (op === '/' && isNum(b) && X.isZeroNum(b)) throw new ExactlyUndefined(divisionByZeroText());
   if (isNum(a) && isNum(b)) return numOp(op, a, b, p);
+  if ((!isNum(a) && a.t === 'normal') || (!isNum(b) && b.t === 'normal')) return give('distribution arithmetic');
   if (!isNum(a) && a.t === 'list') {
     if (!isNum(b) && b.t === 'list') {
       if (a.items.length !== b.items.length) give('lengths');
@@ -376,6 +388,14 @@ function arith(op: string, a: Precise, b: Precise, c: Ctx | null): Precise {
     return { t: 'list', items: a.items.map((x) => arith(op, x, b, c)) };
   }
   if (!isNum(b) && b.t === 'list') return { t: 'list', items: b.items.map((x) => arith(op, a, x, c)) };
+  if ((!isNum(a) && a.t === 'complex') || (!isNum(b) && b.t === 'complex')) {
+    const left = X.asComplex(rationalScalar(a)), right = X.asComplex(rationalScalar(b));
+    if (op === '^') {
+      if (right.im.n !== 0n) return give('complex exponent');
+      return X.complexPow(left, wholeBig(right.re), p);
+    }
+    return X.complexOp(op, left, right, p);
+  }
   if (isNum(a) || isNum(b)) {
     const s = (isNum(a) ? a : b) as Num;
     const o = (isNum(a) ? b : a) as PCoords | PMatrix;
@@ -459,8 +479,8 @@ function square(m: Num[][]): void {
   if (m.length > 20 || m.some((r) => r.length !== m.length)) give('not square');
 }
 
-function pivotRow(m: Num[][], c: number): number {
-  for (let r = c; r < m.length; r++) {
+function pivotRow(m: Num[][], c: number, start = c): number {
+  for (let r = start; r < m.length; r++) {
     const x = m[r][c];
     if (x.k !== 'r') { if (!X.isZeroNum(x)) return r; continue; }
     if (R.sign(x.b) !== null && R.sign(x.b) !== 0) return r;
@@ -486,30 +506,53 @@ function det(a: Num[][], p: number): Num {
     for (let r = c + 1; r < n; r++) {
       if (X.isZeroNum(m[r][c])) continue;
       const f = X.div(m[r][c], m[c][c], p);
-      for (let j = c; j < n; j++) m[r][j] = X.sub(m[r][j], X.mul(f, m[c][j], p), p);
+      for (let j = c + 1; j < n; j++) {
+        tick();
+        m[r][j] = X.sub(m[r][j], X.mul(f, m[c][j], p), p);
+      }
     }
   }
   return d;
 }
 
-function inverse(a: Num[][], p: number): Num[][] {
-  square(a);
-  const n = a.length;
-  const m = a.map((r, i) => [...r, ...r.map((_, j) => (i === j ? X.ONE : X.ZERO))]);
-  for (let c = 0; c < n; c++) {
+function reduceRows(m: Num[][], cols: number, p: number): number {
+  let rank = 0;
+  for (let c = 0; c < cols && rank < m.length; c++) {
     tick();
-    const pr = pivotRow(m, c);
-    if (pr < 0) give('singular');
-    [m[c], m[pr]] = [m[pr], m[c]];
-    const pv = m[c][c];
-    m[c] = m[c].map((x) => X.div(x, pv, p));
-    for (let r = 0; r < n; r++) {
-      if (r === c || X.isZeroNum(m[r][c])) continue;
-      const f = m[r][c];
-      m[r] = m[r].map((x, j) => X.sub(x, X.mul(f, m[c][j], p), p));
+    const pr = pivotRow(m, c, rank);
+    if (pr < 0) continue;
+    [m[rank], m[pr]] = [m[pr], m[rank]];
+    const row = m[rank], pivot = row[c];
+    row[c] = X.ONE;
+    for (let j = c + 1; j < row.length; j++) {
+      tick();
+      row[j] = X.div(row[j], pivot, p);
     }
+    for (let r = 0; r < m.length; r++) {
+      if (r === rank || X.isZeroNum(m[r][c])) continue;
+      const f = m[r][c];
+      m[r][c] = X.ZERO;
+      for (let j = c + 1; j < row.length; j++) {
+        tick();
+        m[r][j] = X.sub(m[r][j], X.mul(f, row[j], p), p);
+      }
+    }
+    rank++;
   }
+  return rank;
+}
+
+function solve(a: Num[][], b: Num[][], p: number, singular: string): Num[][] {
+  square(a);
+  if (a.length !== b.length || b[0].length > 20) give('right-hand side size');
+  const n = a.length;
+  const m = a.map((row, i) => [...row, ...b[i]]);
+  if (reduceRows(m, n, p) < n) throw new ExactlyUndefined(singular);
   return m.map((r) => r.slice(n));
+}
+
+function inverse(a: Num[][], p: number): Num[][] {
+  return solve(a, a.map((r, i) => r.map((_, j) => i === j ? X.ONE : X.ZERO)), p, INVERSE_SINGULAR);
 }
 
 function matPow(m: Num[][], s: Num, p: number): Precise {
@@ -667,6 +710,49 @@ function matrixArg(v: Precise): Num[][] {
   return !isNum(v) && v.t === 'matrix' ? v.m : give('needs a matrix');
 }
 
+function errorNum(x: Num, p: number, complement: boolean): Num {
+  if (X.isZeroNum(x)) return complement ? X.ONE : X.ZERO;
+  const f = complement ? R.erfc : R.erf;
+  return X.real(f(X.toBall(x, p + 32), p, tick));
+}
+
+function standardize(x: Num, mu: Num, sigma: Num, p: number): Num {
+  if (X.sign(sigma) <= 0) return give('non-positive standard deviation');
+  return X.div(X.sub(x, mu, p), sigma, p);
+}
+
+function normalTail(x: Num, p: number): Num {
+  if (X.isZeroNum(x)) return X.rat(1n, 2n);
+  const q = p + 32;
+  const scaled = X.div(x, X.root(X.rat(2n), 2, q), q);
+  return X.div(errorNum(scaled, p + 8, true), X.rat(2n), p);
+}
+
+function normalSide(args: Node[], locals: Local[], c: Ctx, right: boolean): Num {
+  const [x, mu = X.ZERO, sigma = X.ONE] = all(args, locals, c).map(num);
+  const z = standardize(x, mu, sigma, c.p + 32);
+  return normalTail(right ? z : X.neg(z), c.p);
+}
+
+function normalInterval(lo: Num, hi: Num, mu: Num, sigma: Num, p: number): Num {
+  const q = p + 48;
+  const order = X.cmp(lo, hi, q);
+  if (order > 0) return give('normalcdf bounds');
+  if (order === 0) return X.ZERO;
+  const a = standardize(lo, mu, sigma, q), b = standardize(hi, mu, sigma, q);
+  // On the positive side, subtract right tails so small intervals retain their digits.
+  return X.toNumber(a) >= 0
+    ? X.sub(normalTail(a, q), normalTail(b, q), p)
+    : X.sub(normalTail(X.neg(b), q), normalTail(X.neg(a), q), p);
+}
+
+function normalCdf(args: Node[], locals: Local[], c: Ctx): Precise {
+  if (args.length === 1) return mapNum(evalNode(args[0], locals, c), (x) => normalTail(X.neg(x), c.p));
+  if (args.length === 3) return give('normalcdf input count');
+  const [lo, hi, mu = X.ZERO, sigma = X.ONE] = all(args, locals, c).map(num);
+  return normalInterval(lo, hi, mu, sigma, c.p);
+}
+
 const TABLE: Record<string, Impl> = {
   sqrt: one((x, c) => (X.sign(x) < 0 ? give('complex') : X.root(x, 2, c.p))),
   cbrt: one((x, c) => (X.sign(x) < 0 ? X.neg(X.root(X.neg(x), 3, c.p)) : X.root(x, 3, c.p))),
@@ -752,6 +838,23 @@ const TABLE: Record<string, Impl> = {
     const [y, x] = all(args, locals, c).map(num);
     return fromRad(X.atan2(y, x, c.p + 8), c);
   },
+  erf: one((x, c) => errorNum(x, c.p, false)),
+  erfc: one((x, c) => errorNum(x, c.p, true)),
+  normleft: (args, locals, c) => normalSide(args, locals, c, false),
+  normright: (args, locals, c) => normalSide(args, locals, c, true),
+  normalcdf: normalCdf,
+  normaldist: (args, locals, c) => {
+    const [mu = X.ZERO, sigma = X.ONE] = all(args, locals, c).map(num);
+    if (X.sign(sigma) <= 0) return give('non-positive standard deviation');
+    return { t: 'normal', mu, sigma };
+  },
+  cdf: (args, locals, c) => {
+    const [d, lo, hi] = all(args, locals, c);
+    if (isNum(d) || d.t !== 'normal') return give('needs a normal distribution');
+    return hi === undefined
+      ? mapNum(lo, (x) => normalTail(X.neg(standardize(x, d.mu, d.sigma, c.p + 32)), c.p))
+      : normalInterval(num(lo), num(hi), d.mu, d.sigma, c.p);
+  },
   sinh: one((x, c) => X.sinh(x, c.p)),
   cosh: one((x, c) => X.cosh(x, c.p)),
   tanh: one((x, c) => X.tanh(x, c.p)),
@@ -759,6 +862,39 @@ const TABLE: Record<string, Impl> = {
   todeg: one((x, c) => X.div(X.mul(x, X.rat(180n), c.p + 8), X.piRat(1n), c.p)),
   sum: sumLike(false),
   prod: sumLike(true),
+  hilbert: (args, locals, c) => {
+    const x = num(evalNode(args[0], locals, c));
+    if (x.k !== 'q') return give('Hilbert matrix size');
+    if (x.d !== 1n || x.n < 1n || x.n > 20n) throw new ExactlyUndefined(HILBERT_SIZE_ERROR);
+    const n = Number(x.n);
+    return { t: 'matrix', m: Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => X.rat(1n, BigInt(i + j + 1)))) };
+  },
+  rref: (args, locals, c) => {
+    const m = matrixArg(evalNode(args[0], locals, c));
+    if (m.length > 20 || m[0].length > 20) return give('matrix too large');
+    const rows = m.map((r) => r.slice());
+    reduceRows(rows, rows[0].length, c.p);
+    return { t: 'matrix', m: rows };
+  },
+  linsolve: (args, locals, c) => {
+    const [left, right] = all(args, locals, c);
+    const a = matrixArg(left);
+    if (!isNum(right) && (right.t === 'list' || right.t === 'vector')) {
+      const solution = solve(a, nums(right).map((x) => [x]), c.p, SOLVE_SINGULAR);
+      return { t: 'vector', c: solution.map((r) => r[0]) };
+    }
+    return { t: 'matrix', m: solve(a, matrixArg(right), c.p, SOLVE_SINGULAR) };
+  },
+  conj: (args, locals, c) => {
+    const conjugate = (v: Precise): Precise => {
+      if (isNum(v)) return v;
+      if (v.t === 'complex') return X.complexRat(v.re, X.rat(-v.im.n, v.im.d));
+      if (v.t === 'list') return { t: 'list', items: v.items.map(conjugate) };
+      return give('needs a scalar');
+    };
+    return conjugate(evalNode(args[0], locals, c));
+  },
   det: (args, locals, c) => det(matrixArg(evalNode(args[0], locals, c)), c.p),
   inv: (args, locals, c) => ({ t: 'matrix', m: inverse(matrixArg(evalNode(args[0], locals, c)), c.p) }),
   transpose: (args, locals, c) => {

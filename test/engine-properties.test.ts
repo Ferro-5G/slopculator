@@ -152,6 +152,21 @@ describe('exact rationals and Hermes guardrails (exact.ts)', () => {
   });
 
   it('fromDouble round-trips through toNumber for every finite double', () => {
+    for (const edge of [
+      0,
+      Number.MIN_VALUE,
+      -Number.MIN_VALUE,
+      1.34751196341082e-308,
+      -1.34751196341082e-308,
+      2.225073858507201e-308,
+      2.2250738585072014e-308,
+      Number.MAX_VALUE,
+      -Number.MAX_VALUE,
+    ]) {
+      const q = X.fromDouble(edge);
+      expect(X.toNumber(q)).toBe(edge);
+      checkHermesBits(q);
+    }
     fc.assert(
       fc.property(fc.double({ noNaN: true, noDefaultInfinity: true }), (x) => {
         const q = X.fromDouble(x);

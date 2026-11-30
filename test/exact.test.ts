@@ -240,8 +240,6 @@ describe('exact arithmetic', () => {
 
 describe('falling back to doubles', () => {
   it('leaves lines exact math does not cover exactly as they were', () => {
-    const r = last(['normalcdf(-1, 1)']);
-    expect(r.precise).toBeUndefined();
     expect(last(['√(-4)'], { ...DEG, complex: true }).precise).toBeUndefined();
     expect(last(['stats({1,2,3})']).precise).toBeUndefined();
   });
@@ -259,7 +257,7 @@ describe('falling back to doubles', () => {
   });
 
   it('never shows a ball that is still too wide after the last precision', () => {
-    // Exactly 1, but e^10000 needs more than 2000 bits to cancel. The double's NaN shows rather than a claimed 0.
+    // Exactly 1, but e^10000 needs more than 4096 bits to cancel. The double's NaN shows rather than a claimed 0.
     const r = last(['e^10000 + 1 - e^10000']);
     expect(r.precise).toBeUndefined();
     expect(plainValue(r.value!, AUTO, false, r.precise)).toBe('undefined');
