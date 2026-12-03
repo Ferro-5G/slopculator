@@ -86,7 +86,7 @@ function sharedColors(): Plugin {
     name: 'shared-colors',
     enforce: 'pre',
     transform(code, id) {
-      if (!/\/modern\.css(\?|$)/.test(id) || !code.includes('@palette;')) return null;
+      if (!/\/tokens\.css(\?|$)/.test(id) || !code.includes('@palette;')) return null;
       return { code: code.replace('@palette;', paletteCss('modern')), map: null };
     },
   };
@@ -168,7 +168,7 @@ function copyRedline(source: string, destination: string): string {
 
 /** The fonts the website uses, inlined, since the content security policy only lets fonts come from data: URLs. */
 function siteFonts(): string {
-  const faces: [string, string, number][] = [['Geist Sans', 'geist-sans', 400], ['Geist Sans', 'geist-sans', 500], ['Geist Sans', 'geist-sans', 600], ['Geist Sans', 'geist-sans', 700], ['Geist Mono', 'geist-mono', 400]];
+  const faces: [string, string, number][] = [['Schibsted Grotesk', 'schibsted-grotesk', 400], ['Schibsted Grotesk', 'schibsted-grotesk', 500], ['Schibsted Grotesk', 'schibsted-grotesk', 600], ['Schibsted Grotesk', 'schibsted-grotesk', 700], ['Geist Mono', 'geist-mono', 400]];
   return faces.map(([family, pkg, weight]) => {
     const data = readFileSync(resolve('node_modules/@fontsource', pkg, 'files', `${pkg}-latin-${weight}-normal.woff2`)).toString('base64');
     return `@font-face { font-family: '${family}'; font-weight: ${weight}; font-style: normal; font-display: swap; src: url(data:font/woff2;base64,${data}) format('woff2'); }`;

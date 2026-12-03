@@ -1,0 +1,1822 @@
+/* Nodes: the same sheet as cards on a canvas, joined by wires. Also a line's figures and steps, which the sheet shows too. */
+
+/* ---------- the canvas ---------- */
+
+#app {
+  --wire: color-mix(in srgb, var(--ink-3) 70%, var(--bg));
+  --card-r: 14px;
+}
+
+.tape.cv-wide {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  background: radial-gradient(var(--rule-2) 1px, transparent 1.2px) 0 0 / 24px 24px var(--bg);
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+.tape.cv-wide.panning {
+  cursor: grabbing;
+}
+
+[data-theme^='contrast'] .tape.cv-wide {
+  background-image: none;
+}
+
+.cv-wide > .rows {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  transform-origin: 0 0;
+}
+
+.cv-wide > .rows.cv-glide {
+  transition: transform 0.24s var(--ease-out);
+}
+
+/* ---------- cards ---------- */
+
+.cv-wide > .rows > :is(.row.blk, .blk-graph, .blk-example-graph, .blk-psych) {
+  position: absolute;
+  z-index: 2;
+  margin: 0;
+  border: var(--ring) solid var(--rule-2);
+  border-radius: var(--card-r);
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.1);
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+/* Plot cards sit one step under the wires, so the port on a plot's top edge shows whole. */
+.cv-wide > .rows > :is(.blk-graph, .blk-example-graph) {
+  z-index: 0;
+  overflow: hidden;
+  background: var(--graph-bg);
+}
+
+.cv-wide > .rows > .blk-example-graph {
+  width: 330px;
+  height: 196px;
+}
+
+.row.blk {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  min-width: 0;
+  max-width: 560px;
+  min-height: 0;
+  padding: 12px 20px 12px 28px;
+  cursor: grab;
+}
+
+.row.blk-blank {
+  display: none !important;
+}
+
+.row.blk > .reorder {
+  display: none;
+}
+
+.cv-wide > .rows > .row.blk:hover {
+  border-color: var(--ink-3);
+}
+
+/* A pressed card gives a little (PRESS_DEPTH.block in src/ui/motiontokens.ts). Not one with a slider or a figure:
+   their tracks and handles must stay put under a drag. */
+.row.blk:not(.blk-slider, .blk-figure, .dragging):not(:has(.ng-chrome :active)):active {
+  transform: scale(0.985);
+}
+
+.cv-wide > .rows.cv-settle > :is(.row.blk, .blk-graph, .blk-psych):not(.dragging) {
+  transition: left 0.2s var(--ease-out), top 0.2s var(--ease-out), width 0.2s var(--ease-out), height 0.2s var(--ease-out), border-color 0.15s, box-shadow 0.15s;
+}
+
+:is([data-motion='off'], [data-motion='reduced']) .cv-wide > .rows.cv-settle > :is(.row.blk, .blk-graph, .blk-psych) {
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.cv-wide > .rows > :is(.cv-peer, .cv-lit) {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--rule));
+}
+
+.cv-wide > .rows > :is(.row.blk, .blk-graph, .blk-psych):is(.cv-selected, .rail-lit) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-soft);
+}
+
+.cv-wide > .rows > :is(.row.blk, .blk-graph, .blk-psych).dragging {
+  z-index: 9;
+  border-color: var(--accent);
+  box-shadow: var(--float);
+  cursor: grabbing;
+}
+
+.cv-wide > .rows > .row.blk.has-error {
+  border-color: color-mix(in srgb, var(--err) 60%, var(--rule));
+}
+
+/* A line that draws has its show-or-hide chip as the bar down its left edge, in its curve's color. */
+.row.blk > .gutter {
+  position: absolute;
+  inset: 14px auto 14px 12px;
+  display: block;
+  width: 4px;
+  height: auto;
+  padding: 0;
+  margin: 0;
+}
+
+.row.blk > .gutter > .idx {
+  display: none;
+}
+
+.row.blk > .gutter > .idx.letter {
+  position: absolute;
+  z-index: 2;
+  left: -1px;
+  top: -23px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--rule-2);
+  border-radius: 6px;
+  background: var(--sheet);
+  color: var(--ink-2);
+  font: 600 11px/1 var(--sans);
+  pointer-events: none;
+}
+
+.row.blk > .gutter > .chip {
+  position: absolute;
+  inset: 0;
+  width: 4px;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--c);
+  font-size: 0;
+}
+
+.row.blk > .gutter > .chip::before {
+  content: '';
+  position: absolute;
+  inset: -8px -10px;
+}
+
+.row.blk > .gutter > .chip[aria-pressed='false'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--c);
+}
+
+.row.blk > .body {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+
+.row.blk .line {
+  min-height: 0;
+  gap: 2px 16px;
+}
+
+.row.blk :is(.tex, .expr) {
+  padding: 0;
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.row.blk .out {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.row.blk > .del {
+  position: absolute;
+  z-index: 2;
+  top: -10px;
+  right: -10px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--rule-2);
+  border-radius: 50%;
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-size: 15px;
+}
+
+.row.blk > .del:hover {
+  background: var(--sheet);
+  color: var(--err);
+}
+
+/* A value: what was asked, then its answer large under it. */
+.row.blk.blk-value {
+  min-width: 210px;
+  padding: 12px 18px 13px;
+}
+
+.row.blk.blk-value:not(.blk-figure) {
+  display: block;
+}
+
+.row.blk:is(.blk-value, .blk-slider) > .gutter {
+  display: none;
+}
+
+.row.blk:is(.blk-value, .blk-slider) > .gutter:has(.idx.letter) {
+  display: block;
+  inset-inline-start: 8px;
+  width: 0;
+  pointer-events: none;
+}
+
+.row.blk:is(.blk-value, .blk-slider) > .gutter > .chip {
+  display: none;
+}
+
+.row.blk.blk-value .line {
+  flex-flow: column nowrap;
+  align-items: flex-start;
+}
+
+.row.blk.blk-value .line > * {
+  flex: none;
+  align-self: flex-start;
+  margin-left: 0;
+}
+
+.row.blk.blk-value :is(.tex, .expr) {
+  color: var(--ink-2);
+  font-size: 17px;
+}
+
+.row.blk.blk-value .out,
+.row.blk.blk-value .out .result {
+  max-width: none;
+  justify-content: flex-start;
+  font: 500 27px/1.25 var(--mono);
+  letter-spacing: -0.04em;
+  text-align: left;
+}
+
+/* What a card's answer says about itself goes under it, on its left edge. */
+.row.blk .note {
+  margin: 0;
+  letter-spacing: 0;
+  text-align: left;
+}
+
+.row.blk.blk-value .out .result {
+  margin: 0;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.row.blk.blk-value .out .result::before {
+  content: '=';
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.row.blk.blk-value .out .result:hover {
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+}
+
+/* Steps goes in the corner, so a large answer has the whole card. */
+.row.blk.blk-value:not(.blk-figure) > .cv-steps {
+  position: absolute;
+  z-index: 2;
+  top: 10px;
+  right: 12px;
+  margin: 0;
+}
+
+.row.blk.blk-value:not(.blk-figure):has(> .cv-steps:not([hidden])) .line > .src {
+  margin-right: 86px;
+}
+
+.row.blk.has-error .line {
+  flex-wrap: wrap;
+}
+
+.row.blk.has-error .line > .out {
+  flex: 1 0 100%;
+  justify-content: flex-start;
+  max-width: 100%;
+  margin-left: 0;
+  font: 500 13px/18px var(--sans);
+  letter-spacing: 0;
+  text-align: left;
+}
+
+/* A slider: its name, its ends and track, play, and its step. */
+.row.blk.blk-slider {
+  min-width: 360px;
+  padding: 9px 16px 9px 20px;
+}
+
+.row.blk.blk-slider > .body {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* Whole pixels, so a wire meets its port at half the card's height. Room for the value to grow while it's held. */
+.row.blk.blk-slider .line {
+  flex: none;
+  min-width: 64px;
+  min-height: 36px;
+  padding-right: 1.6ch;
+}
+
+.row.blk.blk-slider .out {
+  display: none;
+}
+
+.row.blk.blk-slider .extra {
+  flex: 1;
+  min-width: 240px;
+  padding: 0;
+}
+
+.row.blk.blk-slider .lim {
+  min-width: 4ch;
+}
+
+/* A card has no column for the steps' chevron, which a phone's sheet gives the step. */
+.row.blk.blk-slider .slider-row {
+  margin-right: 0;
+}
+
+/* Short enough that a slider's card fits a phone's width at the size Nodes opens at. */
+@media (--phone) {
+  .row.blk.blk-slider .slider {
+    flex: 1 1 auto;
+    width: 104px;
+  }
+}
+
+.row.blk.blk-curve .out:empty {
+  display: none;
+}
+
+.row.blk.blk-example {
+  min-width: 330px;
+}
+
+/* Where a card waits while it's in the composer. */
+.blk-ghost {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--card-r);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 13px/1 var(--sans);
+  pointer-events: none;
+}
+
+.blk-ghost::after {
+  content: 'Editing';
+}
+
+.cv-wide .example-frame {
+  position: absolute;
+  z-index: 2;
+  border-radius: 20px;
+  background: var(--hover);
+  pointer-events: none;
+}
+
+.cv-wide .example-frame::before {
+  position: absolute;
+  left: 18px;
+  top: 15px;
+}
+
+.cv-wide .example-clear {
+  position: absolute;
+  top: 7px;
+  right: 12px;
+  pointer-events: auto;
+}
+
+/* ---------- the graph's own card ---------- */
+
+.cv-wide > .rows > .blk-graph .graph-host {
+  inset: 38px 0 0;
+}
+
+/* Its tools sit in its bar. */
+.blk-graph > .graph-dock {
+  top: -1px;
+  right: 4px;
+}
+
+.blk-graph .capsule {
+  border: 0;
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.blk-grip {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 202px 0 12px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--rule);
+  background: var(--sheet);
+  color: var(--ink-2);
+  cursor: grab;
+  user-select: none;
+}
+
+.blk-grip-dots {
+  flex: none;
+  width: 10px;
+  height: 14px;
+  background: radial-gradient(circle, var(--ink-3) 1.25px, transparent 1.4px) 0 0 / 5px 4.5px;
+  pointer-events: none;
+}
+
+.blk-grip-title {
+  min-width: 0;
+  overflow: hidden;
+  font: 600 13px/1 var(--sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.blk-unpin {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 12px/1 var(--sans);
+}
+
+.blk-graph.dragging .blk-grip {
+  cursor: grabbing;
+}
+
+.blk-resize {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  height: 28px;
+  background: linear-gradient(135deg, transparent 54%, var(--ink-3) 54%, var(--ink-3) 59%, transparent 59%, transparent 69%, var(--ink-3) 69%, var(--ink-3) 74%, transparent 74%);
+  cursor: nwse-resize;
+}
+
+/* ---------- wires ---------- */
+.cv-wires {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.cv-wires path.w {
+  fill: none;
+  stroke: var(--wire);
+  stroke-width: 1.5;
+}
+
+.cv-wires path.pulse {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  }
+
+.cv-wires circle.port-out {
+  fill: var(--wire);
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.cv-wires circle.port-in {
+  fill: var(--bg);
+  stroke: var(--wire);
+  stroke-width: 1.5;
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.cv-wires circle.port-free {
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.cv-wires circle.port-out:hover,
+.cv-wires circle.port-free:hover {
+  fill: var(--accent);
+  stroke: color-mix(in srgb, var(--accent) 36%, transparent);
+  stroke-width: 5;
+}
+
+.cv-wires circle.port-in:hover {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+/* A wire lights while a drag runs down it, dims while a drag or a pointed-at wire leaves it out. */
+.cv-wires path.w,
+.cv-wires circle {
+  transition: stroke 0.2s, fill 0.2s, opacity 0.25s, stroke-width 0.14s;
+}
+
+.cv-wires path.w:is(.focus, .rel) {
+  stroke: var(--accent);
+}
+
+.cv-wires circle.port-out:is(.focus, .rel) {
+  fill: var(--accent);
+}
+
+.cv-wires circle.port-in:is(.focus, .rel) {
+  stroke: var(--accent);
+}
+
+.cv-wires :is(path, circle).dim {
+  opacity: 0.4;
+}
+
+.cv-wires path.hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+/* After a failing step, a wire carries nothing: dashed coral. */
+.cv-wires path.w.err {
+  stroke: color-mix(in srgb, var(--err) 55%, transparent);
+  stroke-dasharray: 4 5;
+}
+
+.cv-wires circle.port-out.err {
+  fill: color-mix(in srgb, var(--err) 65%, transparent);
+}
+
+.cv-wires circle.port-in.err {
+  stroke: color-mix(in srgb, var(--err) 65%, transparent);
+}
+
+/* ---------- the tag a wire carries ---------- */
+.rows > .cv-tags {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: visible;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.cv-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px 0 9px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--rule-2);
+  white-space: nowrap;
+  font: 500 13px var(--sans);
+  color: var(--ink-2);
+  cursor: default;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s, color 0.2s, border-color 0.2s, background-color 0.3s;
+}
+
+/* Its wire isn't drawn. */
+.cv-tag.gone {
+  display: none;
+}
+
+.cv-tag.on {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.cv-tag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cv-tag .tn {
+  font: italic 15px/1 var(--math);
+  color: var(--accent);
+}
+
+.cv-tag .tn .m-math {
+  font-size: inherit;
+}
+
+.cv-tag .tv {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cv-tag .tu {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-3);
+  margin-left: -2px;
+}
+
+.cv-tag .tu:empty,
+.cv-tag .td:empty {
+  display: none;
+}
+
+.cv-tag .bars rect {
+  fill: currentColor;
+}
+
+/* A drag's change, at the tag's end. */
+.cv-tag .td {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.cv-tag.dim {
+  color: color-mix(in srgb, var(--ink-3) 70%, var(--bg));
+  border-color: color-mix(in srgb, var(--rule) 80%, var(--bg));
+}
+
+.cv-tag.dim .tn {
+  color: color-mix(in srgb, var(--accent) 45%, var(--bg));
+}
+
+.cv-tag.focus {
+  background: var(--well);
+  border-color: var(--accent);
+  color: var(--ink);
+  z-index: 2;
+}
+
+.cv-tag.tick {
+  background-color: color-mix(in srgb, var(--accent) 22%, var(--bg));
+  border-color: var(--accent);
+  transition: none;
+}
+
+.cv-tag.err .tv {
+  color: var(--err);
+}
+
+/* ---------- unfold: a line's steps ---------- */
+.row.blk .cv-steps {
+  flex: none;
+  align-self: flex-start;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 0 16px;
+  padding: 4px 8px 4px 10px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--seg);
+  font: 500 13px var(--sans);
+  color: var(--ink-2);
+}
+
+.row.blk .cv-steps:hover {
+  color: var(--ink);
+  background: var(--press);
+}
+
+.row.blk .cv-steps svg {
+  display: block;
+  transition: transform 0.2s var(--ease-out);
+}
+
+.row.blk .cv-steps[aria-expanded='true'] {
+  background: var(--well);
+  color: var(--ink);
+}
+
+.row.blk .cv-steps[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* The line's change during a drag, under its Steps button. */
+.row.blk .cv-dl {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  font: 600 13px var(--sans);
+  color: var(--accent);
+}
+
+.row.blk .cv-dl:empty {
+  display: none;
+}
+
+.cv-wide .cv-tray {
+  position: absolute;
+  margin: 0;
+  border: none;
+  background: transparent;
+  z-index: auto;
+}
+
+.cv-step {
+  position: absolute;
+  width: max-content;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 6px 12px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.25s, border-color 0.25s;
+  z-index: 3;
+}
+
+.sheet .cv-step {
+  position: relative;
+  max-width: 100%;
+  margin-left: calc(var(--depth) * 16px);
+}
+
+.cv-step:hover,
+.cv-step:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--rule-2));
+  outline: none;
+}
+
+.cv-step .sm {
+  font: 400 16px/1.25 var(--math);
+  color: var(--ink);
+}
+
+.cv-step .sv {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 1px;
+}
+
+.cv-step .v {
+  font: 600 17px var(--sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.cv-step .v.eq::before {
+  content: '= ';
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.cv-step .d {
+  font: 600 13px var(--sans);
+  color: var(--accent);
+}
+
+.cv-step .d:empty {
+  display: none;
+}
+
+.cv-step.same {
+  opacity: 0.42;
+}
+
+.cv-step.bad {
+  border-color: color-mix(in srgb, var(--err) 62%, transparent);
+}
+
+.cv-step.bad .v {
+  color: var(--err);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.cv-step.bad.full {
+  white-space: normal;
+  overflow: visible;
+  max-width: 260px;
+  z-index: 5;
+}
+
+.cv-step.void .v {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+/* Steps unfold one after another, each a beat behind the one above (STAGGER in src/ui/motiontokens.ts). */
+.cv-step.enter {
+  animation: cv-step-in 0.32s var(--ease-out) calc(var(--i, 0) * 28ms) both;
+}
+
+@keyframes cv-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cv-step.hit {
+  animation: cv-hit 0.55s ease-out;
+}
+
+@keyframes cv-hit {
+  from {
+    box-shadow: 0 0 0 2px var(--accent), 0 0 0 8px var(--accent-soft);
+  }
+  to {
+    box-shadow: 0 0 0 2px transparent, 0 0 0 14px transparent;
+  }
+}
+
+.cv-tray.settle {
+  animation: cv-tray-in 0.2s ease-out both;
+}
+
+:is([data-motion='off'], [data-motion='reduced']) :is(.cv-step.hit, .cv-step.enter, .cv-tray.settle) {
+  animation: none;
+}
+
+/* A dot on the Steps button of a line whose working fails, while it's shut. */
+.cv-steps .flag {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--err);
+}
+
+.cv-steps.bad[aria-expanded='false'] .flag {
+  display: block;
+}
+
+/* ---------- figure blocks: a line's own picture under its line (src/ui/figures.ts decides the marks) ---------- */
+#app {
+  --fig-well: color-mix(in srgb, var(--bg) 55%, var(--sheet));
+  --fig-edge: color-mix(in srgb, var(--ink) 7%, var(--fig-well));
+  --fig-grid: color-mix(in srgb, var(--ink) 5%, var(--fig-well));
+  --fig-grid2: color-mix(in srgb, var(--ink) 9%, var(--fig-well));
+  --fig-axis: color-mix(in srgb, var(--ink-3) 62%, var(--fig-well));
+  --fig-tick: color-mix(in srgb, var(--ink-2) 72%, var(--fig-well));
+  --fig-ink: var(--ink);
+  --fig-ink2: var(--ink-2);
+  --fig-muted: color-mix(in srgb, var(--ink-3) 85%, var(--fig-well));
+  --fig-accent: var(--accent);
+  --fig-coral: var(--curve-1);
+  --fig-teal: var(--curve-2);
+  --fig-amber: var(--curve-3);
+  --fig-violet: var(--curve-4);
+  --fig-c0: var(--curve-1);
+  --fig-c1: var(--curve-2);
+  --fig-c2: var(--curve-3);
+  --fig-c3: var(--curve-4);
+  --fig-c4: var(--curve-5);
+  --fig-c5: var(--curve-6);
+  --fig-c6: var(--curve-7);
+  --fig-c7: var(--curve-8);
+}
+
+/* A grid, so the block is as wide as the wider of its head (line, answer, switch) and its figure. */
+.row.blk.blk-figure {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: start;
+  max-width: none;
+  border-radius: var(--card-r);
+  padding: 12px 14px 14px 18px;
+}
+
+.row.blk.blk-figure > .body {
+  grid-row: 2;
+  grid-column: 1;
+  min-width: 0;
+}
+
+.row.blk.blk-figure > .cv-steps,
+.row.blk.blk-figure > .cv-seg {
+  grid-row: 2;
+}
+
+/* Clear of the block's × in its corner. */
+.row.blk.blk-figure > .cv-seg {
+  margin-right: 14px;
+}
+
+.row.blk.blk-figure > .cv-fig {
+  grid-row: 3;
+  grid-column: 1 / -1;
+}
+
+/* The answer over a figure is a step smaller than a value block's: the figure is what the block shows. */
+.row.blk.blk-value.blk-figure .out,
+.row.blk.blk-value.blk-figure .out .result {
+  font-size: 26px;
+}
+
+.row.blk.blk-figure.fig-quiet .line > .out {
+  display: none;
+}
+
+/* The switch between a figure and its numbers, and Riemann's rule. */
+.row.blk .cv-ctl {
+  flex: none;
+  align-self: flex-start;
+  margin: 0 0 0 16px;
+}
+
+.cv-seg {
+  display: inline-flex;
+  height: 28px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--seg);
+}
+
+.cv-seg button {
+  min-width: 28px;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 14px/1 var(--sans);
+}
+
+.cv-seg button:hover {
+  color: var(--ink);
+}
+
+.cv-seg button[aria-pressed='true'] {
+  background: var(--seg-on);
+  box-shadow: var(--seg-lift);
+  color: var(--ink);
+}
+
+[data-theme^='contrast'] .cv-seg {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+[data-theme^='contrast'] .cv-seg button[aria-pressed='true'] {
+  color: var(--bg);
+}
+
+.cv-seg button:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .cv-seg {
+    height: 40px;
+  }
+
+  .cv-seg button {
+    min-width: 40px;
+  }
+}
+
+.cv-fig {
+  flex: 0 0 100%;
+  order: 5;
+  position: relative;
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.cv-fig-svg {
+  display: block;
+  overflow: visible;
+  touch-action: none;
+}
+
+.cv-fig .fw {
+  fill: var(--fig-well);
+  stroke: var(--fig-edge);
+  stroke-width: 1;
+}
+
+.cv-fig line,
+.cv-fig path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cv-fig .fs-none { stroke: none; }
+.cv-fig .ff-none { fill: none; }
+.cv-fig .fs-grid { stroke: var(--fig-grid); }
+.cv-fig .fs-grid2 { stroke: var(--fig-grid2); }
+.cv-fig .fs-axis { stroke: var(--fig-axis); }
+.cv-fig .fs-tick { stroke: var(--fig-tick); }
+.cv-fig .fs-ink { stroke: var(--fig-ink); }
+.cv-fig .fs-ink2 { stroke: var(--fig-ink2); }
+.cv-fig .fs-muted { stroke: var(--fig-muted); }
+.cv-fig .fs-accent { stroke: var(--fig-accent); }
+.cv-fig .fs-coral { stroke: var(--fig-coral); }
+.cv-fig .fs-teal { stroke: var(--fig-teal); }
+.cv-fig .fs-amber { stroke: var(--fig-amber); }
+.cv-fig .fs-violet { stroke: var(--fig-violet); }
+.cv-fig .ff-grid { fill: var(--fig-grid); }
+.cv-fig .ff-tick { fill: var(--fig-tick); }
+.cv-fig .ff-ink { fill: var(--fig-ink); }
+.cv-fig .ff-ink2 { fill: var(--fig-ink2); }
+.cv-fig .ff-muted { fill: var(--fig-muted); }
+.cv-fig .ff-accent { fill: var(--fig-accent); }
+.cv-fig .ff-coral { fill: var(--fig-coral); }
+.cv-fig .ff-teal { fill: var(--fig-teal); }
+.cv-fig .ff-amber { fill: var(--fig-amber); }
+.cv-fig .ff-violet { fill: var(--fig-violet); }
+.cv-fig .fs-c0 { stroke: var(--fig-c0); }
+.cv-fig .ff-c0 { fill: var(--fig-c0); }
+.cv-fig .fs-c1 { stroke: var(--fig-c1); }
+.cv-fig .ff-c1 { fill: var(--fig-c1); }
+.cv-fig .fs-c2 { stroke: var(--fig-c2); }
+.cv-fig .ff-c2 { fill: var(--fig-c2); }
+.cv-fig .fs-c3 { stroke: var(--fig-c3); }
+.cv-fig .ff-c3 { fill: var(--fig-c3); }
+.cv-fig .fs-c4 { stroke: var(--fig-c4); }
+.cv-fig .ff-c4 { fill: var(--fig-c4); }
+.cv-fig .fs-c5 { stroke: var(--fig-c5); }
+.cv-fig .ff-c5 { fill: var(--fig-c5); }
+.cv-fig .fs-c6 { stroke: var(--fig-c6); }
+.cv-fig .ff-c6 { fill: var(--fig-c6); }
+.cv-fig .fs-c7 { stroke: var(--fig-c7); }
+.cv-fig .ff-c7 { fill: var(--fig-c7); }
+.cv-fig .ft {
+  font-family: 'Schibsted Grotesk', system-ui, sans-serif;
+  font-variant-numeric: lining-nums proportional-nums;
+  stroke: none;
+}
+
+.cv-fig .ft.math {
+  font-family: var(--math);
+  font-style: italic;
+  font-variant-numeric: lining-nums;
+}
+
+/* A label over lines reads through a halo of the well's color, not a box. */
+.cv-fig .ft.plate {
+  stroke: var(--fig-well);
+  stroke-width: 4px;
+  paint-order: stroke;
+  stroke-linejoin: round;
+}
+
+.cv-fig .fd {
+  stroke: var(--fig-well);
+  stroke-width: 2;
+}
+
+/* A handle: the dot, a soft ring, and a target wider than both. */
+.cv-fig .fh {
+  cursor: grab;
+  outline: none;
+}
+
+.cv-fig .fh-hit {
+  fill: transparent;
+  stroke: none;
+}
+
+.cv-fig .fh-halo {
+  fill: color-mix(in srgb, var(--fh, var(--fig-accent)) 24%, transparent);
+  stroke: none;
+  transition: r 0.15s;
+}
+
+.cv-fig .fh-dot {
+  fill: var(--fig-ink);
+  stroke: var(--fig-well);
+  stroke-width: 1.5;
+}
+
+.cv-fig .fh.on .fh-halo,
+.cv-fig .fh:hover .fh-halo {
+  r: 15px;
+  fill: color-mix(in srgb, var(--fh, var(--fig-accent)) 34%, transparent);
+}
+
+.cv-fig .fh:focus-visible .fh-halo {
+  r: 15px;
+  stroke: var(--fig-accent);
+  stroke-width: 2;
+}
+
+.cv-fig .fh.fixed {
+  cursor: inherit;
+  pointer-events: none;
+}
+
+.cv-fig .fh.fixed .fh-halo {
+  display: none;
+}
+
+.cv-fig .fh.fixed .fh-dot {
+  r: 4.5px;
+  fill: var(--fh, var(--fig-ink));
+}
+
+.cv-fig.over-handle .cv-fig-svg {
+  cursor: grab;
+}
+
+.cv-fig.grabbing .cv-fig-svg,
+.cv-fig.grabbing .fh {
+  cursor: grabbing;
+}
+
+.row.blk .cv-fig-rule {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  height: 26px;
+  margin: 0;
+  background: var(--fig-well);
+}
+
+.cv-fig-rule button {
+  font-size: 12px;
+  min-width: 0;
+  padding: 0 9px;
+}
+
+.cv-readouts {
+  display: flex;
+  margin-top: 8px;
+  border: 1px solid var(--fig-edge);
+  border-radius: 6px;
+  background: var(--fig-well);
+}
+
+.cv-readouts .ro {
+  flex: 1 1 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 14px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.cv-readouts .ro + .ro {
+  border-left: 1px solid var(--fig-edge);
+}
+
+.cv-readouts .rl {
+  font: italic 500 17px var(--math);
+  color: var(--ink-2);
+}
+
+.cv-readouts .eq {
+  color: var(--ink-3);
+  font: 400 17px var(--sans);
+}
+
+.cv-readouts .rv {
+  font: 600 20px var(--sans);
+  font-variant-numeric: lining-nums;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- readouts: a block's named results beside its figure, each with a port on the block's edge ---------- */
+.cv-wires circle.port-free {
+  fill: var(--sheet);
+  stroke: color-mix(in srgb, var(--wire) 80%, var(--sheet));
+  stroke-width: 1.2;
+}
+
+.cv-reads {
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+}
+
+.cv-reads .rd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.cv-reads .rd:last-child {
+  border-bottom: 0;
+}
+
+.cv-reads .k {
+  font: italic 500 18px var(--math);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.cv-reads .k.w {
+  font: 500 14px var(--sans);
+  color: var(--ink-3);
+}
+
+.cv-reads .k sub,
+.cv-reads .k sup {
+  font-size: 0.66em;
+  font-style: normal;
+  line-height: 0;
+}
+
+.cv-reads .k sub {
+  vertical-align: -0.2em;
+}
+
+.cv-reads .k sup {
+  font-style: normal;
+  vertical-align: 0.55em;
+}
+
+.cv-reads .v {
+  font: 600 17px var(--sans);
+  font-variant-numeric: lining-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.cv-reads .u {
+  font: 400 12px var(--sans);
+  color: var(--ink-3);
+  margin-left: 4px;
+}
+
+.cv-reads.flat {
+  flex-direction: row;
+  flex-wrap: wrap;
+  column-gap: 26px;
+}
+
+.cv-reads.flat .rd {
+  border: 0;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+/* A stats block: the figure on the left, its readouts in a column beside it. */
+.row.blk.blk-figure.blk-reads > .cv-fig {
+  grid-column: 1;
+}
+
+.row.blk.blk-figure.blk-reads > .cv-reads {
+  grid-row: 3;
+  grid-column: 2 / -1;
+  align-self: start;
+  margin: 12px 0 0 18px;
+}
+
+.row.blk.blk-figure.blk-reads > .cv-reads.flat {
+  grid-column: 1 / -1;
+  margin: 8px 0 0;
+}
+
+/* ---------- the psychrometric chart: one block per sheet, its states' lines and readouts beside the chart ---------- */
+.rows > .blk-psych {
+  position: relative;
+  padding: 10px 12px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.blk-psych > .cv-psych-view {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  margin: 0;
+}
+
+.blk-psych > .cv-fig {
+  margin: 34px 0 0;
+}
+
+.blk-psych > .cv-states {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px 20px;
+  padding: 12px 0 0 8px;
+}
+
+.blk-psych.flat > .cv-states {
+  padding-top: 36px;
+}
+
+@media (pointer: coarse) {
+  .blk-psych > .cv-fig {
+    margin-top: 48px;
+  }
+
+  .blk-psych.flat > .cv-states {
+    padding-top: 52px;
+  }
+}
+
+/* On the canvas the states stand beside the chart. */
+.cv-wide > .rows > .blk-psych {
+  display: grid;
+  grid-template-columns: auto 214px;
+  column-gap: 18px;
+  align-items: start;
+  width: max-content;
+  padding: 14px 16px 16px;
+  cursor: grab;
+}
+
+.cv-wide .blk-psych > .cv-psych-view {
+  top: 12px;
+  right: 14px;
+}
+
+.cv-wide .blk-psych > .cv-fig {
+  grid-area: 1 / 1;
+  margin-top: 0;
+}
+
+.cv-wide .blk-psych > .cv-states {
+  grid-area: 1 / 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 40px 0 0;
+}
+
+.cv-wide > .rows > .blk-psych.flat {
+  grid-template-columns: auto;
+}
+
+.cv-wide .blk-psych.flat > .cv-states {
+  grid-area: 1 / 1;
+  flex-direction: row;
+  gap: 28px;
+  padding: 0 84px 0 0;
+}
+
+.cv-wide .blk-psych.flat .blk-pstate {
+  min-width: 200px;
+}
+
+/* A state inside the chart: its swatch and line, then its readouts. */
+.blk-psych .row.blk-pstate {
+  position: relative;
+  display: block;
+  margin: 0;
+  padding: 4px 8px 0;
+  margin-left: -8px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  min-height: 0;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.blk-psych .row.blk-pstate:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.blk-psych .row.blk-pstate :is(.gutter, .del, .line > .out, .extra, .warn-line) {
+  display: none;
+}
+
+.blk-psych .row.blk-pstate .body {
+  padding: 0;
+}
+
+.blk-psych .row.blk-pstate .line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 0;
+  padding-bottom: 2px;
+}
+
+.blk-psych .row.blk-pstate .line::before {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--sc, var(--fig-coral));
+}
+
+.blk-psych .row.blk-pstate .tex,
+.blk-psych .row.blk-pstate .expr {
+  font-size: 17px;
+  line-height: 1.3;
+  color: var(--ink-2);
+}
+
+.blk-psych .row.blk-pstate .cv-reads .rd {
+  padding: 4px 0;
+}
+
+/* ---------- math nodes ---------- */
+.ng-chrome {
+  display: contents;
+}
+
+.cv-wide > .rows > .row.blk.blk-node {
+  min-width: 210px;
+  padding-top: 46px;
+}
+
+.cv-wide .row.blk.blk-node.blk-value:not(.blk-figure) > .cv-steps {
+  top: 46px;
+}
+
+.cv-wide .row.blk.blk-node > .del {
+  z-index: 2;
+}
+
+.cv-wide .row.blk:not(.blk-figure):has(.ng-pins:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.cv-wide .row.blk:not(.blk-figure) .ng-pins {
+  grid-row: 2;
+}
+
+.cv-wide .row.blk:has(.ng-chrome :active):active {
+  transform: none;
+}
+
+.ng-head {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 28px 0 12px;
+  border-radius: calc(var(--card-r) - 1px) calc(var(--card-r) - 1px) 0 0;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink-2);
+  font: 600 12px/1.2 var(--sans);
+}
+
+:is(.ng-title, .ng-name, .ng-pin-src) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ng-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 24px;
+  padding: 3px 4px;
+  background: var(--accent-soft);
+  border-radius: 5px;
+  color: var(--ink);
+  font: 600 13px/1.2 var(--mono);
+}
+
+.ng-name {
+  margin-left: auto;
+  max-width: 9ch;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--seg);
+  color: var(--ink-2);
+  font: 500 12px/1 var(--mono);
+}
+
+/* Edge to edge under the card, its labels in line with what's above them. */
+.ng-pins {
+  z-index: 1;
+  grid-column: 1 / -1;
+  grid-row: 4;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 12px -20px -12px -28px;
+  padding: 6px 14px 8px 28px;
+  border-top: 1px solid var(--rule);
+  border-radius: 0 0 calc(var(--card-r) - 1px) calc(var(--card-r) - 1px);
+  background: var(--hover);
+}
+
+.row.blk.blk-value:not(.blk-figure) .ng-pins {
+  margin: 10px -18px -13px;
+  padding-left: 18px;
+}
+
+.row.blk.blk-slider .ng-pins {
+  margin: 9px -16px -9px -20px;
+  padding-left: 20px;
+}
+
+.row.blk-figure .ng-pins {
+  margin: 14px -14px -14px -18px;
+  padding-left: 18px;
+}
+
+.ng-pin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  color: var(--ink-2);
+  font: 600 12px/1.2 var(--sans);
+}
+
+.ng-pin-label {
+  min-width: 2.5ch;
+}
+
+.ng-pin-src {
+  margin-left: auto;
+  max-width: 20ch;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 500 12px/1.2 var(--mono);
+}
+
+.ng-pin-val {
+  margin-left: auto;
+  width: 9ch;
+  min-width: 0;
+  max-width: 65%;
+  padding: 3px 7px;
+  border: 1px solid var(--rule-2);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  color: var(--ink);
+  text-align: right;
+  font: 500 12px/1.2 var(--mono);
+  user-select: text;
+}
+
+.ng-pin-unwire {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: 15px/1 var(--sans);
+  cursor: pointer;
+}
+
+.ng-pin-unwire:hover:not(:disabled) {
+  color: var(--err);
+}
+
+.ng-pin-unwire:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ng-sock {
+  position: absolute;
+  z-index: 3;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: crosshair;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ng-sock::before {
+  content: '';
+  display: block;
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--sheet);
+  transition: width 120ms ease, height 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ng-sock-out {
+  right: -1px;
+  top: 50%;
+  transform: translate(50%, -50%);
+}
+
+.blk-node .ng-sock-out {
+  top: 17px;
+}
+
+.ng-sock-in {
+  /* The flex row sets the static vertical position. The card sets the horizontal edge. */
+  left: -1px;
+  transform: translateX(-50%);
+}
+
+.ng-sock:is(.wired, .ng-sock-out) {
+  color: color-mix(in srgb, var(--accent) 72%, var(--ink));
+}
+
+.ng-sock.wired::before {
+  color: var(--accent);
+  background: var(--accent);
+}
+
+.ng-wiring-out .ng-sock-in[data-editable='true'],
+.ng-wiring-in .ng-sock-out,
+.ng-sock:is(:hover, :focus-visible, .ng-snap) {
+  color: var(--accent);
+}
+
+.ng-sock.ng-snap::before {
+  width: 5px;
+  height: 18px;
+}
+
+.ng-sock.invalid {
+  color: var(--err);
+}
+
+.cv-wires circle.ng-routed {
+  pointer-events: none;
+}
+
+.cv-wires circle.ng-snap {
+  fill: var(--accent);
+  stroke: var(--accent);
+  stroke-width: 3px;
+}
+
+.cv-wires circle.ng-snap.invalid {
+  fill: var(--err);
+  stroke: var(--err);
+}
+
+.ng-drag-layer {
+  color: var(--accent);
+  pointer-events: none;
+}
+
+.ng-drag-layer.invalid {
+  color: var(--err);
+}
+
+.ng-drag-layer path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+}
+
+.ng-drag-layer circle {
+  fill: currentColor;
+}
+
+.ng-drag-note {
+  position: fixed;
+  z-index: 85;
+  padding: 6px 10px;
+  border: var(--ring) solid var(--err);
+  border-radius: 8px;
+  background: var(--sheet);
+  color: var(--err);
+  font: 600 13px/1.2 var(--sans);
+  pointer-events: none;
+}
+
+.ng-menu {
+  position: fixed;
+  z-index: 85;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(308px, calc(100vw - 16px));
+  max-height: min(368px, calc(100vh - 16px));
+  padding: 8px;
+  border-radius: 14px;
+}
+
+.ng-search {
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 9px;
+  outline: 0;
+  background: var(--seg);
+  color: var(--ink);
+  font: 500 14px/1.3 var(--sans);
+}
+
+.ng-search:focus {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.ng-options {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ng-category {
+  padding: 7px 8px 3px;
+  color: var(--ink-2);
+  font: 600 12px/1.2 var(--sans);
+}
+
+.ng-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 9px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: 500 13px/1.15 var(--sans);
+}
+
+.ng-option:is(:hover, [aria-selected='true']) {
+  background: var(--accent-soft);
+}
+
+.ng-option small {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+/* Keep the SVG hit strokes behind the socket buttons at the edges of wide cards. */
+.cv-wide > .rows > .cv-wires {
+  z-index: 1;
+}

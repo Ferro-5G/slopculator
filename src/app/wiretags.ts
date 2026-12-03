@@ -1,9 +1,7 @@
-// Values on wires, drawn: each wire's tag (src/ui/wiretags.ts decides what it says and when it shows). On a wide
-// canvas a tag sits on the run into the block it feeds; in a narrow column it rides on its wire in open canvas
-// (cascadeTagSpots). Tags show while a slider is held and for a moment after, and on the wire pointed at or focused;
+// Values on wires, drawn: each wire's tag (src/ui/wiretags.ts decides what it says and when it shows). A tag
+// sits on the run into the block it feeds. Tags show while a slider is held and for a moment after, and on the wire pointed at or focused;
 // at rest, none.
-import { wireKey, type Point, type Rect, type Wire } from '../ui/canvas';
-import { cascadeTagSpots } from '../ui/cascade';
+import { wireKey, type Point, type Wire } from '../ui/canvas';
 import { spreadTags, tagRun as runFor, tagSpot, type TagBox } from '../ui/wireplace';
 import { typeset } from '../ui/typeset';
 import { DELTA_LINGER_MS, dragOver, endDrag, shownTags, startDrag, wireDelta, wireState, wireTags, type DragSession, type WireState, type WireTag } from '../ui/wiretags';
@@ -36,8 +34,6 @@ export function initTags(onChange: () => void): void {
 const live = (): DragSession | null => (drag && !dragOver(drag, performance.now()) ? drag : null);
 export const tagDrag = live;
 export const stateOf = (key: string): WireState => wireState(key, live(), focusKey);
-export const hasTag = (key: string): boolean => latest.has(key);
-export const tagShown = (key: string): boolean => visible.has(key);
 
 /** A slider was pressed (or a key moves it): its drag begins, or carries on if its changes still show. */
 export function beginDrag(sliderId: string, wires: readonly Wire[]): void {
@@ -66,7 +62,7 @@ export function tagArrived(key: string, tick: boolean): void {
   shown.set(key, t);
   paint(key);
   // A longer value makes a longer tag: the tags take their places again.
-  if (placed.some(([k]) => k === key)) placeTags(placed, placedIn);
+  if (placed.some(([k]) => k === key)) placeTags(placed);
   if (!tick) return;
   el.classList.add('tick');
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('tick')));
@@ -153,14 +149,13 @@ function paint(key: string): void {
 }
 
 /**
- * Works out every tag and fills it in. Runs before the canvas is laid out, so a narrow column knows which wires carry
- * a tag (hasTag) and keeps room for them. `column`: a phone's column, which shows only the tags a drag reaches. `lag` holds a dragged value back until its pulse arrives (only while pulses
- * run).
+ * Works out every tag and fills it in, before the canvas is laid out. `lag` holds a dragged value back until its pulse
+ * arrives (only while pulses run).
  */
-export function syncTags(wires: readonly Wire[], lag: boolean, column = false): void {
+export function syncTags(wires: readonly Wire[], lag: boolean): void {
   latest = wireTags(wires, doc.rows, results, opts());
   if (drag && dragOver(drag, performance.now())) drag = null;
-  visible = shownTags(latest, live(), focusKey, performance.now(), { reachedOnly: column });
+  visible = shownTags(latest, live(), focusKey, performance.now());
   order = wires.map(wireKey).filter((k) => latest.has(k));
   for (const [k, el] of els) if (!latest.has(k)) { el.remove(); els.delete(k); shown.delete(k); }
   if (focusKey && !latest.has(focusKey)) focusKey = null;
@@ -193,30 +188,14 @@ export function tagRun(key: string): number {
  * hold it (the last one, unless it's too short), nearest the block.
  */
 let placed: [string, readonly Point[]][] = [];
-/** A narrow column's blocks and bounds, when the tags last placed were in one. */
-let placedIn: { blocks: readonly Rect[]; bounds: Rect } | undefined;
 /**
- * Puts each wire's tag on its wire. On a wide canvas: on the run into its block, clear of the bends (tagSpot), then
- * tags that would overlap move apart along their runs (spreadTags). In a narrow column (`column`): in open canvas on
- * its wire, clear of the blocks and of each other (cascadeTagSpots). Only tags that show take part, so a hidden one
- * never pushes another.
+ * Puts each wire's tag on the run into its block, clear of the bends (tagSpot), then moves tags that would overlap
+ * apart along their runs (spreadTags). Only tags that show take part, so a hidden one never pushes another.
  */
-export function placeTags(entries: [string, readonly Point[]][], column?: { blocks: readonly Rect[]; bounds: Rect }): void {
+export function placeTags(entries: [string, readonly Point[]][]): void {
   placed = entries;
-  placedIn = column;
   const shown = (key: string) => visible.has(key) && !els.get(key)!.classList.contains('gone');
   const live = entries.filter(([key]) => els.get(key)?.parentElement === tagLayer);
-  if (column) {
-    const tags = live.filter(([key]) => shown(key)).map(([key, points]) => ({ key, points, w: els.get(key)!.offsetWidth, h: els.get(key)!.offsetHeight }));
-    const spots = cascadeTagSpots(tags, column.blocks, column.bounds);
-    for (const [key, pts] of live) {
-      const el = els.get(key)!, w = el.offsetWidth, h = el.offsetHeight;
-      const at = spots.get(key) ?? pts[pts.length - 1];
-      el.classList.remove('vert');
-      el.style.transform = `translate(${Math.round(at.x - w / 2)}px, ${Math.round(at.y - h / 2)}px)`;
-    }
-    return;
-  }
   const boxes: TagBox[] = [];
   for (const [key, pts] of live) {
     const el = els.get(key)!;
@@ -232,7 +211,7 @@ export function placeTags(entries: [string, readonly Point[]][], column?: { bloc
   }
 }
 
-/** Tags of wires that aren't drawn (into an open line's steps, or off the column) don't show. */
+/** Tags of wires that aren't drawn (into an open line's steps) don't show. */
 export function keepTags(drawn: ReadonlySet<string>): void {
   for (const [k, el] of els) el.classList.toggle('gone', !drawn.has(k));
 }

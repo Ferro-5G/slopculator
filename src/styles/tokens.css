@@ -1,0 +1,120 @@
+/* The colors the phones draw with too: src/ui/webtokens.ts writes them here, for every theme. */
+@palette;
+
+/*
+ * Light, then Dark, OLED black and the two High contrasts. A surface is one of four things: the page (--bg), a well cut
+ * into it (--well), a panel over it (--sheet), or glass (--glass), which only the floating controls use. The sheet, the
+ * plot and the keys never have glass behind them.
+ */
+:root,
+[data-theme='paper'] {
+  --sans: 'Superscripts', 'Schibsted Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'Superscripts', 'Geist Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --math: 'STIX Two Text', 'Times New Roman', serif;
+
+  --sheet: #ffffff;
+  --glass: rgb(255 255 255 / 0.74);
+  --glass-edge: rgb(24 24 27 / 0.1);
+  --glass-blur: blur(20px) saturate(1.6);
+  --float: 0 1px 2px rgb(24 24 27 / 0.06), 0 8px 24px rgb(24 24 27 / 0.12);
+  --scrim: rgb(24 24 27 / 0.28);
+  --hover: rgb(24 24 27 / 0.05);
+  --press: rgb(24 24 27 / 0.1);
+  --seg: rgb(24 24 27 / 0.07);
+  --seg-on: #ffffff;
+  --seg-lift: 0 1px 2px rgb(24 24 27 / 0.16);
+  --ring: 1px;
+  --focus: var(--accent);
+  --ok: #15803d;
+  --caret: var(--accent);
+  --on-curve: #ffffff;
+  --track: #8d8d98;
+  --key-lip: 0 1px 1.5px rgb(24 24 27 / 0.12);
+  color-scheme: light;
+
+  --graph-hatch: 0;
+  --graph-glow: 0;
+  --graph-weight: 2.5;
+  --graph-chip-radius: 8;
+  --graph-name-face: var(--sans);
+  --graph-name-radius: 999;
+  --graph-tool-col: 62px;
+}
+
+[data-theme='ink'] {
+  --sheet: #1c1c21;
+  --glass: rgb(32 32 37 / 0.72);
+  --glass-edge: rgb(255 255 255 / 0.12);
+  --float: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 30px rgb(0 0 0 / 0.5);
+  --scrim: rgb(0 0 0 / 0.5);
+  --hover: rgb(255 255 255 / 0.06);
+  --press: rgb(255 255 255 / 0.12);
+  --seg: rgb(255 255 255 / 0.08);
+  --seg-on: #4a4a52;
+  --seg-lift: none;
+  --ok: #4ade80;
+  --on-curve: #111113;
+  --track: #6e6e79;
+  --key-lip: none;
+  color-scheme: dark;
+}
+
+[data-theme='oled'] {
+  --well: #141416;
+  --sheet: #121214;
+  --glass: rgb(24 24 27 / 0.72);
+  --glass-edge: rgb(255 255 255 / 0.16);
+  --float: 0 10px 30px rgb(0 0 0 / 0.7);
+  --scrim: rgb(0 0 0 / 0.6);
+  --hover: rgb(255 255 255 / 0.07);
+  --press: rgb(255 255 255 / 0.13);
+  --seg: rgb(255 255 255 / 0.09);
+  --seg-on: #3a3a41;
+  --seg-lift: none;
+  --ok: #4ade80;
+  --on-curve: #000000;
+  --track: #6b6b76;
+  --key-lip: none;
+  color-scheme: dark;
+}
+
+/* High contrast: solid fills, 2px outlines, and nothing see-through. */
+[data-theme='contrast'] {
+  --sheet: #000000;
+  --glass: #000000;
+  --glass-edge: #ffffff;
+  --glass-blur: none;
+  --float: none;
+  --scrim: rgb(0 0 0 / 0.8);
+  --hover: #262626;
+  --press: #3a3a3a;
+  --seg: #000000;
+  --seg-on: #ffffff;
+  --seg-lift: none;
+  --ring: 2px;
+  --ok: #5cff9a;
+  --on-curve: #000000;
+  --track: #ffffff;
+  --key-lip: none;
+  color-scheme: dark;
+}
+
+[data-theme='contrastLight'] {
+  --sheet: #ffffff;
+  --glass: #ffffff;
+  --glass-edge: #000000;
+  --glass-blur: none;
+  --float: none;
+  --scrim: rgb(0 0 0 / 0.6);
+  --hover: #ececec;
+  --press: #dcdcdc;
+  --seg: #ffffff;
+  --seg-on: #000000;
+  --seg-lift: none;
+  --ring: 2px;
+  --ok: #006b2d;
+  --on-curve: #ffffff;
+  --track: #000000;
+  --key-lip: none;
+  color-scheme: light;
+}

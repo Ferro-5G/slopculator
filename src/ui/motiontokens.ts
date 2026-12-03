@@ -36,6 +36,8 @@ export const DURATIONS = {
   answerAppear: 180,
   answerCool: 600,
   deckSlide: 220,
+  /** The web's keypad opening and closing. */
+  keypad: 140,
   tintSwap: 200,
   stepGrow: 200,
   stepEnter: 320,

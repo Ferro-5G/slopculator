@@ -38,8 +38,6 @@ let hosted: string[] = [];
 export function initPsych(onChange: () => void): void {
   relayout = onChange;
 }
-/** The states drawn inside the chart's block, in sheet order: the layout's hosted rows. */
-export const psychHosted = (): readonly string[] => hosted;
 
 const local = (e: PointerEvent) => {
   const r = svg.getBoundingClientRect(), s = r.width / (size.w || 1);

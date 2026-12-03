@@ -70,8 +70,6 @@ let relayout: () => void = () => {};
 export function initFigures(onChange: () => void): void {
   relayout = onChange;
 }
-/** Whether a row's block is drawing its figure: a front end's layout gives it a figure's room. */
-export const isFigureBlock = (id: string): boolean => figs.has(id) && !figs.get(id)!.host.hidden;
 
 /** A choice drawn as the block controls' segmented group: each option a button, the chosen one pressed. */
 export function choiceGroup(c: ChoiceControl, onPick: (value: string) => void): HTMLElement {

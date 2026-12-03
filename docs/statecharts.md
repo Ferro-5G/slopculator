@@ -2,40 +2,9 @@
 
 Interactive state machines in Slopculator, their writers, and the bad paths they guard against.
 
-## 1. Notebook scroll and edge covers
+## 1. Sheet scroll
 
-Lives in [src/app/listscroll.ts](../src/app/listscroll.ts). Exposed on the list container as `data-scroll`.
-
-```mermaid
-stateDiagram-v2
-  [*] --> rest
-  rest --> touch: touchstart
-  rest --> user: scroll (userIntends)
-  rest --> code: scroll (!userIntends)
-  touch --> drag: scroll (userIntends)
-  touch --> rest: lift (touchend / touchcancel / touch pointerup / touch pointercancel)
-  drag --> user: lift (if quiet timer active)
-  drag --> settling: lift (if quiet timer elapsed and settleTarget exists)
-  drag --> rest: lift (if quiet timer elapsed and no settleTarget)
-  user --> settling: quiet (settleTarget exists)
-  user --> rest: quiet (no settleTarget)
-  code --> user: scroll (userIntends)
-  code --> rest: quiet
-  settling --> rest: settled (or motion policy off)
-  settling --> user: intent (wheel / touchmove / key / scrollbar)
-  settling --> touch: touchstart
-```
-
-Writers and side variables:
-- `listState`: mutated only inside `listEvent`.
-- `intentUntil`: set to `now + 250` on wheel, touchmove, or navigation keys; set to `Infinity` on scrollbar `pointerdown` and released on `window` `pointerup` or `pointercancel`; reset to `0` on `quiet` when finite.
-- `settleTimer`: `QUIET_MS` (`600` ms when `scrollend` exists, `160` ms otherwise) fallback in case `scrollend` does not fire.
-- `settleFrame` and `settleDestination`: owned by `settleTop`, cleared by `endSettle`, and jumped to completion by `registerMotionSettler` when motion changes to Reduced or Off.
-
-Guarded bad paths:
-- A cancelled scrollbar or touch drag on `pointercancel` must release `intentUntil` and `touch`, otherwise `intentUntil` stays `Infinity` and programmatic scrolls falsely trigger settling.
-- Edge covers (`coverTop`, `coverBottom`) only paint in `rest` so bands never pop in mid-fling.
-- `revealRow` scrolls without user intent, landing in `code`, which returns to `rest` without snapping away from the revealed line.
+The sheet scrolls freely and has no states of its own. `revealRow` in [src/app/listscroll.ts](../src/app/listscroll.ts) scrolls just far enough to show a line whole, clear of the bars that float over the list on a phone (the list's `scroll-padding`).
 
 ## 2. Slider range lock during drag
 

@@ -10,8 +10,8 @@ import { undos, runUndo, runRedo, dragEnds, pushStep, leaveSheet } from './edits
 import { copy } from './feedback';
 import { exportSVG, copyGraphImage } from './graphpane';
 import { openHistoryDialog } from './historydialog';
-import { graph, modeBar } from './layout';
-import { placePopover, dialogShell, cancelButton, closePopovers, arrowsMove, addPopover } from './overlay';
+import { graph, modeBar, sheetHead } from './layout';
+import { dialogShell, cancelButton, closePopovers, arrowsMove, addPopover } from './overlay';
 import { type SavedSheet, loadSessions, store, sheetExists, writeSheet, removeSession, KEYS } from './persistence';
 import { coarse, kb, narrow } from './platform';
 import { rebuildRows } from './rows';
@@ -19,7 +19,7 @@ import { focusRow, focusLine } from './rowviews';
 import { currentSheet, doc, autosaveSheet, setDoc, setCurrentSheetName, opts, results, sheetChanged, sheetFromAnotherTab, storedNameIsOurs, recompute } from './sheet';
 import { applyUI } from './shell';
 import { openModeSheet } from './settings';
-import { applyTheme, setAppear, syncAppearanceSlots } from './theme';
+import { applyTheme, syncAppearanceSlots } from './theme';
 import { hideToast, showToast } from './toast';
 
 const menuBtn = h('button', { type: 'button', class: 'menu-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, 'File');
@@ -37,6 +37,8 @@ export function buildMenu(): void {
     ...(redoNext ? [item(`Redo: ${redoNext.label}`, 'Ctrl+Shift+Z', runRedo)] : []),
     ...(undoTop || redoNext ? [h('hr')] : []),
   ];
+  // A phone's bar has no room for the logo, which is the way home elsewhere.
+  const homeItem = brandHome && narrow.matches ? [item('Slopculator home', '', () => brandHome.click())] : [];
   if (coarse.matches) {
     menu.replaceChildren(
       ...undoItems,
@@ -51,9 +53,10 @@ export function buildMenu(): void {
       h('div', { class: 'menu-row file-row', role: 'group', 'aria-label': 'Sheet file' }, h('span', { 'aria-hidden': 'true' }, 'Sheet file'),
         h('div', { class: 'menu-btns' }, small('Export', 'Export the sheet', '.json', exportJSON), small('Import', 'Import a sheet', '.json', importJSON))),
       h('hr'),
-      item('Themes & appearance…', '', () => (narrow.matches ? openModeSheet('appear') : setAppear(true, true))),
+      item('Appearance…', '', () => openModeSheet('appear')),
       item('Start with an example…', '', openExamples),
       item('Privacy', '', showPrivacy),
+      ...homeItem,
     );
     syncAppearanceSlots();
     return;
@@ -76,8 +79,10 @@ export function buildMenu(): void {
         small('SVG', 'Save graph as SVG', 'vector', () => exportSVG()),
         small('Copy', 'Copy graph as image', 'C on the graph', () => copyGraphImage()))),
     h('hr'),
+    item('Appearance…', '', () => openModeSheet('appear')),
     item('Start with an example…', '', openExamples),
     item('Privacy', '', showPrivacy),
+    ...homeItem,
   );
   syncAppearanceSlots();
 }
@@ -87,7 +92,6 @@ export function setMenu(open: boolean, focusFirst = false): void {
     buildMenu();
   }
   menu.hidden = !open;
-  placePopover(menu, menuBtn);
   menuBtn.setAttribute('aria-expanded', String(open));
   if (open && focusFirst) menu.querySelector<HTMLButtonElement>('[role=menuitem]')?.focus();
 }
@@ -132,18 +136,16 @@ function sheetSummary(d: Doc): string {
     const first = d.rows.find((r) => r.kind === 'expr' && !isEmptyLine(r)) as Extract<Row, { kind: 'expr' }> | undefined;
   return `${linesLabel(sheetLineCount(d.rows))}${first ? ` · ${first.text.slice(0, 40)}` : ''}`;
 }
+/** The sheet's name, at the head of its lines. */
 const sheetTitle = h('button', { type: 'button', class: 'sheet-title', title: 'Name or rename this sheet', onclick: () => renameSheet() });
 /**
- * On the website the build names the landing page here, and the logo goes back to it. In Modern an unnamed sheet's
- * title would read "Slopculator" beside the logo, so the link shows that name and the title steps aside until the sheet
- * has a name. The downloaded file has no home page, so there the logo stays a picture.
+ * On the website the build names the landing page here, and the logo goes back to it. The downloaded file has no home page, so there the logo stays a picture.
  */
 const homeHref = document.querySelector<HTMLMetaElement>('meta[name="slopculator-home"]')?.content;
 const standaloneApp = matchMedia('(display-mode: standalone)').matches || !!(navigator as Navigator & { standalone?: boolean }).standalone;
 const brandName = h('span', { class: 'brand-name' }, 'Slopculator');
-const wordmark = () => h('span', { class: 'wordmark', 'aria-hidden': 'true' }, 'SLOPCULATOR');
 const brandHome = homeHref && !standaloneApp
-  ? h('a', { class: 'brand-home', href: homeHref, 'aria-label': 'Slopculator home', title: 'Slopculator home' }, appMark(), wordmark(), brandName)
+  ? h('a', { class: 'brand-home', href: homeHref, 'aria-label': 'Slopculator home', title: 'Slopculator home' }, appMark(), brandName)
   : null;
 function setCurrentSheet(name: string | null, persist = true): void {
   setCurrentSheetName(name);
@@ -156,8 +158,6 @@ function setCurrentSheet(name: string | null, persist = true): void {
 export function syncSheetTitle(): void {
   sheetTitle.textContent = currentSheet ?? 'Untitled sheet';
   sheetTitle.classList.toggle('unnamed', !currentSheet);
-  brandName.hidden = false;
-  sheetTitle.hidden = false;
 }
 /** The answer is handled when the button is pressed, not when the dialog finishes closing, so an Open straight after sees it. */
 function nameDialog(title: string, initial: string, ok: string, note: string, done: (name: string) => void, keep?: string): void {
@@ -297,8 +297,9 @@ function appMark(): HTMLElement {
   return m;
 }
 export const menuWrap = h('div', { class: 'menu-wrap' }, menuBtn, menu);
+export const helpBtn = h('button', { type: 'button', class: 'bar-btn help-btn', title: kb('Keyboard shortcuts (Ctrl+Alt+H)'), 'aria-label': 'Help', onclick: () => showHelp() }, icon('help'));
 /** History, beside File: everything worked out, kept for good. */
-export const historyBtn = h('button', { type: 'button', class: 'head-history', 'aria-label': 'History', title: kb(`History (${COMMANDS.history.keys})`), onclick: () => openHistoryDialog() }, icon('history'));
+export const historyBtn = h('button', { type: 'button', class: 'bar-btn head-history', 'aria-label': 'History', title: kb(`History (${COMMANDS.history.keys})`), onclick: () => openHistoryDialog() }, icon('history'));
 function shareSheetText(): void {
   const text = sheetAsText();
   navigator.share({ title: currentSheet ?? 'Slopculator sheet', text }).catch((e: unknown) => {
@@ -360,12 +361,6 @@ export function initFile(): void {
   });
   addPopover({ close: () => setMenu(false), exclusive: true, outside: true, isOpen: () => !menu.hidden, returnFocus: () => menuBtn.focus() });
   setCurrentSheet(currentSheet);
-  modeBar.append(
-    brandHome
-      ? h('div', { class: 'brand' }, brandHome, sheetTitle)
-      : h('div', { class: 'brand' }, appMark(), wordmark(), brandName, sheetTitle),
-    h('div', { class: 'spacer' }),
-    menuWrap,
-    h('button', { type: 'button', class: 'help-btn', title: 'Keyboard shortcuts', 'aria-label': 'Help', onclick: () => showHelp() }, '?'),
-  );
+  modeBar.append(h('div', { class: 'brand' }, ...(brandHome ? [brandHome] : [appMark(), brandName])), menuWrap);
+  sheetHead.prepend(sheetTitle);
 }

@@ -159,7 +159,7 @@ await check('repairing duplicate imported IDs cannot collide with another import
   assert.notEqual(generated, 'same');
   await load([{ id: generated, text: '1' }, { id: 'same', text: '2' }, { id: 'same', text: '3' }]);
   assert.deepEqual(await texts(p), ['1', '2', '3']);
-  assert.equal(await p.locator('.tape .rows .row.blk:not(.blk-blank)').count(), 3);
+  assert.equal(await p.locator('.tape .rows .row.ln:not(.blk-blank)').count(), 3);
   await expr(p).fill('4');
   assert.deepEqual(await texts(p), ['1', '2', '3', '4']);
 });
@@ -274,17 +274,17 @@ await check('undoing Open saves edits to the outgoing named sheet before its tim
   assert.equal(saved, '12345');
 });
 
-await check('desktop combined probabilities keep their answer whole in their block, in both looks', async (p) => {
+await check('desktop combined probabilities keep their answer whole in their line', async (p) => {
   await seed(p, ['normalcdf(-1,1)+normalcdf(-2,2)']);
   for (const look of ['modern']) {
     await p.waitForTimeout(150);
     const fit = await p.evaluate(() => {
-      const block = document.querySelector('.tape .rows .row.blk:not(.blk-blank)');
+      const block = document.querySelector('.tape .rows .row.ln:not(.blk-blank)');
       const r = (e) => e.getBoundingClientRect();
       const b = r(block), out = r(block.querySelector('.out')), res = block.querySelector('.out .result');
       return { inside: out.left >= b.left - 0.5 && out.right <= b.right + 0.5, whole: !!res && res.scrollWidth <= res.clientWidth + 1 };
     });
-    assert.ok(fit.inside && fit.whole, `${look}: the combined probability is cut or runs out of its block: ${JSON.stringify(fit)}`);
+    assert.ok(fit.inside && fit.whole, `${look}: the combined probability is cut or runs out of its line: ${JSON.stringify(fit)}`);
   }
 });
 
@@ -319,7 +319,7 @@ for (const look of ['modern']) {
       const keys = [p.locator('.key[aria-label="Math"]'), p.locator('.numpad .key[aria-label="7"]')];
       const before = await Promise.all(keys.map((key) => key.boundingBox()));
       await keys[0].click();
-      await p.locator('button[aria-label="Close Math"]').click();
+      await p.locator('.ti-back').click();
       await keys[1].click();
       await p.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))));
       for (const [i, key] of keys.entries()) {
@@ -333,23 +333,25 @@ for (const look of ['modern']) {
 
 // aria-expanded is script, the same in both looks.
 for (const look of ['modern']) {
-  await check(`${look} Modes button clears its open state when its menu closes`, async (p) => {
-    const trigger = p.locator('.desk-more'), menu = p.locator('.mode-menu');
+  await check(`${look} Modes button clears its open state when its panel closes`, async (p) => {
+    const trigger = p.locator('.modes-btn'), menu = p.locator('.mode-sheet');
     await trigger.click();
     assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
     assert.ok(await menu.isVisible());
     await p.keyboard.press('Escape');
-    assert.ok(await menu.isHidden());
+    await menu.waitFor({ state: 'hidden' });
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false', `${look}: closed Modes still reports expanded`);
     await trigger.click();
-    await p.locator('.appear-btn').click();
-    assert.ok(await menu.isHidden());
-    assert.equal(await trigger.getAttribute('aria-expanded'), 'false', `${look}: switching to Appearance leaves Modes expanded`);
+    // A press outside the panel, here where File is, closes it.
+    const file = await p.locator('.menu-btn').boundingBox();
+    await p.mouse.click(file.x + file.width / 2, file.y + file.height / 2);
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false', `${look}: pressing outside leaves Modes expanded`);
   });
 }
 
 for (const look of ['modern']) {
-  await check(`${look} narrow desktop keeps the graph block's controls inside it and the bar inside the window`, async (p) => {
+  await check(`${look} narrow desktop keeps the graph's controls inside it and the bar inside the window`, async (p) => {
     await seed(p, ['y = x^2']);
     await p.evaluate(() => document.fonts.ready);
     for (const theme of ['paper', 'contrastLight']) {
@@ -359,13 +361,13 @@ for (const look of ['modern']) {
         await p.setViewportSize({ width, height: 768 });
         await p.waitForTimeout(100);
         const g = await p.evaluate(() => {
-          const pane = document.querySelector('.tape .graph-pane'), r = pane.getBoundingClientRect();
+          const pane = document.querySelector('.stage .graph-pane'), r = pane.getBoundingClientRect();
           const buttons = [...pane.querySelectorAll('.graph-tools button')].map((e) => e.getBoundingClientRect());
           const bar = document.querySelector('.modebar');
           return { count: buttons.length, fits: buttons.every((b) => b.left >= r.left - 1 && b.right <= r.right + 1 && b.bottom <= r.bottom + 1), bar: bar.scrollWidth <= bar.clientWidth + 1, page: document.documentElement.scrollWidth <= innerWidth };
         });
         assert.equal(g.count, 6);
-        assert.ok(g.fits, `${look} ${theme} ${width}: graph controls escape their block`);
+        assert.ok(g.fits, `${look} ${theme} ${width}: graph controls escape the graph`);
         assert.ok(g.bar && g.page, `${look} ${theme} ${width}: the bar or the page runs past the window: ${JSON.stringify(g)}`);
       }
     }
@@ -373,32 +375,44 @@ for (const look of ['modern']) {
 }
 
 // Dismissing is script; only the longest menu, File, is sized differently enough by the looks to check in both.
-for (const look of ['modern']) {
-  for (const [name, trigger, panel] of [
-    ['File', '.menu-btn', '.menu[role="menu"]'],
-    ...(look === 'modern' ? [['Appearance', '.appear-btn', '.appear-menu'], ['Modes', '.desk-more', '.mode-menu']] : []),
-  ]) {
-    await check(`${look} ${name} dismisses on resize and reopens inside the shorter window`, async (p) => {
-        await p.locator(trigger).click();
-      assert.ok(await p.locator(panel).isVisible());
-      await p.setViewportSize({ width: 761, height: 560 });
-      await p.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.ok(await p.locator(panel).isHidden(), `${look}: ${name} keeps stale placement after resize`);
-      assert.equal(await p.locator(trigger).getAttribute('aria-expanded'), 'false');
-      await p.locator(trigger).click();
-      const box = await p.locator(panel).boundingBox();
-      assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 762 && box.y + box.height <= 560, `${look}: reopened ${name} escapes the window`);
-      if (name === 'File') {
-        const last = p.locator(panel).getByRole('menuitem', { name: /Privacy/ });
-        await last.focus();
-        const item = await last.boundingBox();
-        assert.ok(item.y >= box.y && item.y + item.height <= box.y + box.height, `${look}: File's final action cannot scroll into view`);
-      }
-      await p.keyboard.press('Escape');
-      assert.ok(await p.locator(panel).isHidden());
-    });
+await check('File dismisses on resize and reopens inside the shorter window', async (p) => {
+  const trigger = p.locator('.menu-btn'), panel = p.locator('.menu[role="menu"]');
+  await trigger.click();
+  assert.ok(await panel.isVisible());
+  await p.setViewportSize({ width: 761, height: 560 });
+  await p.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.ok(await panel.isHidden(), 'File keeps stale placement after resize');
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  await trigger.click();
+  const box = await panel.boundingBox();
+  assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 762 && box.y + box.height <= 560, 'reopened File escapes the window');
+  const last = panel.getByRole('menuitem', { name: /Privacy/ });
+  await last.focus();
+  const item = await last.boundingBox();
+  assert.ok(item.y >= box.y && item.y + item.height <= box.y + box.height, "File's final action cannot scroll into view");
+  await p.keyboard.press('Escape');
+  assert.ok(await panel.isHidden());
+});
+
+await check('Modes fits inside the window at every size, and its last setting scrolls into view', async (p) => {
+  const panel = p.locator('.mode-sheet');
+  await p.locator('.modes-btn').click();
+  for (const size of [{ width: 1440, height: 900 }, { width: 761, height: 560 }, { width: 390, height: 560 }]) {
+    await p.setViewportSize(size);
+    await p.waitForTimeout(450);
+    // Crossing to a phone's layout closes it, since it opens another way there.
+    if (await panel.isHidden()) await p.locator('.modes-btn').click();
+    await p.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))));
+    const box = await panel.boundingBox();
+    assert.ok(box && box.x >= -0.5 && box.y >= 0 && box.x + box.width <= size.width + 0.5 && box.y + box.height <= size.height + 0.5, `Modes escapes a ${size.width} × ${size.height} window: ${JSON.stringify(box)}`);
+    const last = panel.locator('button:visible, select:visible, input:visible').last();
+    await last.scrollIntoViewIfNeeded();
+    const item = await last.boundingBox();
+    assert.ok(item.y >= box.y && item.y + item.height <= box.y + box.height + 0.5, `${size.width} × ${size.height}: the last setting is out of reach`);
   }
-}
+  await p.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
+});
 
 for (const look of ['modern']) {
   await check(`${look} short desktop Math pages keep readable tiles and scroll the final action into view`, async (p) => {
@@ -415,14 +429,14 @@ for (const look of ['modern']) {
         assert.ok(tile.height >= 28, `${look} ${viewport.height}: ${tile.name} shrank to ${tile.height}px`);
         assert.ok(tile.ink <= tile.height + 1, `${look}: formula is taller than its tile`);
       }
-      const close = await p.locator('.ti-close').boundingBox(), keypad = await p.locator('#keypad').boundingBox();
+      const close = await p.locator('.ti-back').boundingBox(), keypad = await p.locator('#keypad').boundingBox();
       const last = p.locator('.ti-tile').last();
       await last.focus();
       const tile = await last.boundingBox(), scroll = await p.locator('.ti-scroll').boundingBox();
       assert.ok(tile.y >= scroll.y - 1 && tile.y + tile.height <= scroll.y + scroll.height + 1, `${look}: final Math tile cannot scroll into view`);
-      const after = await p.locator('.ti-close').boundingBox();
-      assert.ok(after.y === close.y && after.y >= keypad.y && after.y + after.height <= keypad.y + keypad.height, `${look}: scrolling hid the deck bar`);
-      await p.locator('.ti-close').click();
+      const after = await p.locator('.ti-back').boundingBox();
+      assert.ok(after.y === close.y && after.y >= keypad.y && after.y + after.height <= keypad.y + keypad.height, `${look}: scrolling hid the way back`);
+      await p.locator('.ti-back').click();
       assert.ok(await p.locator('.ti-page').isHidden());
     }
   });
@@ -432,8 +446,10 @@ await check('desktop toolbar controls share one uniform height, and dragging a v
   await p.setViewportSize({ width: 1280, height: 800 });
   await seed(p, ['r = 4', 'A = pi * r^2', 'y = r * sin(x)']);
   await dropToast(p);
+  await p.locator('.modebar .seg button', { hasText: 'Nodes' }).click();
+  await p.locator('.tape.cv-wide').waitFor();
   await p.evaluate(() => document.fonts.ready);
-  const heights = await p.evaluate(() => [...document.querySelectorAll('#app.canvas-ui > .modebar .desk-modes .seg, #app.canvas-ui > .modebar .cv-tools, #app.canvas-ui > .modebar .head-pill, #app.canvas-ui > .modebar .bar-tog, #app.canvas-ui > .modebar .desk-more, #app.canvas-ui > .modebar .appear-btn, #app.canvas-ui > .modebar .help-btn')]
+  const heights = await p.evaluate(() => [...document.querySelectorAll('.modebar .seg, .modebar .menu-btn, .modebar .bar-btn')]
     .filter((el) => el.offsetParent)
     .map((el) => Math.round(el.getBoundingClientRect().height)));
   assert.ok(heights.length >= 6 && new Set(heights).size === 1, `ragged toolbar heights: ${JSON.stringify(heights)}`);
@@ -465,8 +481,12 @@ await check('desktop toolbar controls share one uniform height, and dragging a v
 await check('wide to narrow resize resets psychrometric chart position, keeps value answers whole under Steps, and hugs narrow Math page to its grid', async (p) => {
   await p.setViewportSize({ width: 1280, height: 800 });
   await seed(p, ['r = 4', 'A = pi * r^2', 'y = r * sin(x)', 'S1 = psych(25, 0.5)']);
+  await p.locator('.modebar .seg button', { hasText: 'Nodes' }).click();
+  await p.locator('.tape.cv-wide').waitFor();
   await p.locator('.tape .rows > .row.blk-value .cv-steps').click();
   await p.setViewportSize({ width: 390, height: 844 });
+  await p.locator('.tab-bar .tab', { hasText: 'Sheet' }).click();
+  await p.locator('.composer .expr').click();
   await p.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const state = await p.evaluate(() => {
     const val = document.querySelector('.tape .rows > .row.blk-value');
@@ -497,7 +517,7 @@ await check('wide to narrow resize resets psychrometric chart position, keeps va
   });
   assert.ok(!deckCheck.coversComposer, `narrow Math deck covered composer/canvas: ${JSON.stringify(deckCheck)}`);
   assert.ok(deckCheck.slack <= 24, `narrow Math deck left ${deckCheck.slack}px of empty void under its tiles`);
-  await p.locator('.ti-close').click();
+  await p.locator('.ti-back').click();
 });
 
 await browser.close();

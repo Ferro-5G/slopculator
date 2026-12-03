@@ -1,190 +1,52 @@
-import { addPopover, closePopovers } from './overlay';
+import { closePopovers } from './overlay';
+import { appearanceOf, MODE_NAMES } from '../ui/appearance';
 import { CHOICES, SWITCHES } from '../ui/modes';
-import { ROUND_SLIDER_MAX, roundToSlider, roundShort } from '../ui/rounding';
-import { syncers, seg, toggle, MODES, setMode, bindRound } from './controls';
-import { h, iconLabel, roving } from './dom';
+import { ROUND_SLIDER_MAX, roundToSlider } from '../ui/rounding';
+import { syncers, seg, MODES, setMode, bindRound } from './controls';
+import { h, icon, iconLabel, roving } from './dom';
+import { runRedo, runUndo, undos } from './edits';
 import { motionNow } from './feedback';
-import { setMenu, menuWrap, historyBtn } from './file';
-import { modeBar, leftPane, app, main } from './layout';
+import { helpBtn, historyBtn } from './file';
+import { app, modeBar } from './layout';
 import { openPalette } from './palette';
 import { kb, narrow, isMac } from './platform';
-import { views, isLineField } from './rowviews';
-import { doc, activeId } from './sheet';
+import { isLineField } from './rowviews';
+import { doc } from './sheet';
 import { setKeypad, keypadOn, setGraph, graphOn, setNodesMode, nodesOn } from './shell';
-import { appearBody, setAppear } from './theme';
+import { appearBody, setAppearance } from './theme';
 import { PresenceMotion } from './motion';
 
-const roundSlider = h('input', { type: 'range', class: 'slider round-slider', min: '0', max: String(ROUND_SLIDER_MAX), step: '1', 'aria-label': 'Rounding' }) as HTMLInputElement;
-const roundOut = h('output', { class: 'round-out' });
-/** The bar and its menu have less room than the sheet: [what the group is called, the short word for each side]. */
-const SEG_WORDS = {
-  angle: ['Angle unit', 'Deg', 'Rad'],
-  answers: ['Display', 'Dec', 'Exact'],
-  huge: ['Huge answers', 'Short', 'Every digit'],
-  longInputs: ['Long numbers', 'Truncate', 'Show all digits'],
-  sd: ['Standard deviation', 'Pop', 'Sample'],
-  addPercent: ['Adding a percent', '92', '80.15'],
-  working: ['Working', 'Show', 'Hide'],
-} satisfies Record<keyof typeof CHOICES, [string, string, string]>;
-const segWord = (id: keyof typeof CHOICES) => () => SEG_WORDS[id][MODES[id].on() ? 1 : 2];
 syncers.push(() => { app.toggleAttribute('data-full-input', !!doc.display.fullInput); });
 app.toggleAttribute('data-full-input', !!doc.display.fullInput);
-function modeSeg(id: keyof typeof CHOICES): HTMLElement {
-  const [label, a, b] = SEG_WORDS[id], m = MODES[id];
-  return seg(label, a, b, m.on, (v) => setMode(m, v), m.key ?? '');
-}
-function modeToggle(id: keyof typeof MODES, name: string, title: string): HTMLElement {
-  const m = MODES[id];
-  const b = toggle(name, m.on, (v) => setMode(m, v), title);
-  b.dataset.mode = id;
-  return b;
-}
-const WORKING_TITLE = 'Angle units, substituted formulas, unit circle, and asymptotes';
-function percentSeg(): HTMLElement {
-  const el = modeSeg('addPercent');
-  for (const b of el.querySelectorAll('button')) b.removeAttribute('title');
-  return el;
-}
-const graphModeBtn = h('button', { type: 'button', class: 'tog', 'aria-pressed': 'true', title: kb('Graph (Ctrl+Alt+Shift+G)'), onclick: () => setGraph(!graphOn()) }, 'Graph');
-syncers.push(() => graphModeBtn.setAttribute('aria-pressed', String(graphOn())));
-const modeMenu = h('div', { class: 'menu mode-menu', role: 'group', 'aria-label': 'Modes', hidden: true },
-  h('div', { class: 'mode-row', 'data-bar': 'angle' }, h('span', {}, 'Angle'), modeSeg('angle')),
-  h('div', { class: 'mode-row', 'data-bar': 'answers' }, h('span', {}, 'Answers'), modeSeg('answers')),
-  h('div', { class: 'mode-row' }, h('span', {}, 'Huge answers'), modeSeg('huge')),
-  h('div', { class: 'mode-row', 'data-bar': 'sd' }, h('span', {}, 'Std dev'), modeSeg('sd')),
-  h('div', { class: 'mode-row pct-row' }, h('span', {}, '80 + 15% ='), percentSeg()),
-  h('div', { class: 'mode-row', title: WORKING_TITLE }, h('span', {}, 'Working'), modeSeg('working')),
-  h('div', { class: 'mode-row toggles', 'data-bar': 'percent letters complex' }, h('span', {}, 'Also'), h('div', { class: 'togs' },
-    modeToggle('percent', '%', 'Show probabilities as percents (Ctrl+Alt+P)'),
-    modeToggle('letters', 'A=line', 'Line letters: line 1 is A, line 2 is B, … (Ctrl+Alt+L)'),
-    modeToggle('complex', 'a+bi', 'Complex numbers: √(−1) = i'),
-    graphModeBtn,
-  )),
-  h('div', { class: 'mode-row' }, h('span', {}, 'Rounding'), h('label', { class: 'round-wrap' }, roundSlider, roundOut)),
-);
-function closeModeMenu(): void {
-  modeMenu.hidden = true;
-  modeMenuAnchor?.setAttribute('aria-expanded', 'false');
-  modesEl.querySelectorAll('.pill').forEach((p) => p.setAttribute('aria-expanded', 'false'));
-}
-let modeMenuAnchor: HTMLElement | null = null;
-function openModeMenu(anchor: HTMLElement, focus: string): void {
-  closePopovers();
-  modeMenuAnchor = anchor;
-  for (const row of modeMenu.querySelectorAll<HTMLElement>('.mode-row')) {
-    const on = (row.dataset.bar ?? '').split(' ').filter(Boolean).map((k) => barModes[k as keyof typeof barModes]);
-    row.hidden = anchor === deskMore && on.length > 0 && on.every((el) => !el.hidden && !!el.offsetParent);
-  }
-  const r = anchor.getBoundingClientRect();
-  modeMenu.hidden = false;
-  const w = modeMenu.offsetWidth, hgt = modeMenu.offsetHeight;
-  modeMenu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
-  modeMenu.style.top = `${r.bottom + 6 + hgt > window.innerHeight ? Math.max(8, r.top - 6 - hgt) : r.bottom + 6}px`;
-  anchor.setAttribute('aria-expanded', 'true');
-  const target = modeMenu.querySelector<HTMLElement>(focus);
-  (target?.matches('[aria-pressed=true]') ? target : target?.querySelector<HTMLElement>('[aria-pressed=true]') ?? target)?.focus();
-}
-type ModePill = { el: HTMLButtonElement; text: () => string; on: () => boolean; show: () => boolean };
-const modePills: ModePill[] = [];
-const pill = (title: string, text: () => string, on: () => boolean, show: () => boolean, focus: string, menu = false) => {
-  const el = h('button', { type: 'button', class: menu ? 'pill menu-pill' : 'pill', title: kb(title), 'aria-haspopup': 'true', 'aria-expanded': 'false' });
-  el.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!modeMenu.hidden) { closeModeMenu(); return; }
-    setMenu(false);
-    openModeMenu(el, focus);
-  });
-  modePills.push({ el, text, on, show });
-  return el;
-};
-// The toggles come first, so one turning on or off never shifts the three menus beside File.
-const modesEl = h('div', { class: 'modes', role: 'group', 'aria-label': 'Modes' },
-  pill('Probabilities as percents (Ctrl+Alt+P)', () => '%', () => true, MODES.percent.on, '.togs [data-mode=percent]'),
-  pill('Line letters (Ctrl+Alt+L)', () => 'A=line', () => true, MODES.letters.on, '.togs [data-mode=letters]'),
-  pill('Complex numbers', () => 'a+bi', () => true, MODES.complex.on, '.togs [data-mode=complex]'),
-  pill('Rounding', () => roundShort(doc.display.places), () => true, () => doc.display.places !== null, '.round-slider'),
-  pill('Angle unit (Ctrl+Alt+D)', segWord('angle'), () => false, () => true, ".mode-row[data-bar='angle'] .seg", true),
-  pill('Decimal or exact answers (Ctrl+Alt+E)', segWord('answers'), () => false, () => true, ".mode-row[data-bar='answers'] .seg", true),
-  pill('Population or sample standard deviation (Ctrl+Alt+M)', segWord('sd'), () => false, () => true, ".mode-row[data-bar='sd'] .seg", true),
-);
-function syncModes(): void {
-  for (const p of modePills) {
-    p.el.textContent = p.text();
-    p.el.classList.toggle('on', p.on());
-    p.el.hidden = !p.show();
-  }
-}
-// The wide bar: the name, then Deg|Rad, Dec|Exact and Pop|Sample, the Percent, Line letters and Complex switches and the Round chip,
-// then Appearance, Keypad, Graph, File and ?. A window too narrow for them all folds the lowest first (Round, a+bi,
-// A=line, %, Pop|Sample, Dec|Exact, Deg|Rad) out of the bar; Modes opens every mode, those included. The phone keeps
-// its pills and its sheet.
-const barRound = h('input', { type: 'range', class: 'slider round-slider bar-round-slider', min: '0', max: String(ROUND_SLIDER_MAX), step: '1', 'aria-label': 'Rounding' }) as HTMLInputElement;
-const barRoundOut = h('output', { class: 'round-out' });
-const roundChipText = h('span', {}, 'Round: Auto');
-const roundPop = h('div', { class: 'round-pop', role: 'dialog', 'aria-label': 'Rounding', hidden: true }, h('label', { class: 'bar-round' }, h('span', {}, 'Round'), barRound, barRoundOut));
-const roundChip = h('button', { type: 'button', class: 'tog round-chip', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, roundChipText);
-// The bar clips what overflows it (that's how items fold), so the popover sits on the page under the chip.
-const setRoundPop = (open: boolean) => {
-  if (open && !roundPop.isConnected) document.body.append(roundPop);
-  if (open) {
-    const r = roundChip.getBoundingClientRect();
-    roundPop.style.top = `${Math.round(r.bottom + 6)}px`;
-    roundPop.style.left = `${Math.round(Math.min(r.left, innerWidth - parseFloat(getComputedStyle(roundPop).getPropertyValue('--round-pop-w')) - 12))}px`;
-  }
-  roundPop.hidden = !open;
-  roundChip.setAttribute('aria-expanded', String(open));
-  if (open) barRound.focus({ preventScroll: true });
-};
-const foldable = (el: HTMLElement, fold: number) => { el.dataset.fold = String(fold); el.classList.add('bar-mode'); return el; };
-const longLabel = (el: HTMLElement, short: string, rest: string) => { el.replaceChildren(short, h('span', { class: 'long' }, rest)); return el; };
-const barModes = {
-  angle: foldable(modeSeg('angle'), 7),
-  answers: foldable(modeSeg('answers'), 6),
-  sd: foldable(modeSeg('sd'), 5),
-  // Words a newcomer can read; the old shorthand (%, A=line, a+bi) is in each one's title.
-  percent: foldable(modeToggle('percent', 'Percent', 'Show probabilities as percents (Ctrl+Alt+P)'), 4),
-  letters: foldable(modeToggle('letters', 'Line letters', 'Line 1 is A, line 2 is B, … (Ctrl+Alt+L)'), 3),
-  complex: foldable(longLabel(modeToggle('complex', 'Complex', '√(−1) = i'), 'Complex', ' numbers'), 2),
-};
-const deskModes = h('div', { class: 'desk-modes', role: 'group', 'aria-label': 'Modes' },
-  barModes.angle, barModes.answers, barModes.sd,
-  h('span', { class: 'bar-gap', 'aria-hidden': 'true' }),
-  barModes.percent, barModes.letters, barModes.complex,
-  h('span', { class: 'bar-gap', 'aria-hidden': 'true' }),
-  foldable(roundChip, 1),
-);
-// A menu button, so it says so with its ▾ and isn't mistaken for one of the toggles beside it.
-const deskMore = h('button', { type: 'button', class: 'pill desk-more', 'aria-haspopup': 'true', 'aria-expanded': 'false' }, 'Modes');
-export const barKeypad = h('button', { type: 'button', class: 'bar-tog', 'aria-controls': 'keypad', title: kb('Keypad (Ctrl+Alt+Shift+K)'), onclick: () => setKeypad(!keypadOn()) }, 'Keypad');
-export const barGraph = h('button', { type: 'button', class: 'bar-tog', title: kb('Graph (Ctrl+Alt+Shift+G)'), onclick: () => setGraph(!graphOn()) }, 'Graph');
-export const refitBar = () => requestAnimationFrame(fitBar);
 
-export function fitBar(): void {
-  if (narrow.matches) return;
-  const items = ([...deskModes.querySelectorAll<HTMLElement>('.bar-mode')]).sort((a, b) => Number(a.dataset.fold) - Number(b.dataset.fold));
-  for (const el of items) el.hidden = false;
-  deskModes.classList.remove('short');
-  const fits = () => modeBar.scrollWidth <= modeBar.clientWidth + 1;
-  if (!fits()) deskModes.classList.add('short');
-  for (const el of items) {
-    if (fits()) break;
-    el.hidden = true;
-  }
-  for (const gap of deskModes.querySelectorAll<HTMLElement>('.bar-gap')) {
-    const before = [...deskModes.children].slice(0, [...deskModes.children].indexOf(gap)).some((c) => c.classList.contains('bar-mode') && !(c as HTMLElement).hidden);
-    const after = [...deskModes.children].slice([...deskModes.children].indexOf(gap) + 1).some((c) => c.classList.contains('bar-mode') && !(c as HTMLElement).hidden);
-    gap.hidden = !before || !after;
-  }
+// The bar: the name and File; then what changes how every answer reads and what the stage shows; then the tools. Every
+// other mode is in the Modes panel. A phone keeps the angle unit and the tools, and has tabs for the stage.
+const angleSeg = seg('Angle unit', 'Deg', 'Rad', MODES.angle.on, (v) => setMode(MODES.angle, v), MODES.angle.key ?? '');
+const answersSeg = seg('Answers', 'Dec', 'Exact', MODES.answers.on, (v) => setMode(MODES.answers, v), MODES.answers.key ?? '');
+const stageSeg = seg('Stage', 'Graph', 'Nodes', () => !nodesOn(), (graph) => {
+  if (graph && !graphOn()) setGraph(true);
+  setNodesMode(!graph);
+}, '');
+stageSeg.classList.add('stage-seg');
+answersSeg.classList.add('answers-seg');
+const barCentre = h('div', { class: 'bar-centre' }, angleSeg, answersSeg, stageSeg);
+const barBtn = (cls: string, ic: string, label: string, keys: string, run: () => void) => {
+  const b = h('button', { type: 'button', class: `bar-btn ${cls}`, 'aria-label': label, title: kb(keys ? `${label} (${keys})` : label), onclick: run }, icon(ic));
+  return b;
+};
+const undoBtn = barBtn('bar-undo', 'undo', 'Undo', 'Ctrl+Z', runUndo);
+const redoBtn = barBtn('bar-redo', 'redo', 'Redo', 'Ctrl+Shift+Z', runRedo);
+export const barKeypad = barBtn('bar-keypad', 'keys', 'Keypad', 'Ctrl+Alt+Shift+K', () => setKeypad(!keypadOn()));
+barKeypad.setAttribute('aria-controls', 'keypad');
+const headFind = h('button', { type: 'button', class: 'bar-btn head-find', 'aria-label': 'Find a function', 'aria-keyshortcuts': isMac ? 'Meta+K' : 'Control+K', onclick: () => openPalette() }, ...iconLabel('search', 'Find'), h('kbd', { class: 'find-key', 'aria-hidden': 'true' }, isMac ? '⌘K' : 'Ctrl K'));
+const modesBtn = h('button', { type: 'button', class: 'bar-btn modes-btn', 'aria-label': 'Modes and settings', title: 'Modes and settings', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, ...iconLabel('sliders', 'Modes'));
+const barTools = h('div', { class: 'bar-tools', role: 'group', 'aria-label': 'Tools' });
+/** Undo and Redo dim while there is nothing for them to do. */
+function syncUndo(): void {
+  undoBtn.disabled = !undos.canUndo;
+  redoBtn.disabled = !undos.canRedo;
 }
-function placeBar(): void {
-  if (narrow.matches) { if (modeBar.parentElement !== leftPane) leftPane.prepend(modeBar); }
-  else if (modeBar.parentElement !== app) app.insertBefore(modeBar, main);
-  refitBar();
-}
-const headFind = h('button', { type: 'button', class: 'head-find', 'aria-label': 'Find a function', 'aria-keyshortcuts': isMac ? 'Meta+K' : 'Control+K', onclick: () => openPalette() }, ...iconLabel('search', 'Find'), h('kbd', { class: 'find-key', 'aria-hidden': 'true' }, isMac ? '⌘K' : 'Ctrl K'));
-export const headPill = h('div', { class: 'head-pill', role: 'group', 'aria-label': 'Find and file' });
-export const SLIDERS_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 4.5h7M12.5 4.5H14M2 11.5h1.5M7 11.5h7"/><circle cx="10.75" cy="4.5" r="1.75"/><circle cx="5.25" cy="11.5" r="1.75"/></svg>';
-const modesMore = h('button', { type: 'button', class: 'pill more', 'aria-label': 'Modes', 'aria-haspopup': 'dialog' });
+
 function choice(label: string, a: [string, string], b: [string, string], isA: () => boolean, set: (a: boolean) => void): HTMLElement {
   const opt = ([name, hint]: [string, string], v: boolean) => {
     const el = h('button', { type: 'button', role: 'radio' }, h('span', { class: 'name' }, name), h('span', { class: 'hint' }, hint));
@@ -214,13 +76,29 @@ function switchRow(name: string, hint: string, get: () => boolean, set: (v: bool
 }
 const sheetRound = h('input', { type: 'range', class: 'ms-round', min: '0', max: String(ROUND_SLIDER_MAX), step: '1', 'aria-label': 'Rounding' }) as HTMLInputElement;
 const sheetRoundOut = h('output', { class: 'ms-round-out' });
+const toAppear = h('button', { type: 'button', class: 'ms-to-appear' }, 'Appearance');
 const modeSheetDone = h('button', { type: 'button', class: 'ms-done' }, 'Done');
-const msAppear = h('section', { class: 'ms-group ms-appear' }, h('h3', {}, 'Appearance'));
-const msJumpThemes = h('button', { type: 'button', class: 'ms-jump', onclick: () => msAppear.scrollIntoView({ block: 'start', behavior: motionNow() === 'full' ? 'smooth' : 'auto' }) }, 'Themes');
+const look = () => appearanceOf(doc.ui);
+const themeBtns = MODE_NAMES.map(([mode, name]) => h('button', { type: 'button', onclick: () => setAppearance({ mode }) }, h('span', { class: 'seg-l', 'data-label': name }, name)));
+// High contrast and Light have no use for a black background, so its switch is there only when it changes something.
+const blackSwitch = switchRow('Black background', 'Pure black when the theme is dark', () => look().pureBlack, (pureBlack) => setAppearance({ pureBlack }));
+const syncThemes = () => {
+  const now = look();
+  themeBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(MODE_NAMES[k][0] === now.mode)));
+  blackSwitch.hidden = now.contrast || now.mode === 'light';
+};
+syncers.push(syncThemes);
+syncThemes();
+const msAppear = h('section', { class: 'ms-group ms-appear' }, h('h3', {}, 'Appearance'),
+  h('div', { class: 'seg ms-themes', role: 'group', 'aria-label': 'Theme' }, ...themeBtns),
+  switchRow('High contrast', 'Solid fills and thick outlines', () => look().contrast, (contrast) => setAppearance({ contrast })),
+  blackSwitch);
+const graphSwitch = switchRow('Graph beside the sheet', 'Off gives the sheet the whole window', graphOn, setGraph);
+graphSwitch.classList.add('ms-graph');
 const msBody = h('div', { class: 'ms-body' },
   ...(Object.keys(CHOICES) as (keyof typeof CHOICES)[]).map((id) => choice(CHOICES[id].title, CHOICES[id].a, CHOICES[id].b, MODES[id].on, (v) => setMode(MODES[id], v))),
   h('section', { class: 'ms-group' }, h('h3', {}, 'Also'), h('div', { class: 'ms-list' },
-    switchRow('Node canvas', '2D node grid on a phone', nodesOn, setNodesMode),
+    graphSwitch,
     ...(Object.keys(SWITCHES) as (keyof typeof SWITCHES)[]).map((id) => switchRow(SWITCHES[id].title, SWITCHES[id].hint, MODES[id].on, (v) => setMode(MODES[id], v))),
   )),
   h('section', { class: 'ms-group' }, h('h3', {}, 'Rounding', sheetRoundOut),
@@ -229,7 +107,7 @@ const msBody = h('div', { class: 'ms-body' },
 );
 const modeSheet = h('div', { class: 'mode-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Modes', hidden: true },
   h('div', { class: 'ms-grab', 'aria-hidden': 'true' }),
-  h('header', {}, h('h2', {}, 'Modes'), h('div', { class: 'ms-head-actions' }, msJumpThemes, modeSheetDone)),
+  h('header', {}, h('h2', {}, 'Modes'), toAppear, modeSheetDone),
   msBody,
 );
 const modeScrim = h('div', { class: 'mode-scrim', hidden: true });
@@ -253,7 +131,7 @@ function modeSheetKeys(e: KeyboardEvent): void {
   }
 }
 const modeSheetMotion = new PresenceMotion([modeSheet, modeScrim], (phase) => {
-  modesMore.setAttribute('aria-expanded', String(phase === 'opening' || phase === 'open'));
+  modesBtn.setAttribute('aria-expanded', String(phase === 'opening' || phase === 'open'));
   if (phase !== 'closed') return;
   window.removeEventListener('keydown', modeSheetKeys, true);
   for (const el of modeSheetInert) el.inert = false;
@@ -261,17 +139,17 @@ const modeSheetMotion = new PresenceMotion([modeSheet, modeScrim], (phase) => {
   if (modeSheetReturn?.isConnected && !isLineField(modeSheetReturn)) modeSheetReturn.focus({ preventScroll: true });
   modeSheetReturn = null;
 });
+/** Every mode and how the app looks and moves: a sheet from the foot of a phone, a panel under its button elsewhere. */
 export function openModeSheet(section?: 'appear'): void {
-  if (!narrow.matches) {
-    if (section === 'appear') setAppear(true, true);
-    return;
-  }
+  const focusTheme = () => msAppear.querySelector<HTMLElement>('[aria-pressed=true]')?.focus({ preventScroll: true });
   if (modeSheetMotion.open) {
-    if (section === 'appear') msAppear.scrollIntoView({ block: 'start', behavior: motionNow() === 'full' ? 'smooth' : 'auto' });
+    if (section === 'appear') {
+      msAppear.scrollIntoView({ block: 'start', behavior: motionNow() === 'full' ? 'smooth' : 'auto' });
+      focusTheme();
+    }
     return;
   }
   closePopovers();
-  msAppear.append(appearBody);
   if (modeSheetMotion.phase === 'closed') {
     modeSheetReturn = document.activeElement as HTMLElement | null;
     if (isLineField(modeSheetReturn)) modeSheetReturn.blur();
@@ -283,7 +161,7 @@ export function openModeSheet(section?: 'appear'): void {
   if (section === 'appear') {
     requestAnimationFrame(() => {
       msBody.scrollTop = Math.max(0, msAppear.offsetTop - 8);
-      msAppear.querySelector<HTMLElement>('select, button')?.focus({ preventScroll: true });
+      focusTheme();
     });
   } else {
     msBody.scrollTop = 0;
@@ -293,77 +171,32 @@ export function openModeSheet(section?: 'appear'): void {
 function closeModeSheet(): void {
   if (modeSheetMotion.open) modeSheetMotion.set(false, motionNow() === 'full');
 }
-export const refreshModeBar = roving(modeBar, '.brand-home, .sheet-title,.desk-modes .seg button, .desk-modes .tog, .bar-round-slider, .pill, .bar-tog, .appear-btn, .head-find, .menu-btn, .head-history, .help-btn');
+const refreshBar = roving(modeBar, '.brand-home, .menu-btn, .seg button, .bar-btn');
+export function refreshModeBar(): void {
+  syncUndo();
+  refreshBar();
+}
 
 export function initSettings(): void {
-  addPopover({ close: closeModeMenu, exclusive: true, outside: true, isOpen: () => !modeMenu.hidden, returnFocus: () => (modeMenuAnchor?.offsetParent ? modeMenuAnchor : views.get(activeId ?? '')?.input)?.focus() });
-  addPopover({ close: () => { if (!roundPop.hidden) setRoundPop(false); }, outside: true, isOpen: () => !roundPop.hidden, returnFocus: () => roundChip.focus() });
-  bindRound(roundSlider, (pl) => { roundOut.textContent = roundShort(pl); });
-  document.body.append(modeMenu);
-  modeMenu.addEventListener('click', (e) => e.stopPropagation());
-  modeMenu.addEventListener('focusout', (e) => {
-    if (e.relatedTarget && !modeMenu.contains(e.relatedTarget as Node)) closeModeMenu();
-  });
-  modeMenu.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeModeMenu();
-      (modeMenuAnchor?.offsetParent ? modeMenuAnchor : views.get(activeId ?? '')?.input)?.focus();
-    }
-  });
-  syncers.push(syncModes);
-  syncModes();
-  modeBar.insertBefore(modesEl, menuWrap);
-  addEventListener('resize', () => { if (!roundPop.hidden) setRoundPop(false); });
-  roundChip.addEventListener('click', (e) => { e.stopPropagation(); setRoundPop(!!roundPop.hidden); });
-  roundPop.addEventListener('click', (e) => e.stopPropagation());
-  roundPop.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setRoundPop(false); roundChip.focus(); } });
-  bindRound(barRound, (pl) => {
-    barRoundOut.textContent = roundShort(pl);
-    roundChipText.textContent = `Round: ${roundShort(pl)}`;
-  });
-  deskMore.insertAdjacentHTML('beforeend', '<svg class="menu-chev" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg>');
-  deskMore.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!modeMenu.hidden) { closeModeMenu(); return; }
-    setMenu(false);
-    openModeMenu(deskMore, '.mode-row:not([hidden]) .seg');
-  });
-  // Right after the name; the spacer then pushes Appearance, Keypad, Graph, File and ? to the right edge.
-  const barSpacer = modeBar.querySelector('.spacer')!;
-  modeBar.insertBefore(deskModes, barSpacer);
-  modeBar.insertBefore(deskMore, barSpacer);
-  modeBar.insertBefore(barKeypad, menuWrap);
-  modeBar.insertBefore(barGraph, menuWrap);
-  new ResizeObserver(() => fitBar()).observe(modeBar);
-  narrow.addEventListener('change', placeBar);
-  placeBar();
-  modeBar.insertBefore(headPill, menuWrap);
-  headPill.append(headFind, menuWrap, historyBtn);
-  // A phone's bar says Modes in words, as the phone apps do; the icon is for narrow windows outside the canvas.
-  modesMore.innerHTML = `${SLIDERS_ICON}<span class="more-word">Modes</span>`;
-  modesMore.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (narrow.matches) openModeSheet();
-    else if (!modeMenu.hidden) closeModeMenu();
-    else {
-      setMenu(false);
-      openModeMenu(modesMore, ".mode-row[data-bar='angle'] .seg");
-    }
-  });
-  modesEl.append(modesMore);
-  bindRound(sheetRound, (pl) => {
+  msAppear.append(appearBody);
+  barTools.append(undoBtn, redoBtn, headFind, historyBtn, barKeypad, modesBtn, helpBtn);
+  modeBar.append(barCentre, h('div', { class: 'spacer' }), barTools);
+  modesBtn.addEventListener('click', (e) => { e.stopPropagation(); openModeSheet(); });
+  undos.onChange = syncUndo;
+  const round = (pl: number | null) => {
     sheetRound.style.setProperty('--fill', `${(roundToSlider(pl) / ROUND_SLIDER_MAX) * 100}%`);
     sheetRoundOut.textContent = pl === null ? 'Auto' : pl === 0 ? 'Whole numbers' : `${pl} decimal place${pl === 1 ? '' : 's'}`;
-  });
+  };
+  bindRound(sheetRound, round);
   document.body.append(modeScrim, modeSheet);
   modeSheet.addEventListener('click', (e) => e.stopPropagation());
   modeSheetDone.addEventListener('click', closeModeSheet);
+  toAppear.addEventListener('click', () => openModeSheet('appear'));
   modeScrim.addEventListener('click', (e) => { e.stopPropagation(); closeModeSheet(); });
   {
     let y0 = -1, dy = 0;
     modeSheet.addEventListener('touchstart', (e) => {
+      if (!narrow.matches) return;
       const body = modeSheet.querySelector('.ms-body')!;
       y0 = body.scrollTop > 0 && body.contains(e.target as Node) ? -1 : e.touches[0].clientY;
       dy = 0;
@@ -388,7 +221,7 @@ export function initSettings(): void {
       dy = 0;
     });
   }
-  narrow.addEventListener('change', () => { if (!narrow.matches) closeModeSheet(); });
+  narrow.addEventListener('change', closeModeSheet);
   modeBar.setAttribute('role', 'toolbar');
   modeBar.setAttribute('aria-label', 'Sheet and modes');
   syncers.push(refreshModeBar);

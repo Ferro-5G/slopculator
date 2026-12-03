@@ -1,6 +1,6 @@
 import { distFitKey, isDistribution, wantsDegreeWaves, wantsPiTicks } from '../ui/plotmodel';
 import { curveColors } from './theme';
-import { isBlankSheet, isEmptyLine } from '../ui/document';
+import { isBlankSheet, isEmptyLine, sheetLineCount } from '../ui/document';
 import { lineLabel, spokenLine } from '../ui/linestate';
 import type { Drawable } from './graph';
 import { prettyText } from '../ui/typeset';
@@ -10,9 +10,8 @@ import { onSheetGraph } from '../ui/canvas';
 import { namesKey, sheetNames } from '../ui/typeset';
 import { lineCalm } from './lineeditor';
 import { batchLayout, renderOut, renderTex, renderExtra } from './lineoutput';
-import { syncListEdges } from './listscroll';
 import { syncListTools } from './listtools';
-import { layoutCanvas } from './canvas';
+import { layoutCanvas, markLines, wide } from './canvas';
 import { syncComposer } from './composer';
 import { narrow } from './platform';
 import { syncRowTabStops } from './rows';
@@ -26,13 +25,14 @@ export function renderResults(): void {
   const o = opts();
   const pal = curveColors;
   const drawables: Drawable[] = [];
-  /** The example's curves, which draw on its own small graph and never on the sheet's. */
+  /** The example's curves draw on its own small graph. Outside Nodes the sheet has one graph, and they draw on that too. */
+  const all = !wide();
   const exampleDrawables: Drawable[] = [];
   const chips: GraphChip[] = [];
   // Typeset lines read a word as letters only where the engine would, which depends on what the sheet defines.
   const names = sheetNames(doc.rows, results, doc.settings.lineNames);
   const nk = namesKey(names);
-  batchLayout(() => results.forEach((r, k) => {
+  batchLayout(() => { results.forEach((r, k) => {
     const row = doc.rows[k];
     // A focus change can redraw between a sheet's lines changing and its results catching up.
     if (!row || row.id !== r.id) return;
@@ -63,23 +63,27 @@ export function renderResults(): void {
     if (graphable && !row.hidden) {
       const math = row.kind === 'expr' ? prettyText(row.text) : undefined;
       const onSheet = onSheetGraph(row);
-      for (const item of r.graph) (onSheet ? drawables : exampleDrawables).push({ rowId: row.id, color, item, label: shown, text: math });
-      if (onSheet) chips.push({ id: row.id, color, label: shown, text: math ?? 'table' });
+      for (const item of r.graph) {
+        const d = { rowId: row.id, color, item, label: shown, text: math };
+        if (onSheet || all) drawables.push(d);
+        if (!onSheet) exampleDrawables.push(d);
+      }
+      if (onSheet || all) chips.push({ id: row.id, color, label: shown, text: math ?? 'table' });
     }
     renderOut(v, r, o);
     if (row.kind === 'expr') renderTex(v, row, r, names, nk);
     if (row.kind === 'expr') renderExtra(v, row, r, o);
     else renderTableFoot(v, r, o);
-  }));
+  }); markLines(); });
   showGraphChips(chips);
   syncGraphSliders();
-  const sheetRows = doc.rows.filter(onSheetGraph);
-  const sheetResults = results.filter((_, k) => doc.rows[k] && onSheetGraph(doc.rows[k]));
+  const sheetRows = all ? doc.rows : doc.rows.filter(onSheetGraph);
+  const sheetResults = all ? results : results.filter((_, k) => doc.rows[k] && onSheetGraph(doc.rows[k]));
   graph.update({ piTicks: wantsPiTicks(sheetRows, sheetResults, doc.settings.deg), degreeWaves: wantsDegreeWaves(sheetRows, sheetResults, doc.settings.deg), asymptotes: doc.settings.working, draggables: findDraggables(), items: drawables });
   const exRows = doc.rows.filter((r) => !onSheetGraph(r));
   const exResults = results.filter((_, k) => doc.rows[k] && !onSheetGraph(doc.rows[k]));
   exampleGraph.update({ piTicks: wantsPiTicks(exRows, exResults, doc.settings.deg), degreeWaves: wantsDegreeWaves(exRows, exResults, doc.settings.deg), asymptotes: doc.settings.working, items: exampleDrawables });
-  syncListTools(isBlankSheet(doc.rows));
+  syncListTools(isBlankSheet(doc.rows), sheetLineCount(doc.rows));
   layoutCanvas();
   syncComposer();
   graphHost.setAttribute('aria-label', graphSummary());
@@ -90,7 +94,6 @@ export function renderResults(): void {
   if (distKey && distKey !== lastDistKey && graph.distributionsNeedFit()) graph.fit((d) => isDistribution(d.item));
   lastDistKey = distKey;
   scheduleCurveFit();
-  syncListEdges();
   placeThumbPage();
   keepErrorInView();
 }

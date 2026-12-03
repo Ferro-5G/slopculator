@@ -15,7 +15,7 @@ import { coarse, narrow, kb } from './platform';
 import { focusRow, views } from './rowviews';
 import { activeId, doc, rowIndex, results, currentResults, sheetChanged } from './sheet';
 import { playbackRange, sliderPlayback } from './sliderplay';
-import { setView, graphOn } from './shell';
+import { setTab, graphOn, tabNow } from './shell';
 import { curveColors, themeIsLight } from './theme';
 import { showToast } from './toast';
 
@@ -41,7 +41,7 @@ export function syncGraphChips(): void {
       h('span', { class: 'gc-dot', 'aria-hidden': 'true' }), h('b', { class: 'gc-name' }, c.label), h('span', { class: 'gc-text' }, c.text));
     b.style.setProperty('--c', c.color);
     b.addEventListener('click', () => {
-      setView('calc');
+      setTab('sheet');
       focusRow(c.id);
       const el = views.get(c.id)?.el;
       if (el) revealRow(el);
@@ -89,6 +89,7 @@ export function syncGraphSliders(): void {
   }
 }
 let curvesSeen: Set<string> | null = null;
+let waitingToFit: ((x: number) => number)[] | null = null;
 let curveFitTimer = 0;
 const CURVE_FIT_MS = 600;
 export function fitGraph(): void {
@@ -115,8 +116,10 @@ function fitNewCurves(): void {
     if (curvesSeen && !curvesSeen.has(key) && (fs.some((f) => !graph.fnInView(f)) || (graph.needsDegreeWaves && callsWave(row.text)))) fresh.push(...fs);
   });
   curvesSeen = live;
-  // The desktop's graph is beside the lines, so a new curve has to come into view. A phone's Graph is its own screen, with its own view.
-  if (fresh.length && graphOn() && !narrow.matches) graph.fitFunctions(fresh, motionNow() === 'full');
+  if (!fresh.length) return;
+  // Beside the lines, a new curve comes into view at once. A phone's plot is another tab, so there it does when that opens.
+  if (narrow.matches && tabNow() !== 'graph') waitingToFit = fresh;
+  else if (graphOn()) graph.fitFunctions(fresh, motionNow() === 'full');
 }
 export function findDraggables(): Draggable[] {
   return draggablePoints(doc.rows, results).map((p) => ({
@@ -197,19 +200,14 @@ export function initGraphpane(): void {
   graphPane.addEventListener('pointerleave', () => { graphPointed = false; syncMarksHint(); });
   graphHost.addEventListener('focusin', () => syncMarksHint());
   graphHost.addEventListener('focusout', () => setTimeout(syncMarksHint, 0));
+  graphTools.classList.add('capsule');
   graphTools.append(
-    h('div', { class: 'gt-group gt-zoom' },
-      gbtn('plus', '+', 'Zoom in', () => graph.zoomStep(1 / ZOOM_STEP)),
-      gbtn('minus', '−', 'Zoom out', () => graph.zoomStep(ZOOM_STEP)),
-    ),
-    h('div', { class: 'gt-group' },
-      gbtn(null, 'fit', kb('Fit (Ctrl+Alt+F)'), () => fitGraph(), 'gt-word gt-fit'),
-      squareBtn,
-      homeBtn,
-    ),
-    h('div', { class: 'gt-group' },
-      gbtn('download', 'Save', 'Save graph as PNG', () => graph.exportPNG(), 'gt-labeled'),
-    ),
+    gbtn('plus', '+', 'Zoom in', () => graph.zoomStep(1 / ZOOM_STEP), 'gt-zoom'),
+    gbtn('minus', '−', 'Zoom out', () => graph.zoomStep(ZOOM_STEP), 'gt-zoom'),
+    gbtn(null, 'Fit', kb('Fit (Ctrl+Alt+F)'), () => fitGraph(), 'gt-word gt-fit'),
+    squareBtn,
+    homeBtn,
+    gbtn('download', 'Save', 'Save graph as PNG', () => graph.exportPNG(), 'gt-save'),
   );
   // Each dims when pressing it would change nothing.
   const syncViewButtons = () => {
@@ -272,9 +270,18 @@ export function initGraphpane(): void {
       fn();
     }
   });
-  // On the canvas the graph block's tools float in its corner over the plot, so nothing is held back from it.
-  const syncCover = () => graph.setCover({ top: 0, bottom: 0 });
-  new ResizeObserver(syncCover).observe(graphDock);
+  // A phone's bars and dock float over the plot, so what it fits stays clear of them.
+  const syncCover = () => {
+    if (!narrow.matches || tabNow() !== 'graph') return graph.setCover({ top: 0, bottom: 0 });
+    const r = graphHost.getBoundingClientRect();
+    graph.setCover({ top: Math.max(0, modeBar.getBoundingClientRect().bottom - r.top), bottom: Math.max(0, r.bottom - graphDock.getBoundingClientRect().top) });
+    if (waitingToFit && r.height) {
+      graph.fitFunctions(waitingToFit);
+      waitingToFit = null;
+    }
+  };
+  const cover = new ResizeObserver(syncCover);
+  for (const el of [graphDock, graphHost, modeBar]) cover.observe(el);
   splitter.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     splitter.setPointerCapture(e.pointerId);

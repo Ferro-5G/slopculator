@@ -74,7 +74,7 @@ export function sliderPlayback(id: string, name: string, track: HTMLInputElement
   const controls = h('div', { class: 'slider-playback', 'data-row': id, 'data-name': name }, play, slot);
   track.addEventListener('pointerdown', ({ pointerId }) => {
     if (!playing.has(id)) return;
-    // Keep the thumb under the pointer when phone Cascade hides the speed button.
+    // Keep the thumb under the pointer when a phone hides the speed button.
     slot.classList.add('held');
     const listeners = new AbortController();
     const release = (event: Event) => {

@@ -1,0 +1,576 @@
+/* What a line is set in and works out to: typeset math, matrices, records, areas under a curve, tables. */
+
+/* ---------- typeset math ---------- */
+
+.tex,
+.tex :is(.m-seg, .m-fence) {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* A long line wraps before an operator or after a comma. */
+.tex .m-op::before,
+.tex .m-punct::after {
+  content: '\200B';
+}
+
+.m-var {
+  padding-right: 0.05em;
+  font-family: var(--math);
+  font-style: italic;
+}
+
+.m-op {
+  margin: 0 0.22em;
+}
+
+.m-punct {
+  margin-right: 0.28em;
+}
+
+.m-text {
+  margin: 0 0.06em;
+}
+
+.m-exp {
+  margin-left: 0.03em;
+  font-size: 0.72em;
+  line-height: 1;
+  /* 0.42em of the base, in the exponent's own size. */
+  vertical-align: 0.58em;
+}
+
+.m-sup.tall > .m-exp {
+  vertical-align: 1.25em;
+}
+
+.m-sub {
+  font-size: 0.72em;
+  line-height: 1;
+  vertical-align: -0.32em;
+}
+
+.m-frac {
+  display: inline-flex;
+  flex-direction: column;
+  margin: 0 0.12em;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.m-numer,
+.m-denom {
+  padding: 0 0.18em;
+  font-size: 0.85em;
+  line-height: 1.22;
+}
+
+.m-numer {
+  padding-bottom: 1px;
+  border-bottom: 1px solid currentColor;
+}
+
+.m-denom {
+  padding-top: 1px;
+}
+
+.m-sqrt,
+.m-fence.tall,
+.m-cases {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.m-sqrt {
+  position: relative;
+  margin-right: 0.04em;
+}
+
+.m-rad,
+.m-dl,
+.m-dr {
+  position: relative;
+  flex: none;
+}
+
+.m-rad {
+  width: 0.62em;
+}
+
+.m-dl,
+.m-dr {
+  width: 0.34em;
+}
+
+:is(.m-rad, .m-dl, .m-dr) svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+:is(.m-rad, .m-dl, .m-dr) path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.15px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.m-radicand {
+  align-self: baseline;
+  padding: 1px 0.08em 0 0.1em;
+  border-top: 1.15px solid currentColor;
+  line-height: 1.25;
+}
+
+.m-sqrt.indexed .m-rad {
+  margin-left: 0.2em;
+}
+
+.m-index {
+  position: absolute;
+  left: 0;
+  bottom: 48%;
+  font-size: 0.55em;
+  line-height: 1;
+}
+
+.m-fbody {
+  align-self: baseline;
+  padding: 2px 0.06em;
+}
+
+.m-mat {
+  margin: 0 0.12em;
+  vertical-align: middle;
+}
+
+.tex .mat td {
+  padding: 0 0.4em;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.m-cases {
+  vertical-align: middle;
+}
+
+.m-cases > .m-dl {
+  width: 0.5em;
+}
+
+.m-ctable {
+  margin-left: 0.2em;
+  border-collapse: collapse;
+}
+
+.m-ctable td {
+  padding: 0;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.m-ctable .m-ccond {
+  padding-left: 1em;
+}
+
+.m-otherwise {
+  color: var(--ink-3);
+  font-size: 0.9em;
+}
+
+/* The part of the line a pointed-at step works out. */
+.tex .m-run.cv-hl {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+/* ---------- matrices and records ---------- */
+
+/* Square brackets, not bars: bars would read as a determinant. */
+.mat-wrap {
+  position: relative;
+  display: inline-block;
+  padding: 0 1.5px;
+}
+
+.mat-wrap::before,
+.mat-wrap::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  border: 1.5px solid var(--ink-2);
+  pointer-events: none;
+}
+
+.mat-wrap::before {
+  left: 0;
+  border-right: 0;
+}
+
+.mat-wrap::after {
+  right: 0;
+  border-left: 0;
+}
+
+.mat {
+  border-collapse: collapse;
+}
+
+.mat td {
+  padding: 0 8px;
+  text-align: right;
+}
+
+.result .mat-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* On the frame: a matrix too wide for its line is fitted by setting the frame's size (fitMatrices). */
+.result .mat-wrap {
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.result .mat td {
+  padding: 0 0.4em;
+}
+
+.mat-cut {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mat-more {
+  color: var(--ink-3);
+  font: 500 12px/18px var(--sans);
+}
+
+.mat-scroll {
+  display: block;
+  overflow: auto hidden;
+  scrollbar-width: thin;
+}
+
+.rec-fig {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 16px;
+}
+
+.rec {
+  margin-left: auto;
+  border-collapse: collapse;
+  font: 500 14px/1.5 var(--mono);
+}
+
+.rec caption {
+  padding-bottom: 2px;
+  color: var(--ink-3);
+  font: 500 12px/1.4 var(--sans);
+  letter-spacing: 0;
+  text-align: right;
+}
+
+.rec th {
+  padding: 2px 14px 2px 0;
+  color: var(--ink-2);
+  font: 400 14px/1.4 var(--sans);
+  letter-spacing: 0;
+  text-align: left;
+}
+
+.rec td {
+  text-align: right;
+}
+
+/* The unit circle beside an angle's record. */
+.uc {
+  flex: none;
+  width: 112px;
+  height: 112px;
+  fill: none;
+}
+
+.uc-axis {
+  stroke: var(--ink-3);
+  stroke-width: 0.75;
+  opacity: 0.6;
+}
+
+.uc-ring {
+  stroke: var(--ink-2);
+}
+
+.uc-leg {
+  stroke: var(--ink-3);
+  stroke-dasharray: 3 3;
+}
+
+.uc-arc {
+  stroke: var(--accent);
+  stroke-width: 1.25;
+}
+
+.uc-arrow {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.uc-dot {
+  fill: var(--accent);
+}
+
+.uc text {
+  fill: var(--ink-3);
+  font: 10px var(--sans);
+}
+
+/* ---------- a distribution's area ---------- */
+
+.extra {
+  min-width: 0;
+}
+
+.dist {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0 8px;
+  font-size: 13px;
+}
+
+.cdf-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  min-height: 28px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.cdf-label input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.bounds {
+  display: none;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.dist.on .bounds {
+  display: grid;
+}
+
+.bounds label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 10px;
+  border-radius: 9px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.bounds label:focus-within {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.bounds label span {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.bound {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px 7px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 500 14px/1.3 var(--mono);
+}
+
+.presets {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.dist.on .presets {
+  display: flex;
+}
+
+.preset {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--key-fn);
+  color: var(--ink);
+  font: 500 12px/1.3 var(--sans);
+}
+
+@media (pointer: coarse) {
+  .preset,
+  .cdf-label {
+    min-height: 40px;
+  }
+}
+
+.dist-prob {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 2px 6px;
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: 500 18px/28px var(--mono);
+  letter-spacing: -0.02em;
+  text-align: right;
+  cursor: copy;
+}
+
+.dist-prob .stmt {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.dist-prob .zs {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.dist-prob:hover {
+  background: var(--hover);
+}
+
+.dist-err {
+  color: var(--err);
+  font: 500 13px/1.4 var(--sans);
+}
+
+/* ---------- a table ---------- */
+
+.table-wrap {
+  overflow-x: auto;
+  padding: 2px 0 6px;
+  scrollbar-width: thin;
+}
+
+.tbl {
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 10px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  font: 500 14px/1.3 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tbl th,
+.tbl td {
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+}
+
+.tbl th.add,
+.tbl td:last-child,
+.tbl tfoot td {
+  border: 0;
+}
+
+.tbl tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.tbl input {
+  width: 6.5rem;
+  padding: 7px 10px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: right;
+}
+
+.tbl input.th {
+  font-weight: 600;
+  text-align: center;
+}
+
+.tbl input.computed {
+  color: var(--ink-2);
+}
+
+.tbl input:focus {
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.tbl .sum {
+  padding: 4px 10px;
+  color: var(--ink-3);
+  font-size: 12px;
+  text-align: right;
+}
+
+.tbl .sum.warn {
+  color: var(--warn);
+}
+
+.add-col {
+  width: 28px;
+  height: 28px;
+  margin: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 16px/1 var(--sans);
+}
+
+.add-col:hover {
+  background: var(--press);
+}
+
+@media (--phone) {
+  .tbl input {
+    width: 5.6rem;
+  }
+
+  .dist-prob {
+    font-size: 20px;
+  }
+}

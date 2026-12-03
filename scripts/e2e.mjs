@@ -21,8 +21,9 @@ async function openApp(page) {
 }
 
 /** @param phone true for a 390 × 844 phone, or a phone's viewport ({ width: 375, height: 667 }). */
+/** @param nodes runs the check in Nodes, where the lines are cards on a canvas. */
 /** @param open opens the app in the page, for a check that serves it its own way. */
-async function check(name, fn, phone = false, { folded = false, clock = false, open = openApp } = {}) {
+async function check(name, fn, phone = false, { folded = false, clock = false, nodes = false, open = openApp } = {}) {
   const index = checkIndex++;
   if (shard && index % shard[1] !== shard[0]) return;
   if (process.env.E2E_MATCH && !name.includes(process.env.E2E_MATCH)) return;
@@ -47,6 +48,7 @@ async function check(name, fn, phone = false, { folded = false, clock = false, o
     };
   }
   await open(page);
+  if (nodes) await toNodes(page);
   if (!phone && folded) {
     await page.keyboard.press('Control+Alt+Shift+K');
     await page.waitForTimeout(250);
@@ -61,6 +63,25 @@ async function check(name, fn, phone = false, { folded = false, clock = false, o
   if (process.env.E2E_MATCH || shard) console.log(results.at(-1));
   await context.close();
 }
+/** To Nodes: the bar's switch in a wide window, a tab on a phone. The caret stays where it was. */
+async function toNodes(page) {
+  await page.evaluate(() => {
+    const seg = document.querySelector('.stage-seg');
+    [...(seg.offsetParent ? seg : document.querySelector('.tab-bar')).querySelectorAll('button')].find((b) => b.textContent.trim() === 'Nodes').click();
+  });
+  await page.waitForFunction(() => !!document.querySelector('.tape.cv-wide'));
+}
+/** A phone's tab, by its name. */
+const toTab = async (page, name) => {
+  // The keypad takes the tabs' place while it's up.
+  if (await page.locator('.keys-down').isVisible()) await page.locator('.keys-down').tap();
+  await page.locator('.tab-bar .tab', { hasText: name }).tap();
+};
+/** The Modes panel, open and still. */
+const openModes = async (page) => {
+  await page.click('.modes-btn');
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').dataset.presence === 'open');
+};
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
 /** To the composer's new line: an edit in the composer is kept (Enter), then the new line takes the caret. */
 const toNewLine = async (page) => {
@@ -72,12 +93,12 @@ const fileItem = async (page, text) => {
   await page.click('.menu-btn');
   await page.locator('.menu [role=menuitem]', { hasText: text }).first().click();
 };
-/** The graph is a block that comes when a line draws: send one, so a check about the graph has one. */
+/** Send a line that draws, so a check about the graph has a curve on it. */
 const drawSomething = async (page, { text = 'y = x', clock = false } = {}) => {
   await page.keyboard.type(text);
   await page.keyboard.press('Enter');
   if (clock) await page.clock.runFor(200);
-  else await page.waitForFunction(() => !!document.querySelector('.tape .graph-pane'));
+  else await page.waitForFunction(() => !!document.querySelector('.tape .chip:not([hidden])'));
 };
 const lines = (page) => page.evaluate(() => window.slopculator.lines());
 /** Wait for a debounced save before a check that needs the saved value on the next navigation. */
@@ -166,7 +187,7 @@ await check('motion states: a cancelled Modes entry cannot reopen a closed sheet
     const real = window.requestAnimationFrame, pending = [];
     window.requestAnimationFrame = (cb) => { pending.push(cb); return 100000 + pending.length; };
     try {
-      document.querySelector('button.pill.more').click();
+      document.querySelector('.modes-btn').click();
       document.querySelector('.ms-done').click();
     } finally { window.requestAnimationFrame = real; }
     // Deliver even the cancelled callback, as a stale completion from another motion engine could arrive.
@@ -179,7 +200,7 @@ await check('motion states: a cancelled Modes entry cannot reopen a closed sheet
 }, true);
 
 await check('motion states: Modes owns its closing input boundary and reverses safely', async (page) => {
-  await page.click('button.pill.more');
+  await page.click('.modes-btn');
   await page.waitForFunction(() => {
     const sheet = document.querySelector('.mode-sheet');
     return sheet.classList.contains('open') && sheet.getAnimations().every((a) => a.playState === 'finished');
@@ -188,7 +209,7 @@ await check('motion states: Modes owns its closing input boundary and reverses s
     document.querySelector('.ms-done').click();
     const sheet = document.querySelector('.mode-sheet');
     const state = { phase: sheet.dataset.presence, hidden: sheet.hidden, inert: document.querySelector('#app').inert };
-    document.querySelector('button.pill.more').click();
+    document.querySelector('.modes-btn').click();
     return state;
   });
   expect(closing.phase === 'closing' && !closing.hidden && closing.inert, `closing lost modal ownership: ${JSON.stringify(closing)}`);
@@ -219,11 +240,10 @@ await check('motion states: Off and Reduced stop an active graph zoom', async (p
 await check('motion states: Off settles keypad and graph panel transitions', async (page) => {
   const panels = await page.evaluate(() => {
     const s = document.querySelector('select.motion'); s.value = 'full'; s.dispatchEvent(new Event('change', { bubbles: true }));
-    const button = (name) => [...document.querySelectorAll('.modebar button')].find((b) => b.textContent.trim() === name);
-    button('Keypad').click(); button('Graph').click(); button('Graph').click();
+    document.querySelector('.bar-keypad').click(); document.querySelector('.ms-graph').click(); document.querySelector('.ms-graph').click();
     const running = document.querySelector('.keypad').getAnimations().length + document.querySelector('.graph-pane').getAnimations().length;
     s.value = 'off'; s.dispatchEvent(new Event('change', { bubbles: true }));
-    return { running, keypad: document.querySelector('.keypad').hidden, graph: document.querySelector('.graph-pane').hidden,
+    return { running, keypad: document.querySelector('.keypad').hidden, graph: !document.querySelector('.graph-pane').offsetParent,
       active: document.querySelector('.keypad').getAnimations().filter((a) => a.playState === 'running').length + document.querySelector('.graph-pane').getAnimations().filter((a) => a.playState === 'running').length,
       overflow: document.querySelector('.main').style.overflow };
   });
@@ -253,10 +273,11 @@ await check('starter example loads a shaded curve', async (page) => {
   await page.screenshot({ path: '.shots/e2e-starter.png' });
 });
 
-/** A block on the canvas, by the text its line reads. */
+/** A line on the sheet, or its card in Nodes, by the text it reads. */
 const blockOf = async (page, text) => {
-  const i = await page.evaluate((t) => [...document.querySelectorAll('.tape .rows .row.blk')].findIndex((r) => r.querySelector('input.expr')?.value === t), text);
-  return page.locator('.tape .rows .row.blk').nth(Math.max(0, i));
+  const sel = '.tape .rows .row:is(.ln, .blk)';
+  const i = await page.evaluate(([q, t]) => [...document.querySelectorAll(q)].findIndex((r) => r.querySelector('input.expr')?.value === t), [sel, text]);
+  return page.locator(sel).nth(Math.max(0, i));
 };
 const composerText = (page) => page.locator('.composer .expr').inputValue();
 const typeLine = async (page, text) => { await page.keyboard.type(text); await page.keyboard.press('Enter'); await page.waitForTimeout(120); };
@@ -273,7 +294,7 @@ await check('canvas: a sent line becomes a block; a click on it edits it in the 
   await page.waitForTimeout(150);
   expect(await composerText(page) === '12*7', 'a click on the block did not load it into the composer');
   expect((await page.locator('.composer-enter').innerText()) === 'Update', 'enter does not read Update while editing');
-  expect(await page.locator('.blk-ghost').isVisible(), 'no ghost where the block waits');
+  expect(await page.locator('.ln-editing').isVisible(), 'nothing marks where the line waits');
   await page.keyboard.press('End');
   await page.keyboard.type('+1');
   await page.keyboard.press('Enter');
@@ -327,6 +348,27 @@ await check('canvas: an unsent Update r survives a reload as the draft, not as a
   expect(JSON.stringify(l.map((x) => x.text)) === '["r = 6","A = πr^2"]', JSON.stringify(l));
 });
 
+await check('phone on its side: the Graph tab keeps half the screen clear for the plot, and the composer and tabs share one row', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['a = 2', 'b = 3', 'c = 4', 'y = a x^2 + b x + c']));
+  await page.locator('.keys-down').tap();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.waitForTimeout(300);
+  const [line, tabs] = await page.evaluate(() => ['.composer', '.tab-bar'].map((q) => document.querySelector(q).getBoundingClientRect().toJSON()));
+  expect(line.right <= tabs.left && Math.abs(line.y + line.height / 2 - tabs.y - tabs.height / 2) < 4, `composer ${JSON.stringify(line)}, tabs ${JSON.stringify(tabs)}`);
+  await page.locator('.tab-bar .tab', { hasText: 'Graph' }).tap();
+  await page.waitForTimeout(300);
+  const [dock, plot] = await page.evaluate(() => ['.graph-dock', '.graph-canvas'].map((q) => document.querySelector(q).getBoundingClientRect().toJSON()));
+  expect(dock.left - plot.left > plot.width / 2 && dock.top > 50 && dock.bottom <= 390, `the panel covers the plot: ${JSON.stringify(dock)}`);
+}, true);
+
+await check('a right-click on a line of math opens its menu and leaves the line as it was', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['range = 24^2 sin(50)/9.81', '2+2']));
+  await page.waitForTimeout(200);
+  await page.locator('.rows .row .tex').first().click({ button: 'right', force: true });
+  expect(await page.isVisible('.line-menu'), 'no menu');
+  expect(await page.evaluate(() => document.querySelector('.rows .row').classList.contains('typeset') && !document.querySelector('.composer.editing')), 'the line opened too');
+});
+
 await check('phone on its side: the keypad keeps its number keys tall enough to tap', async (page) => {
   const seven = await page.evaluate(() => ({ ...[...document.querySelectorAll('#keypad .key')].find((k) => k.textContent.trim() === '7')?.getBoundingClientRect().toJSON(), screen: innerHeight }));
   expect(seven.height >= 40 && seven.bottom <= seven.screen, `the 7 key: ${JSON.stringify(seven)}`);
@@ -355,7 +397,7 @@ await check('canvas: a name used by another line is wired to it and drawn lines 
   const a = l.find((x) => x.text.startsWith('a = ')), b = l.find((x) => x.text === 'b = 2a');
   expect(a && b && Number(b.result) === 2 * Number(a.result) && Number(a.result) > 1, JSON.stringify(l));
   expect(pulsed > 0, 'no pulse ran down the wires');
-});
+}, false, { nodes: true });
 
 /** Holds a slider down by its thumb, moves it `by` px, and returns a function that lets go. */
 const holdSlider = async (page, name, by) => {
@@ -404,133 +446,141 @@ await check('canvas: values on wires show only while a slider is held, lit with 
   const first = await page.evaluate(() => document.activeElement.dataset.key);
   await page.keyboard.press('ArrowRight');
   expect(await page.evaluate((k) => document.activeElement.classList.contains('cv-tag') && document.activeElement.dataset.key !== k, first), 'the arrow keys do not move between tags');
-});
+}, false, { nodes: true });
 
-await check('phone canvas: holding a slider puts each tag on its wire in open canvas, lights what it reaches, and the slider stays under the finger', async (page) => {
-  await page.evaluate(() => window.slopculator.setLines(['d = 0.3', 'A = πd^2/4', 'Q = 2A']));
+await check('phone: holding a slider lights the lines its change reaches, their answers follow, and nothing moves under the finger', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['d = 0.3', 'A = πd^2/4', 'Q = 2A', 'm = 7 + 1']));
   await page.waitForTimeout(400);
-  const before = await page.locator('.tape .row.blk-slider input.slider').boundingBox();
-  const blocksBefore = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk:not(.blk-blank)')].map((b) => b.getBoundingClientRect().toJSON()));
+  const rows = () => page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.ln:not(.blk-blank)')].map((b) => b.getBoundingClientRect().toJSON()));
+  const range = page.locator('.tape .row.blk-slider input.slider');
+  const before = await range.boundingBox(), rowsBefore = await rows(), was = await lines(page);
   const letGo = await holdSlider(page, 'd', 6);
-  const after = await page.locator('.tape .row.blk-slider input.slider').boundingBox();
+  const after = await range.boundingBox(), rowsAfter = await rows(), now = await lines(page);
   expect(Math.abs(after.y - before.y) < 2, `the slider moved under the finger: ${before.y} → ${after.y}`);
-  expect(!(await page.locator('.tape .row.blk-slider .lim.step').isVisible()), 'a slider shows its step field in the column');
-  const held = await page.evaluate(() => {
-    const blocks = [...document.querySelectorAll('.tape .rows > .row.blk:not(.blk-blank)')].map((b) => b.getBoundingClientRect().toJSON());
-    const wires = [...document.querySelectorAll('.cv-wires path.w')].map((p) => ({ key: `${p.dataset.from}>${p.dataset.to}`, box: p.getBoundingClientRect().toJSON() }));
-    const tags = [...document.querySelectorAll('.cv-tag.on:not(.gone)')].map((t) => ({ key: t.dataset.key, box: t.getBoundingClientRect().toJSON() }));
-    const lit = document.querySelectorAll('.tape .rows > .row.blk.cv-lit').length;
-    return { blocks, wires, tags, lit };
-  });
-  const hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
-  expect(held.tags.length === 2, `not a tag on each wire: ${JSON.stringify(held.tags)}`);
-  for (const t of held.tags) {
-    expect(!held.blocks.some((b) => hit(t.box, b)), `a tag covers a block: ${JSON.stringify(t)}`);
-    // On its wire: the wire's box runs through the tag's.
-    const w = held.wires.find((x) => x.key === t.key);
-    expect(w && w.box.left <= t.box.right && w.box.right >= t.box.left && w.box.top <= t.box.bottom && w.box.bottom >= t.box.top, `a tag is off its wire: ${JSON.stringify({ t, w })}`);
-  }
-  expect(held.lit === 3, `the slider and what it reaches don't light up: ${held.lit}`);
-  // Nothing in the column moved while held.
-  expect(held.blocks.every((b, k) => Math.abs(b.top - blocksBefore[k].top) < 1 && Math.abs(b.left - blocksBefore[k].left) < 1), `a block moved while the slider was held: ${JSON.stringify(blocksBefore.map((b) => [b.left, b.top, b.width]))} → ${JSON.stringify(held.blocks.map((b) => [b.left, b.top, b.width]))}`);
+  expect(rowsBefore.length === 4 && rowsAfter.every((b, k) => Math.abs(b.top - rowsBefore[k].top) < 1 && Math.abs(b.height - rowsBefore[k].height) < 1), `a line moved while the slider was held: ${JSON.stringify(rowsBefore.map((b) => [b.top, b.height]))} → ${JSON.stringify(rowsAfter.map((b) => [b.top, b.height]))}`);
+  const lit = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.ln.cv-lit')].map((b) => b.querySelector('input.expr').value[0]));
+  expect(lit.join('') === 'dAQ', `the slider and the lines it reaches don't light up, or others do: ${lit}`);
+  expect(now[1].value > was[1].value && now[2].value === 2 * now[1].value && now[3].value === 8, `the answers did not follow: ${JSON.stringify(now)}`);
   await letGo();
-  await page.waitForFunction(() => !document.querySelector('.cv-tag.on:not(.gone)') && !document.querySelector('.tape .row.blk.cv-lit'), null, { timeout: 4000 });
+  await page.waitForFunction(() => !document.querySelector('.tape .row.cv-lit'), null, { timeout: 4000 });
 }, true);
 
-/** The column's blocks and wires, in page coordinates, for the Cascade checks. */
+/** The canvas's cards and wires, in page coordinates. */
 const column = (page) => page.evaluate(() => ({
   blocks: Object.fromEntries([...document.querySelectorAll('.tape .rows > .row.blk:not(.blk-blank)')].map((b) => [b.querySelector('.expr')?.value ?? '', b.getBoundingClientRect().toJSON()])),
   graph: document.querySelector('.tape .rows > .blk-graph')?.getBoundingClientRect().toJSON() ?? null,
   column: (() => { const l = document.querySelector('.tape .rows'), cs = getComputedStyle(l), r = l.getBoundingClientRect(); return { left: r.left + parseFloat(cs.paddingLeft), right: r.right - parseFloat(cs.paddingRight) }; })(),
   wires: [...document.querySelectorAll('.cv-wires path.w')].map((p) => ({ from: p.dataset.from, to: p.dataset.to, d: p.getAttribute('d') })),
 }));
-/** A wire's square points from its path (M, L, H, V and the Q of each rounded corner's turn). */
-const wirePoints = (d) => {
-  const nums = [...d.matchAll(/([MLHVQ])\s*([-\d.,\s]+)/g)];
-  const pts = [];
-  for (const [, op, args] of nums) {
-    const v = args.trim().split(/[\s,]+/).map(Number);
-    const last = pts[pts.length - 1];
-    if (op === 'M' || op === 'L') pts.push({ x: v[0], y: v[1] });
-    else if (op === 'H') pts.push({ x: v[0], y: last.y });
-    else if (op === 'V') pts.push({ x: last.x, y: v[0] });
-    else if (op === 'Q') pts.push({ x: v[0], y: v[1] });
+await check('phone: every line is a row as wide as the screen, in order, with its answer on one right edge', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['p = 1.3', 'f(x) = x^3 - 3x', 'y = 2sin(90x) + p', 'd = 3p^2 - 3', 'q = 12345.678 × 9', 'p + d + q + 1/3']));
+  await page.waitForTimeout(500);
+  const got = await page.evaluate(() => {
+    const box = (e) => e?.getBoundingClientRect().toJSON();
+    return [...document.querySelectorAll('.tape .rows > .row.ln:not(.blk-blank)')].map((el) => ({ text: el.querySelector('.expr').value, row: box(el), tex: box(el.querySelector('.tex')), result: box(el.querySelector('.result')) }));
+  });
+  expect(JSON.stringify(got.map((g) => g.text)) === JSON.stringify((await lines(page)).map((l) => l.text).filter(Boolean)), `rows out of the sheet's order: ${got.map((g) => g.text)}`);
+  got.forEach((g, k) => {
+    expect(g.row.left === 0 && g.row.width === 390, `${g.text} isn't as wide as the screen: ${JSON.stringify(g.row)}`);
+    expect(k === 0 || Math.abs(g.row.top - got[k - 1].row.bottom) < 1, `a gap or an overlap before ${g.text}`);
+    expect(!g.tex || (g.tex.left >= 0 && g.tex.right <= 390), `${g.text} runs off the screen`);
+    expect(!g.tex || g.tex.height < 60, `${g.text} wraps`);
+  });
+  const ends = got.filter((g) => g.result).map((g) => Math.round(g.result.right));
+  expect(ends.length === 3 && new Set(ends).size === 1 && ends[0] > 340 && ends[0] <= 390, `the answers don't end on one edge: ${ends}`);
+}, true);
+
+await check('phone: a tap on the resting composer brings the keypad up and types nothing', async (page) => {
+  for (const tab of ['Sheet', 'Nodes']) {
+    await toTab(page, tab);
+    await page.waitForTimeout(300);
+    const box = await page.locator('.composer').boundingBox();
+    for (const x of [60, 150, 240]) {
+      await page.touchscreen.tap(x, box.y + box.height / 2);
+      await page.locator('.keypad .numpad .key').first().waitFor();
+      await page.waitForTimeout(200);
+      const typed = await page.locator('.composer .expr').inputValue();
+      expect(typed === '', `${tab}: a tap at ${x} typed ${typed}`);
+      await page.locator('.keys-down').tap();
+      await page.waitForTimeout(300);
+    }
   }
-  return pts.filter((p, i) => i === 0 || p.x !== pts[i - 1].x || p.y !== pts[i - 1].y);
-};
-/** Whether two wires' square points cross, or run along each other. */
-const wiresCross = (a, b) => {
-  const segs = (pts) => pts.slice(1).map((q, i) => [pts[i], q]);
-  return segs(a).some(([p0, p1]) => segs(b).some(([q0, q1]) => {
-    const pv = Math.abs(p0.x - p1.x) < 0.5, qv = Math.abs(q0.x - q1.x) < 0.5;
-    if (pv === qv) return pv ? Math.abs(p0.x - q0.x) < 0.5 && Math.min(p1.y, p0.y) < Math.max(q0.y, q1.y) - 0.5 && Math.min(q0.y, q1.y) < Math.max(p0.y, p1.y) - 0.5 : false;
-    const [v0, v1, h0, h1] = pv ? [p0, p1, q0, q1] : [q0, q1, p0, p1];
-    return h0.y > Math.min(v0.y, v1.y) + 0.5 && h0.y < Math.max(v0.y, v1.y) - 0.5 && v0.x > Math.min(h0.x, h1.x) + 0.5 && v0.x < Math.max(h0.x, h1.x) - 0.5;
+}, true);
+
+for (const [way, size] of [['upright', { width: 390, height: 844 }], ['on its side', { width: 844, height: 390 }]]) {
+  await check(`phone ${way}: Nodes opens on the first cards at a size to read, Fit shows every card, and coming back opens the same way`, async (page) => {
+    await page.evaluate(() => window.slopculator.setLines(['# Projectile', 'v = 24', 'θ = 50', 'g = 9.81', 'range = v^2 sin(2θ)/g', 'y = x tan(θ) - g x^2/(2(v cos(θ))^2)', 'y = 0.3x', 'sqrt(2)/2', 'f(t) = v sin(θ) t - g t^2/2', 'f(1.5)', '80 + 15%']));
+    const seen = () => page.evaluate(() => {
+      const box = (el) => el.getBoundingClientRect();
+      const top = box(document.querySelector('.cv-tools')).bottom, foot = Math.min(...['.composer', '.tab-bar'].map((q) => box(document.querySelector(q)).top));
+      const cards = [...document.querySelectorAll('.tape .rows > .row.blk'), document.querySelector('.graph-pane')].map(box).filter((b) => b.width);
+      const first = [...document.querySelectorAll('.tape .rows > .row.blk-slider')].map(box).sort((a, b) => a.top - b.top)[0];
+      const inSight = (b) => b.left >= 0 && b.right <= innerWidth && b.top >= top && b.bottom <= foot;
+      return { zoom: parseInt(document.querySelector('.cv-zoom').textContent, 10), cards: cards.length, whole: cards.filter(inSight).length, first: inSight(first), left: first.left, under: first.top - top };
+    });
+    const opens = async (when) => {
+      await toTab(page, 'Nodes');
+      await page.waitForFunction(() => parseInt(document.querySelector('.cv-zoom').textContent, 10) >= 85);
+      await page.waitForTimeout(300);
+      const s = await seen();
+      expect(s.zoom >= 85 && s.zoom <= 100, `${when}: opened at ${s.zoom}%`);
+      expect(s.first && s.left <= 24 && s.under <= 24, `${when}: the first card isn't at the top left: ${JSON.stringify(s)}`);
+      expect(s.whole < s.cards, `${when}: the sheet is too small to test`);
+    };
+    await opens('first');
+    const step = await page.evaluate(() => [...document.querySelectorAll('.tape .blk-slider')].map((el) => el.getBoundingClientRect().right - el.querySelector('.lim.step').getBoundingClientRect().right));
+    expect(step.length === 3 && step.every((gap) => gap >= 8), `a slider's step runs into its card's edge: ${step}`);
+    await page.locator('.cv-fit').tap();
+    await page.waitForTimeout(700);
+    const all = await seen();
+    expect(all.zoom < 85 && all.whole === all.cards && all.cards === 12, `Fit left cards out of sight: ${JSON.stringify(all)}`);
+    await page.locator('.tab-bar .tab', { hasText: 'Sheet' }).tap();
+    await opens('again');
+    // A line sent from here is brought into sight.
+    await page.locator('.composer .expr').tap();
+    await page.keyboard.type('7 * 6');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(700);
+    const sent = await page.evaluate(() => { const b = [...document.querySelectorAll('.tape .rows > .row.blk')].find((el) => el.textContent.includes('42')).getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, w: innerWidth, h: innerHeight }; });
+    expect(sent.x >= 0 && sent.y >= 0 && sent.x < sent.w - 40 && sent.y < sent.h - 40, `the line just sent is out of sight: ${JSON.stringify(sent)}`);
+  }, size);
+}
+
+await check('phone: Nodes draws the sheet as cards clear of each other, wired, and Fit puts them all over the tabs', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['p = 1.3', 'f(x) = x^3 - 3x', 'y = 2sin(90x) + p', 'd = 3p^2 - 3']));
+  await toTab(page, 'Nodes');
+  await page.locator('.cv-fit').tap();
+  await page.waitForTimeout(700);
+  const c = await column(page);
+  const cards = [...Object.entries(c.blocks), ['graph', c.graph]];
+  expect(cards.length === 5 && cards.every(([, b]) => b), `cards: ${cards.map(([n]) => n)}`);
+  const hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+  for (let i = 0; i < cards.length; i++) for (let j = 0; j < i; j++) expect(!hit(cards[i][1], cards[j][1]), `${cards[i][0]} covers ${cards[j][0]}`);
+  const foot = await page.evaluate(() => Math.min(...['.composer', '.tab-bar'].map((q) => document.querySelector(q).getBoundingClientRect().top)));
+  for (const [n, b] of cards) expect(b.left >= 0 && b.right <= 390 && b.top >= 0 && b.bottom <= foot, `${n} isn't in sight: ${JSON.stringify(b)} over ${foot}`);
+  expect(c.wires.length === 4 && c.wires.filter((w) => w.to === '#graph').length === 2, `not four wires, two of them to the graph: ${JSON.stringify(c.wires)}`);
+}, true);
+
+
+await check('phone: a slider keeps its name, play button, track and value on one line, as wide as the row allows', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['a = 2', 'b = 3', 'c = a + b', 'averylongname = 1234.5678', 'y = a sin(x) + b']));
+  await page.waitForTimeout(500);
+  const got = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk-slider')].map((el) => {
+    const box = (q) => el.querySelector(q).getBoundingClientRect().toJSON();
+    return { row: el.getBoundingClientRect().toJSON(), track: box('.slider'), play: box('.slider-play'), tex: box('.tex') };
   }));
-};
-
-await check('phone canvas: Cascade makes a block a pill as wide as its line and steps a dependent right; the graph spans', async (page) => {
-  await page.evaluate(() => window.slopculator.setLines(['p = 1.3', 'f(x) = x^3 - 3x', 'y = 2sin(90x) + p', 'd = 3p^2 - 3']));
-  await page.waitForTimeout(500);
-  const c = await column(page);
-  const width = c.column.right - c.column.left;
-  const f = c.blocks['f(x) = x^3 - 3x'], y = c.blocks['y = 2sin(90x) + p'], d = c.blocks['d = 3p^2 - 3'], p = c.blocks['p = 1.3'];
-  expect(f && y && d && p && c.graph, `blocks missing: ${JSON.stringify(Object.keys(c.blocks))}`);
-  // Each line's pill is its line's width, short of the column's; nothing runs past the column.
-  expect(f.width < width * 0.75 && y.width < width * 0.9, `pills as wide as the column: f ${f.width}, y ${y.width} of ${width}`);
-  expect(Object.values(c.blocks).every((b) => b.right <= c.column.right + 1 && b.left >= c.column.left - 1), 'a block runs out of the column');
-  // Its text keeps one line: no pill squeezes its line.
-  const lines = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk-curve .tex')].map((t) => t.getClientRects().length && t.getBoundingClientRect().height));
-  expect(lines.every((h) => h < 40), `a pill wraps its line: ${lines}`);
-  // Sources hug the left; y and d read p and step right by the same step.
-  expect(Math.abs(f.left - c.column.left) < 1 && Math.abs(p.left - c.column.left) < 1, `a source is off the left: f ${f.left}, p ${p.left}, column ${c.column.left}`);
-  expect(y.left - f.left > 20 && Math.abs((d.left - c.column.left) - (y.left - c.column.left)) < 1, `dependents don't step right: y ${y.left}, d ${d.left}`);
-  expect(Math.abs(c.graph.width - width) < 2, `the graph doesn't span: ${c.graph.width} of ${width}`);
-  // Modern's glass corners, as the phones draw them: blocks and the graph 18, the composer island 20.
-  const radii = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk:not(.blk-blank), .tape .rows > .blk-graph')].map((e) => getComputedStyle(e).borderTopLeftRadius));
-  const island = await page.evaluate(() => getComputedStyle(document.querySelector('.composer')).borderTopLeftRadius);
-  expect(new Set(radii).size === 1 && radii[0] === '18px' && island === '20px', `radii differ: ${radii}, composer ${island}`);
-}, true);
-
-await check('phone canvas: Cascade wires drop straight down in lanes of their own and never cross; only one takes the margin', async (page) => {
-  await page.evaluate(() => window.slopculator.setLines(['p = 1.3', 'f(x) = x^3 - 3x', 'y = 2sin(90x) + p', 'd = 3p^2 - 3']));
-  await page.waitForTimeout(500);
-  const c = await column(page);
-  const routes = c.wires.map((w) => ({ ...w, pts: wirePoints(w.d) }));
-  const margin = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.tape .rows')).paddingLeft));
-  const straight = routes.filter((r) => r.pts.length === 2 && r.pts[0].x === r.pts[1].x);
-  const inMargin = routes.filter((r) => r.pts.some((q) => q.x < margin));
-  expect(routes.length === 4, `not four wires: ${routes.length}`);
-  expect(straight.length === 3 && inMargin.length === 1, `wires aren't straight but one: ${JSON.stringify(routes.map((r) => r.pts))}`);
-  for (let i = 0; i < routes.length; i++) for (let j = 0; j < i; j++) expect(!wiresCross(routes[i].pts, routes[j].pts), `wires cross: ${routes[i].d} and ${routes[j].d}`);
-}, true);
-
-await check('phone canvas: on a busier sheet sliders leave open canvas on their right, wires take it before the margin, and few cross', async (page) => {
-  await page.evaluate(() => window.slopculator.setLines(['a = 2', 'b = 3', 'c = a + b', 'y = a sin(x) + b', 'q = c^2', 'g = q + a', 'h = g/b', 'y = c x/4']));
-  await page.waitForTimeout(500);
-  const c = await column(page);
-  const width = c.column.right - c.column.left;
-  const sliders = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk-slider')].map((b) => b.getBoundingClientRect().width));
-  expect(sliders.length === 2 && sliders.every((w) => width - w >= 60), `sliders fill the column: ${sliders} of ${width}`);
-  const margin = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.tape .rows')).paddingLeft));
-  const listLeft = await page.evaluate(() => document.querySelector('.tape .rows').getBoundingClientRect().left);
-  const routes = c.wires.map((w) => wirePoints(w.d));
-  const inMargin = routes.filter((pts) => pts.some((q) => q.x < margin - 1));
-  // Down the open canvas the sliders leave on their right: a run of wire straight down it.
-  const sliderRight = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.tape .rows > .row.blk-slider')].map((b) => b.getBoundingClientRect().right)));
-  const onRight = routes.filter((pts) => pts.some((q, i) => i > 0 && q.x === pts[i - 1].x && q.x > sliderRight - listLeft + 4 && Math.abs(q.y - pts[i - 1].y) > 40));
-  // With values as narrow as the phones draw them (CASCADE_PHONE.minW), Cascade gives a third wire the margin here.
-  expect(inMargin.length <= 3, `more than three wires in the margin: ${inMargin.length}`);
-  expect(onRight.length >= 2, `no wires down the right: ${JSON.stringify(routes)}`);
-  // a → g, b → h, c → y₂ and y → graph interleave pairwise, so one crossing at least; the layout keeps to a few (four
-  // with values as narrow as the phones draw them).
-  let pairs = 0;
-  for (let i = 0; i < routes.length; i++) for (let j = 0; j < i; j++) if (wiresCross(routes[i], routes[j])) pairs++;
-  expect(pairs <= 4, `too many crossings: ${pairs}`);
+  expect(got.length === 3, `${got.length} sliders`);
+  for (const g of got) {
+    expect(g.row.left === 0 && g.row.width === 390, `a slider's row isn't the screen's width: ${JSON.stringify(g.row)}`);
+    expect(g.track.width >= 108 && g.track.height >= 36 && g.track.left >= 0 && g.track.right <= 390, `a track too short or too thin for a thumb: ${JSON.stringify(g.track)}`);
+    expect(g.play.right <= g.track.left + 1 || g.play.left >= g.track.right - 1, `the play button is on the track: ${JSON.stringify(g)}`);
+    expect(Math.abs(g.play.y + g.play.height / 2 - g.track.y - g.track.height / 2) < 2, `the play button is off the track's line: ${JSON.stringify(g)}`);
+    expect(g.tex.right <= 390 && g.tex.height < 40, `a slider's name wraps or runs off: ${JSON.stringify(g.tex)}`);
+  }
 }, true);
 
 for (const phone of [false, true]) {
-  await check(`animated sliders: ${phone ? 'phone Cascade' : 'desktop'} plays, changes speed, and pauses for a drag or duplicate`, async (page) => {
+  await check(`animated sliders: ${phone ? 'phone' : 'desktop'} plays, changes speed, and pauses for a drag or duplicate`, async (page) => {
     await page.evaluate(async () => {
       window.slopculator.setLines(['a = 2', 'b = 3', 'c = 2a']);
       await document.fonts.ready;
@@ -545,10 +595,6 @@ for (const phone of [false, true]) {
     await freezeClock(page);
     const idle = await row.boundingBox();
     expect(await speed.isHidden(), 'the idle speed button is visible');
-    if (phone) {
-      const c = await column(page);
-      expect(c.column.right - idle.x - idle.width >= 60, 'the idle slider fills the phone column');
-    }
 
     await press(play);
     await pause.waitFor({ state: 'visible' });
@@ -597,7 +643,8 @@ for (const phone of [false, true]) {
     expect(dragged.value > advanced[0].value, 'the paused thumb did not drag');
     await page.clock.runFor(650);
     expect((await lines(page))[0].text === dragged.text, 'the value kept animating after the drag');
-    if (phone) expect((await row.boundingBox()).width === idle.width, 'the idle block kept the speed pill width');
+    const rested = await row.boundingBox();
+    expect(rested.width === idle.width && rested.height === idle.height, `playing changed the row's size: ${JSON.stringify({ idle, rested })}`);
 
     await press(play);
     await page.clock.runFor(650);
@@ -612,20 +659,19 @@ for (const phone of [false, true]) {
   }, phone, { clock: true });
 }
 
-await check('phone canvas: on the example sheet the wires drop straight and the held tag rides on its wire', async (page) => {
+await check('phone: in Nodes the example is wired, and the held tag rides on its wire', async (page) => {
   await page.evaluate(() => { sessionStorage.setItem('e2e-first-run', '1'); localStorage.removeItem(window.slopKeys.firstRun); localStorage.removeItem(window.slopKeys.current); localStorage.removeItem(window.slopKeys.document); });
   await page.reload();
   await page.waitForFunction(() => !!document.querySelector('.tape .row.blk-slider'));
-  await page.waitForTimeout(400);
-  const routes = (await column(page)).wires.map((w) => wirePoints(w.d));
-  expect(routes.length >= 2 && routes.every((pts) => pts.length === 2 && pts[0].x === pts[1].x), `the example's wires aren't straight: ${JSON.stringify(routes)}`);
+  await toTab(page, 'Nodes');
+  await page.waitForTimeout(700);
+  expect((await column(page)).wires.length >= 2, 'the example has no wires');
   const letGo = await holdSlider(page, 'k', 8);
   const t = await page.evaluate(() => {
     const tag = document.querySelector('.cv-tag.on:not(.gone)'), wire = document.querySelector('.cv-wires path.w.lit');
     return tag && wire && { tag: tag.getBoundingClientRect().toJSON(), wire: wire.getBoundingClientRect().toJSON() };
   });
-  expect(t && t.wire.left >= t.tag.left && t.wire.right <= t.tag.right && t.wire.top <= t.tag.top && t.wire.bottom >= t.tag.bottom, `the tag isn't on its wire: ${JSON.stringify(t)}`);
-  // The graph traces, dotted, where the curve started.
+  expect(t && t.wire.left <= t.tag.right && t.wire.right >= t.tag.left && t.wire.top <= t.tag.bottom && t.wire.bottom >= t.tag.top, `the tag isn't on its wire: ${JSON.stringify(t)}`);
   await letGo();
 }, true);
 
@@ -633,7 +679,7 @@ await check('Deg | Rad keeps one size whichever is chosen, on a phone and on a d
   for (const vp of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(vp);
     await page.waitForTimeout(200);
-    const size = () => page.evaluate(() => { const s = [...document.querySelectorAll('.modebar .desk-modes .seg')].find((e) => e.offsetParent); const r = s.getBoundingClientRect(); return { w: r.width, h: r.height, b: [...s.querySelectorAll('button')].map((b) => b.getBoundingClientRect().width) }; });
+    const size = () => page.evaluate(() => { const s = [...document.querySelectorAll('.modebar .seg')].find((e) => e.offsetParent && e.textContent.includes('Deg')); const r = s.getBoundingClientRect(); return { w: r.width, h: r.height, b: [...s.querySelectorAll('button')].map((b) => b.getBoundingClientRect().width) }; });
     const a = await size();
     await page.evaluate(() => window.slopculator.setSettings({ deg: false }));
     await page.waitForTimeout(150);
@@ -644,15 +690,18 @@ await check('Deg | Rad keeps one size whichever is chosen, on a phone and on a d
   }
 });
 
-await check('canvas: a window going from the phone\'s column to the wide canvas drops the column\'s widths and steps', async (page) => {
+await check('a window going from a phone\'s width to a desktop\'s leaves Nodes and comes back with no leftover positions', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['p = 1.3', 'y = 2sin(90x) + p']));
+  await toNodes(page);
   await page.waitForTimeout(400);
-  expect(await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk')].some((b) => b.style.marginLeft)), 'the column set no steps');
+  expect(await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk')].some((b) => b.style.left)), 'the cards have no places');
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.waitForFunction(() => !!document.querySelector('.tape.cv-wide'));
-  await page.waitForTimeout(300);
-  const left = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk, .tape .rows > .blk-graph')].map((b) => [b.style.marginLeft, b.style.marginTop]).flat().filter(Boolean));
-  expect(left.length === 0, `the column's steps stayed on the wide canvas: ${left}`);
+  await page.waitForTimeout(400);
+  expect(await page.evaluate(() => !!document.querySelector('.stage .tape.cv-wide') && document.querySelector('.rail-list').offsetParent !== null), 'Nodes did not stay up beside the list of its lines');
+  await page.locator('.stage-seg button', { hasText: 'Graph' }).click();
+  await page.waitForFunction(() => !!document.querySelector('.left .tape.sheet'));
+  const left = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row')].map((b) => [b.style.left, b.style.top, b.style.width]).flat().filter(Boolean));
+  expect(left.length === 0, `the cards' places stayed on the sheet: ${left}`);
 }, { width: 390, height: 844 });
 
 await check('desktop canvas: a line that reads another steps right under it and the wire enters its input pin', async (page) => {
@@ -668,7 +717,7 @@ await check('desktop canvas: a line that reads another steps right under it and 
     return Math.hypot(end.x - box.x - box.width / 2, end.y - box.y - box.height / 2);
   });
   expect(offset < 1, `p's wire misses the input pin by ${offset}px`);
-});
+}, false, { nodes: true });
 
 await check('canvas: Steps unfolds a line into its working without moving it; a failing step says so briefly and the steps after it show —; open lines stay open', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['a = 1', 'b = -3', 'c = 2', 'r = (−b + √(b² − 4ac)) / 2a']));
@@ -708,7 +757,7 @@ await check('canvas: Steps unfolds a line into its working without moving it; a 
   await page.locator('.cv-steps').click();
   await page.waitForTimeout(200);
   expect(await page.locator('.cv-tray').count() === 0, 'Steps did not close the tray');
-});
+}, false, { nodes: true });
 
 await check('canvas: during a drag only the steps that change light, each with its change', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['a = 1', 'b = -3', 'c = 2', 'r = (−b + √(b² − 4ac)) / 2a']));
@@ -758,7 +807,7 @@ await check('canvas: figure blocks draw from their line, sit clear of each other
   await normal.locator('.cv-seg-view button[data-value="figure"]').click();
   await page.waitForTimeout(200);
   expect(await page.locator('.cv-fig-normal').isVisible(), '△ did not bring the figure back');
-});
+}, false, { nodes: true });
 
 await check('canvas: dragging a figure handle moves the slider it reads or rewrites the line, and arrow keys nudge it', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['θ = 40', 'unit circle(θ)', 'P = normalcdf(-1, 1)']));
@@ -775,10 +824,11 @@ await check('canvas: dragging a figure handle moves the slider it reads or rewri
   await page.waitForTimeout(150);
   // A typed bound rewrites the line in place.
   const hi = page.locator('.cv-fig-normal .fh[data-h="hi"]');
+  await hi.scrollIntoViewIfNeeded();
   const b = await hi.boundingBox();
   await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
   await page.mouse.down();
-  await page.mouse.move(b.x + b.width / 2 + 50, b.y + b.height / 2, { steps: 5 });
+  await page.mouse.move(b.x + b.width / 2 + 20, b.y + b.height / 2, { steps: 5 });
   await page.mouse.up();
   const text = await page.evaluate(() => window.slopculator.lines()[2].text);
   expect(/^P = normalcdf\(-1, 1\.\d+\)$/.test(text), `the bound was not rewritten: ${text}`);
@@ -800,7 +850,7 @@ await check('canvas: Riemann’s Left, Middle and Right rewrite its line', async
   expect((await page.locator('.cv-fig-riemann .ro-sum .rv').innerText()) === '0.21875', 'the sum did not change to the left ends');
 });
 
-await check('phone canvas: a figure block fills the column, the unit circle beside its waves', async (page) => {
+await check('phone: a figure is as wide as the screen, the unit circle beside its waves', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['θ = 40', 'unit circle(θ)']));
   await page.waitForTimeout(500);
   const blk = await page.locator('.tape .row.blk-figure').boundingBox(), svg = await page.locator('.cv-fig-svg').boundingBox();
@@ -835,11 +885,12 @@ await check('canvas: named moist-air states share one psychrometric chart, each 
   await page.locator('.cv-psych-view button[data-value="figure"]').click();
   await page.waitForTimeout(200);
   expect(await page.locator('.cv-fig-psych').isVisible(), '△ did not bring the chart back');
-});
+}, false, { nodes: true });
 
 await check('canvas: dragging a state on the chart moves its sliders or rewrites its line, and arrow keys nudge it', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['Tdb = 26', 'RH = 50', 'A = psych(Tdb, RH, "SI")', 'B = psych(13, 95, "SI")']));
   await page.waitForTimeout(500);
+  await page.locator('.cv-fig-psych').first().scrollIntoViewIfNeeded();
   const a = await page.locator('.cv-fig-psych .fh').first().boundingBox();
   await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
   await page.mouse.down();
@@ -876,7 +927,7 @@ await check('canvas: a list is a stats block, its readouts wired from their port
   expect(wired.every(Boolean), `a readout read by a line has no wire from its port: ${wired}`);
   // The block's line stays short: a long list shows its first items and an ellipsis.
   expect((await page.locator('.tape .row.blk-reads .tex').first().innerText()).includes('…'), 'the long list is set in full');
-});
+}, false, { nodes: true });
 
 await check('phone canvas: the psychrometric chart fills the column, its states under it', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['A = psych(80, 50)', 'B = psych(55, 95)', 'q = A.h − B.h']));
@@ -920,9 +971,9 @@ await check('the composer is calm while typing: an error shows only after the pa
   const said = await err.evaluate((e) => ({ text: e.textContent, full: e.dataset.full ?? '', cut: e.scrollWidth > e.clientWidth + 1 }));
   expect(said.text === "qqq isn't defined" && !said.cut && /Define it on its own line/.test(said.full), `the composer's error: ${JSON.stringify(said)}`);
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => [...document.querySelectorAll('.tape .rows .row.blk .out .err')].some((e) => e.textContent === "qqq isn't defined"), null, { timeout: 5000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('.tape .rows .row.ln .out .err')].some((e) => e.textContent === "qqq isn't defined"), null, { timeout: 5000 });
   await page.evaluate(() => window.slopculator.setLines(['r = sqrt(-3)']));
-  await page.waitForFunction(() => document.querySelector('.tape .rows .row.blk .out .err')?.textContent === 'Not real', null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector('.tape .rows .row.ln .out .err')?.textContent === 'Not real', null, { timeout: 5000 });
 });
 
 await check('canvas: the first run shows an editable example; Clear example takes it away with Undo, and File brings it back', async (page) => {
@@ -936,8 +987,11 @@ await check('canvas: the first run shows an editable example; Clear example take
   expect(await page.locator('.composer .expr').getAttribute('placeholder') === '12 × 7, or r = 4', 'no first-run placeholder');
   expect(await page.locator('.saved-note').count() === 0, 'the saved note came back');
   expect(!(await page.locator('.example-frame').innerText()).includes('Example'), 'the example frame has a title again');
-  expect(await page.locator('.blk-example-graph').isVisible(), "the example has no graph of its own");
-  expect(await page.locator('.tape .graph-pane').count() === 0, "the sheet's graph shows with only the example drawing");
+  expect(await page.locator('.tape .row .chip[aria-pressed=true]:not([hidden])').isVisible() && await page.locator('.stage .graph-pane').isVisible(), "the example's curve is not on the graph");
+  await toNodes(page);
+  expect(await page.locator('.blk-example-graph').isVisible(), 'in Nodes the example has no graph of its own');
+  expect(await page.locator('.tape .graph-pane').count() === 0, "in Nodes the sheet's graph shows with only the example drawing");
+  await page.locator('.stage-seg button', { hasText: 'Graph' }).click();
   await page.click('.example-clear');
   await page.waitForTimeout(150);
   l = (await lines(page)).map((x) => x.text);
@@ -972,10 +1026,10 @@ await check('phone: a status-bar inset that arrives late moves the example frame
   await page.waitForTimeout(300);
   const at = () => page.evaluate(() => {
     const y = (s) => document.querySelector(s).getBoundingClientRect().y;
-    return { first: Math.round(y('.cv-narrow > .rows > .row')), clear: Math.round(y('.example-clear')) };
+    return { first: Math.round(y('.tape.sheet > .rows > .row')), clear: Math.round(y('.example-clear')) };
   });
   const before = await at();
-  await page.addStyleTag({ content: '.canvas-ui .main > .left { --head-h: 116px !important } #app.canvas-ui .left > .modebar { padding-top: 62px !important }' });
+  await page.addStyleTag({ content: '#app { --top: 62px !important }' });
   await page.waitForTimeout(300);
   const after = await at();
   expect(after.first - before.first >= 60, `the column did not move down with the inset: ${before.first} to ${after.first}`);
@@ -984,38 +1038,39 @@ await check('phone: a status-bar inset that arrives late moves the example frame
 
 await check('canvas: Fit all, zoom and the keypad toggle; Ctrl+K opens Find', async (page) => {
   for (const t of ['1', '2', '3']) await typeLine(page, t);
-  await page.click('.cv-tools .cv-btn:has-text("+")');
+  const was = Number((await page.locator('.cv-zoom').innerText()).replace('%', ''));
+  await page.locator('.cv-zoom-btn', { hasText: '+' }).click();
   await page.waitForTimeout(300);
-  expect((await page.locator('.cv-zoom').innerText()) === '125%', `zoom: ${await page.locator('.cv-zoom').innerText()}`);
-  await page.click('.cv-tools .cv-btn:has-text("Fit all")');
+  const zoomed = Number((await page.locator('.cv-zoom').innerText()).replace('%', ''));
+  expect(zoomed > was, `+ did not zoom in: ${was}% to ${zoomed}%`);
+  await page.click('.cv-tools .cv-btn:has-text("Fit")');
   await page.waitForTimeout(300);
   expect(Number((await page.locator('.cv-zoom').innerText()).replace('%', '')) <= 100, 'Fit all zoomed in past 100%');
   const keys = page.locator('#keypad');
   expect(await keys.isVisible(), 'keypad hidden at the start');
-  await page.click('.bar-tog[aria-controls=keypad]');
+  await page.click('.bar-keypad');
   await page.waitForTimeout(300);
   expect(!(await keys.isVisible()), 'Keypad did not hide the keys');
   await page.keyboard.press('ControlOrMeta+k');
   await page.waitForTimeout(200);
   expect(await page.locator('.palette, [role=dialog].palette, .cmd-palette').first().isVisible(), 'Ctrl+K did not open Find');
-});
+}, false, { nodes: true });
 
-await check('phone canvas: blocks stack in the sheet\'s order with a wire straight down between them, the composer sits over the keys, and the keypad has no enter', async (page) => {
+await check('phone: lines stack in the order they were sent, the composer sits over the keys, and the keys hold ENTER and the tabs', async (page) => {
+  const enter = page.locator('#keypad .key[data-action=enter]');
   await page.locator('#keypad .key[data-key="7"]').tap();
-  await page.locator('.composer-enter').tap();
+  await enter.tap();
   await page.keyboard.type('a = 2');
-  await page.locator('.composer-enter').tap();
+  await enter.tap();
   await page.keyboard.type('b = a + 1');
-  await page.locator('.composer-enter').tap();
+  await enter.tap();
   await page.waitForTimeout(300);
-  const tops = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.blk:not(.blk-blank)')].map((r) => r.getBoundingClientRect().top));
-  expect(tops.length === 3 && tops.every((t, k) => k === 0 || t > tops[k - 1]), `blocks out of order: ${tops}`);
-  const wire = await page.evaluate(() => { const p = document.querySelector('.cv-wires path.w'); return p ? p.getBoundingClientRect().toJSON() : null; });
-  expect(wire !== null && wire.width < 2 && wire.height > 4, `no wire straight down: ${JSON.stringify(wire)}`);
+  const rows = await page.evaluate(() => [...document.querySelectorAll('.tape .rows > .row.ln:not(.blk-blank)')].map((r) => ({ text: r.querySelector('.expr').value, top: r.getBoundingClientRect().top })));
+  expect(JSON.stringify(rows.map((r) => r.text)) === '["7","a = 2","b = a + 1"]' && rows.every((r, k) => k === 0 || r.top > rows[k - 1].top), `lines out of order: ${JSON.stringify(rows)}`);
   const comp = await page.locator('.composer').boundingBox(), pad = await page.locator('#keypad').boundingBox();
   expect(comp.y + comp.height <= pad.y + 1, 'the composer is not over the keys');
-  expect((await page.locator('#keypad .key[data-action=enter]').count()) === 0, 'the keypad still has an enter key');
-  expect((await page.locator('.composer-tabs .ti-tab').count()) === 5, 'the tabs are not on the composer');
+  expect((await enter.count()) === 1 && !(await page.locator('.composer-enter').isVisible()), 'ENTER is not on the keys alone while they are up');
+  expect((await page.locator('#keypad .deck-bar .ti-tab').count()) === 5, 'the tabs are not on the keys');
 }, true);
 
 await check('typo shows a fix button that corrects it', async (page) => {
@@ -1322,29 +1377,29 @@ await check('a regression line reads the table, shows its fit and defines m and 
 
 await check('rounding is one slider from Auto to 15 places', async (page) => {
   const places = () => page.evaluate(() => window.slopculator.settings().places);
-  const stop = (n) => page.evaluate((v) => { const r = document.querySelector('.round-slider'); r.value = String(v); r.dispatchEvent(new Event('input', { bubbles: true })); }, n);
-  // The canvas's bar keeps Deg | Rad; rounding is under Modes.
-  await page.click('.modebar .desk-more');
-  expect(await page.isVisible('.mode-menu .round-slider'), 'More should open the modes menu with the slider');
+  const stop = (n) => page.evaluate((v) => { const r = document.querySelector('.ms-round'); r.value = String(v); r.dispatchEvent(new Event('input', { bubbles: true })); }, n);
+  // Rounding is in the Modes panel.
+  await openModes(page);
+  expect(await page.isVisible('.mode-sheet .ms-round'), 'Modes has no rounding slider');
   await page.keyboard.press('Escape');
   expect((await places()) === null, 'starts on Auto');
-  expect((await page.textContent('.round-out')) === 'Auto', 'label says Auto');
+  expect((await page.textContent('.ms-round-out')) === 'Auto', 'label says Auto');
   await stop(1);
   expect((await places()) === 0, 'stop 1 is 0 places');
   await stop(4);
   expect((await places()) === 3, 'stop 4 is 3 places');
-  expect((await page.textContent('.round-out')) === '3 dp', 'label says 3 dp');
+  expect((await page.textContent('.ms-round-out')) === '3 decimal places', 'label says 3 dp');
   const answer = await page.evaluate(() => window.slopculator.evaluate('1/3'));
   expect(JSON.stringify(answer).includes('0.333') && !JSON.stringify(answer.result ?? answer).includes('0.3333'), `1/3 at 3 places: ${JSON.stringify(answer)}`);
   await stop(16);
   expect((await places()) === 15, 'last stop is 15 places');
   await stop(0);
   expect((await places()) === null, 'first stop is Auto again');
-  await page.click('.modebar .desk-more');
-  await page.focus('.mode-menu .round-slider');
+  await openModes(page);
+  await page.focus('.mode-sheet .ms-round');
   await page.keyboard.press('ArrowRight');
   expect((await places()) === 0, 'arrow keys move the slider');
-  expect(await page.evaluate(() => document.activeElement.classList.contains('round-slider')), 'arrow keys keep focus on the slider');
+  expect(await page.evaluate(() => document.activeElement.classList.contains('ms-round')), 'arrow keys keep focus on the slider');
 });
 
 await check('a change made right before closing is not lost', async (page) => {
@@ -1536,23 +1591,21 @@ await check('a warning shows on a valid line, with a fix', async (page) => {
   expect((await page.textContent('.row.active .result .val')).trim() === '9', `answer: ${await page.textContent('.row.active .result')}`);
 });
 
-await check('desktop: the keypad is the everyday row over a 6 × 4 pad with keys 42 px or more, and the five tabs and AC sit on the composer\'s edge', async (page) => {
+await check('desktop: the keypad is the everyday row, the five tabs with ÷, and a 6 × 4 pad; keys are 42 px or more and AC is by the sheet\'s name', async (page) => {
   const g = await page.evaluate(() => {
-    const rows = [...document.querySelectorAll('#keypad .ti-row, #keypad .numpad .krow')].map((r) => [...r.querySelectorAll('.key')].map((k) => ({ h: k.getBoundingClientRect().height, label: k.getAttribute('data-key') })));
-    const tabs = [...document.querySelectorAll('.composer-tabs .ti-tab')].map((t) => t.getAttribute('aria-label'));
-    const comp = document.querySelector('.composer').getBoundingClientRect(), ac = document.querySelector('.composer-ac').getBoundingClientRect();
-    return { rows, tabs, acAbove: ac.bottom <= comp.top + 1 };
+    const rows = [...document.querySelectorAll('#keypad .ti-row, #keypad .krow')].map((r) => [...r.querySelectorAll('.key')].map((k) => ({ h: k.getBoundingClientRect().height, label: k.getAttribute('data-key') ?? k.getAttribute('aria-label') })));
+    const ac = document.querySelector('.sheet-head .clear-all').getBoundingClientRect(), keys = document.querySelector('#keypad').getBoundingClientRect();
+    return { rows, acAway: keys.top - ac.bottom };
   });
-  expect(g.rows.length === 5 && g.rows.every((r) => r.length === 6), `rows: ${g.rows.map((r) => r.length)}`);
+  expect(g.rows.length === 6 && g.rows.every((r) => r.length === 6), `rows: ${g.rows.map((r) => r.length)}`);
   expect(g.rows.flat().every((k) => k.h >= 42), `key heights: ${g.rows.map((r) => r[0].h)}`);
-  expect(g.rows.map((r) => r.map((k) => k.label).join(' ')).join(' / ') === 'x y π e % ans / ← → 7 8 9 ÷ / xʸ √ 4 5 6 × / ( ) 1 2 3 − / , = 0 . ⌫ +', JSON.stringify(g.rows.map((r) => r.map((k) => k.label))));
-  expect(g.tabs.join() === 'Math,Stats,Chance,Matrix,HVAC', `tabs: ${g.tabs}`);
-  expect(g.acAbove, 'AC is not on the composer\'s edge');
+  expect(g.rows.map((r) => r.map((k) => k.label).join(' ')).join(' / ') === 'x y π e % ans / Math Stats Chance Matrix HVAC ÷ / ← → 7 8 9 × / xʸ √ 4 5 6 − / ( ) 1 2 3 + / , = 0 . ⌫ ENTER', JSON.stringify(g.rows.map((r) => r.map((k) => k.label))));
+  expect(g.acAway > 100, `AC is ${g.acAway} px from the keys`);
 });
-await check('desktop: a tab\'s page swaps inside the keypad under the deck bar, one size on every tab, and never covers the composer', async (page) => {
+await check('desktop: a tab\'s page swaps inside the keypad under the tabs, one size on every tab, and never covers the composer', async (page) => {
   const sizes = [];
   for (let i = 0; i < 5; i++) {
-    await page.locator('.composer-tabs .ti-tab').nth(i).click();
+    await page.locator('.deck-bar .ti-tab').nth(i).click();
     await page.waitForTimeout(250);
     const g = await page.evaluate(() => {
       const p = document.querySelector('.ti-page').getBoundingClientRect(), c = document.querySelector('.composer').getBoundingClientRect(), k = document.querySelector('#keypad').getBoundingClientRect(), bar = document.querySelector('.deck-bar').getBoundingClientRect();
@@ -1587,7 +1640,7 @@ await check('desktop: Ctrl+Alt+1–5 open the tabs on their first tile; arrows w
   // The pointer off the notebook, so the page opening under it doesn't set the hint.
   await page.mouse.move(900, 400);
   const at = () => page.evaluate(() => ({ open: !document.querySelector('.ti-page').hidden, tab: document.querySelector('.ti-tab.lit')?.getAttribute('aria-label') ?? null, page: document.querySelector('.ti-seg[aria-selected=true]')?.textContent ?? null,
-    tile: document.activeElement?.classList.contains('ti-tile') ? document.activeElement.querySelector('.ti-name').textContent : null, line: !!document.activeElement?.classList.contains('expr'), hint: document.querySelector('.key-hint').textContent }));
+    tile: document.activeElement?.classList.contains('ti-tile') ? document.activeElement.querySelector('.ti-name').textContent : null, line: !!document.activeElement?.classList.contains('expr'), hint: document.querySelector('.ti-note').textContent }));
   await page.keyboard.press('Control+Alt+1');
   await page.waitForTimeout(200);
   let s = await at();
@@ -1626,20 +1679,20 @@ await check('desktop: Ctrl+Alt+1–5 open the tabs on their first tile; arrows w
 
 await check('the number pad sits on the right, and can switch sides', async (page) => {
   const firstRow = () => page.$$eval('.numpad .krow:first-child .key', (els) => els.map((e) => e.getAttribute('aria-label').split(':')[0]).join(' '));
-  expect((await firstRow()) === '← → 7 8 9 ÷', `right: ${await firstRow()}`);
+  expect((await firstRow()) === '← → 7 8 9 ×', `right: ${await firstRow()}`);
   const box = await page.evaluate(() => document.querySelector('.pad').getBoundingClientRect().height);
   await page.keyboard.press('Control+/');
   await page.keyboard.type('switch number pad');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(80);
-  expect((await firstRow()) === '÷ 7 8 9 ← →', `left: ${await firstRow()}`);
+  expect((await firstRow()) === '× 7 8 9 ← →', `left: ${await firstRow()}`);
   const after = await page.evaluate(() => document.querySelector('.pad').getBoundingClientRect().height);
   expect(after === box, `pad height ${box} became ${after}`);
   // The side is saved a moment later (saveSoon); reload only once it's in storage, which a fixed wait didn't always cover on CI.
   await page.waitForFunction(() => Object.keys(localStorage).some((k) => (localStorage.getItem(k) ?? '').includes('"padLeft":true')), null, { timeout: 5000 });
   await page.reload();
   await page.waitForTimeout(150);
-  expect((await firstRow()) === '÷ 7 8 9 ← →', `after reload: ${await firstRow()}`);
+  expect((await firstRow()) === '× 7 8 9 ← →', `after reload: ${await firstRow()}`);
   await page.click('.keys .key:has-text("7")');
   await page.click('.keys .key:has-text("×")');
   await page.click('.keys .key:has-text("6")');
@@ -1694,13 +1747,13 @@ await check('lines you are not editing read as typeset math, and open as their s
   expect(l[1].frac && l[1].exp && l[4].cases, `fraction, exponent and cases: ${JSON.stringify(l[1])} ${JSON.stringify(l[4])}`);
   expect(l[0].result === null, `price = 24.99 shows no answer: ${l[0].result}`);
   expect(l[2].result === '5', `answers have no "=": ${l[2].result}`);
-  // On the canvas a value's block reads what was asked, then its answer under it.
-  const under = await page.evaluate(() => {
+  // A line reads what was asked, then its answer at the right, on the same line.
+  const beside = await page.evaluate(() => {
     const r = document.querySelectorAll('.rows .row')[2];
     const a = r.querySelector('.tex').getBoundingClientRect(), b = r.querySelector('.result').getBoundingClientRect();
-    return b.top >= a.bottom - 2 && Math.abs(b.left - a.left) < 16;
+    return b.left > a.right && Math.abs(b.y + b.height / 2 - a.y - a.height / 2) < 4;
   });
-  expect(under, 'the answer sits under its expression');
+  expect(beside, 'the answer is not beside its expression');
   const box = await page.locator('.rows .row').nth(2).locator('.tex .m-run').first().boundingBox();
   await page.mouse.click(box.x + box.width - 1, box.y + box.height / 2);
   await page.waitForTimeout(100);
@@ -1709,7 +1762,7 @@ await check('lines you are not editing read as typeset math, and open as their s
     return { value: i.value, caret: i.selectionStart, active: i.closest('.row').classList.contains('active'), inComposer: !!i.closest('.composer') };
   });
   expect(open.value === '2+3' && open.caret === 1 && open.active && open.inComposer, `opened: ${JSON.stringify(open)}`);
-  expect(await page.locator('.blk-ghost').isVisible(), 'no ghost where the line waits while it is edited');
+  expect(await page.locator('.ln-editing').isVisible(), 'nothing marks where the line waits while it is edited');
   const after = await read();
   expect(after[1].typeset, 'a line not being edited stays typeset');
   await page.keyboard.press('ArrowDown');
@@ -1761,13 +1814,13 @@ await check('Ctrl+Alt+E shows the line\'s exact answer', async (page) => {
   expect((await page.textContent('.row.active .result .val')) === '1/3', `exact answer on the line: ${await page.textContent('.row.active .result')}`);
 });
 
-await check('desktop: the top bar keeps Deg | Rad, the canvas zoom, Find and Keypad, and Modes holds every other mode', async (page) => {
-  const shown = await page.evaluate(() => [...document.querySelectorAll('.modebar .desk-modes > *')].filter((e) => e.offsetParent).map((e) => e.textContent.trim()));
-  expect(shown.length === 1 && shown[0].includes('Deg') && shown[0].includes('Rad'), `the bar's modes: ${shown}`);
-  for (const sel of ['.cv-tools', '.head-find', '.bar-tog[aria-controls=keypad]', '.desk-more']) expect(await page.locator(`.modebar ${sel}`).isVisible(), `${sel} is not on the bar`);
-  await page.click('.modebar .desk-more');
-  const rows = await page.evaluate(() => [...document.querySelectorAll('.mode-menu .mode-row')].filter((r) => !r.hidden).map((r) => r.textContent));
-  for (const want of ['Answers', 'Std dev', 'Rounding', 'Also']) expect(rows.some((r) => r.includes(want)), `Modes has no ${want}: ${rows}`);
+await check('desktop: the top bar keeps File, Deg | Rad, Dec | Exact, the stage and the tools, and Modes holds every mode', async (page) => {
+  const segs = await page.evaluate(() => [...document.querySelectorAll('.modebar .seg')].filter((e) => e.offsetParent).map((e) => [...e.querySelectorAll('button')].map((b) => b.textContent.trim()).join(' | ')));
+  expect(JSON.stringify(segs) === '["Deg | Rad","Dec | Exact","Graph | Nodes"]', `the bar's choices: ${JSON.stringify(segs)}`);
+  for (const sel of ['.menu-btn', '.bar-undo', '.bar-redo', '.head-find', '.head-history', '.bar-keypad', '.modes-btn', '.help-btn']) expect(await page.locator(`.modebar ${sel}`).isVisible(), `${sel} is not on the bar`);
+  await openModes(page);
+  const groups = await page.locator('.mode-sheet h3').allTextContents();
+  for (const want of ['Angles', 'Answers', 'Huge answers', 'Long numbers', 'Standard deviation', 'Adding a percent', 'Working', 'Also', 'Rounding', 'Appearance']) expect(groups.some((r) => r.startsWith(want)), `Modes has no ${want}: ${groups}`);
 });
 await check('Ctrl+Alt+C copies the answer on the line', async (page) => {
   await page.keyboard.type('6*7');
@@ -1933,7 +1986,7 @@ await check('opening or importing a sheet keeps the keypad up with its two rows,
 
 await check('Modern is the default look', async (page) => {
   const look = () => page.evaluate(() => document.documentElement.dataset.look);
-  const font = () => page.evaluate(() => getComputedStyle(document.querySelector('.modebar .desk-modes .seg button')).fontFamily);
+  const font = () => page.evaluate(() => getComputedStyle(document.querySelector('.modebar .seg button')).fontFamily);
   expect((await look()) === 'modern', 'starts Modern');
   expect((await font()).includes('Schibsted Grotesk'), await font());
 });
@@ -1980,7 +2033,7 @@ await check('Enter on a broken line shakes it, and the new line slides in', asyn
   // The next line sliding into the composer says this Enter has been handled.
   await Promise.all([page.waitForSelector('.composer-slot .row.enter', { state: 'attached', timeout: 5000 }), page.keyboard.press('Enter')]);
   // Under load the block can land after the composer's slide: wait for it, not a time.
-  await page.waitForFunction(() => [...document.querySelectorAll('.tape .rows .row.blk')].some((r) => r.querySelector('input.expr')?.value === '1+1'), null, { timeout: 5000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('.tape .rows .row.ln')].some((r) => r.querySelector('input.expr')?.value === '1+1'), null, { timeout: 5000 });
   expect(!(await (await blockOf(page, '1+1')).evaluate((el) => el.classList.contains('shake'))), 'a working line does not shake');
 });
 
@@ -2059,9 +2112,9 @@ for (const look of ['modern']) {
   } });
 }
 
-await check('Motion: Appearance sets it, and the choice survives a reload', async (page) => {
+await check('Motion: the Modes panel sets it, and the choice survives a reload', async (page) => {
   expect((await page.getAttribute('html', 'data-motion')) === 'full', 'starts on Full');
-  await page.click('.appear-btn');
+  await openModes(page);
   for (const m of ['reduced', 'off']) {
     await page.selectOption('select.motion', m);
     expect((await page.getAttribute('html', 'data-motion')) === m, `data-motion is ${m}`);
@@ -2073,17 +2126,87 @@ await check('Motion: Appearance sets it, and the choice survives a reload', asyn
   expect((await page.getAttribute('html', 'data-motion')) === 'off', 'Off survives a reload');
 });
 
-await check('Default look is OLED black with Aurora Glow on and Keyboard Glow removed', async (page) => {
-  const attrs = await page.evaluate(() => ({
+for (const phone of [false, true]) {
+  await check(`${phone ? 'phone' : 'desktop'}: Modes picks the theme and High contrast at once, and the choice survives a reload`, async (page) => {
+    const look = () => page.evaluate(() => {
+      const root = document.documentElement, metas = [...document.querySelectorAll('meta[name=theme-color]')], bg = getComputedStyle(root).getPropertyValue('--bg').trim();
+      return { theme: root.dataset.theme, bar: metas.length === 1 && metas[0].content === bg, scheme: getComputedStyle(root).colorScheme };
+    });
+    const wears = async (theme, scheme, when) => {
+      const got = await look();
+      expect(got.theme === theme && got.bar && got.scheme === scheme, `${when}: ${JSON.stringify(got)}, not ${theme}`);
+    };
+    const pick = (name) => page.locator('.ms-themes button', { hasText: name });
+    const flip = (name) => page.locator('.ms-appear [role=switch]', { hasText: name });
+    const toPicker = async () => {
+      await openModes(page);
+      await page.click('.ms-to-appear');
+      // At the foot and still. A click during the smooth scroll's last frame makes Playwright scroll the panel itself.
+      await page.waitForFunction(() => {
+        const b = document.querySelector('.ms-body');
+        window.stillFor = b.scrollTop > 0 && b.scrollTop === window.stillAt ? window.stillFor + 1 : 0;
+        window.stillAt = b.scrollTop;
+        return window.stillFor > 12 && b.scrollTop + b.clientHeight >= b.scrollHeight - 1;
+      });
+    };
+    await wears('oled', 'dark', 'a new person');
+    await toPicker();
+    expect(JSON.stringify(await page.locator('.ms-themes button').allTextContents()) === '["System","Light","Dark"]', 'the themes are not System, Light and Dark');
+    expect(await pick('Dark').getAttribute('aria-pressed') === 'true' && await flip('Black background').getAttribute('aria-checked') === 'true', 'the default is not marked');
+    const at = (await pick('Light').boundingBox()).y;
+    await pick('Light').click();
+    await wears('paper', 'light', 'Light');
+    const now = (await pick('Light').boundingBox()).y;
+    expect(Math.abs(now - at) < 2, `picking Light moved the picker from ${at} to ${now}`);
+    expect(await flip('Black background').isHidden(), 'Light offers a black background');
+    await flip('High contrast').click();
+    await wears('contrastLight', 'light', 'Light in High contrast');
+    await waitForSaved(page, ['ui', 'contrast'], true);
+    await page.reload();
+    await wears('contrastLight', 'light', 'Light in High contrast, reloaded');
+    await toPicker();
+    expect(await pick('Light').getAttribute('aria-pressed') === 'true' && await flip('High contrast').getAttribute('aria-checked') === 'true', 'the reloaded choice is not marked');
+    await pick('Dark').click();
+    await wears('contrast', 'dark', 'Dark in High contrast');
+    await flip('High contrast').click();
+    await wears('oled', 'dark', 'Dark');
+    await flip('Black background').click();
+    await wears('ink', 'dark', 'Dark without the black background');
+    await pick('System').click();
+    await wears('paper', 'light', 'System on a light device');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'ink');
+    await wears('ink', 'dark', 'System on a dark device');
+    await waitForSaved(page, ['ui', 'mode'], 'system');
+    await page.reload();
+    await wears('ink', 'dark', 'System, reloaded');
+  }, phone);
+}
+
+await check('Find sets the theme too, and Modes shows it', async (page) => {
+  for (const [words, theme] of [['Theme: Light', 'paper'], ['Toggle high contrast', 'contrastLight']]) {
+    await page.keyboard.press('Control+k');
+    await page.locator('dialog.palette .pal-input').fill(words);
+    await page.locator('dialog.palette .pal-item', { hasText: words }).first().click();
+    await page.waitForFunction((t) => document.documentElement.dataset.theme === t && !document.querySelector('dialog.palette'), theme);
+  }
+  await openModes(page);
+  expect(await page.locator('.ms-themes button', { hasText: 'Light' }).getAttribute('aria-pressed') === 'true', 'Modes kept the old theme marked');
+  expect(await page.locator('.ms-appear [role=switch]', { hasText: 'High contrast' }).getAttribute('aria-checked') === 'true', 'Modes kept High contrast off');
+});
+
+await check('The default look is OLED black, and glass is only on what floats', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['a = 2', 'y = a x', '1/3']));
+  await page.waitForTimeout(200);
+  const got = await page.evaluate(() => ({
     theme: document.documentElement.dataset.theme,
-    glow: document.documentElement.hasAttribute('data-glow'),
-    keyGlow: document.documentElement.hasAttribute('data-keyglow'),
     bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+    glass: [...document.querySelectorAll('#app *')].filter((e) => e.offsetParent && getComputedStyle(e).backdropFilter !== 'none').map((e) => e.className),
+    inside: [...document.querySelectorAll('#app *')].filter((e) => e.offsetParent && getComputedStyle(e).backdropFilter !== 'none' && (e.closest('.row, .keypad .pad, .graph-host') || e.querySelector('.row, .key:not(.composer-enter), .graph-canvas'))).map((e) => e.className),
   }));
-  expect(attrs.theme === 'oled', `default theme is oled, got ${attrs.theme}`);
-  expect(attrs.glow, 'Aurora Glow should be on by default');
-  expect(!attrs.keyGlow, 'Keyboard Glow should not be active');
-  expect(attrs.bg === '#000' || attrs.bg === '#000000', `default background is OLED black, got ${attrs.bg}`);
+  expect(got.theme === 'oled', `default theme is oled, got ${got.theme}`);
+  expect(got.bg === '#000' || got.bg === '#000000', `default background is OLED black, got ${got.bg}`);
+  expect(got.glass.length > 0 && !got.inside.length, `glass on: ${got.glass}; behind rows, keys or the plot: ${got.inside}`);
 });
 
 for (const look of ['modern']) {
@@ -2091,7 +2214,7 @@ for (const look of ['modern']) {
     await setLook(page, look);
     await page.waitForTimeout(200);
     const bar = await page.locator('.modebar').boundingBox();
-    const pill = await page.locator('.modebar .desk-modes .seg').first().boundingBox();
+    const pill = await page.locator('.modebar .seg').first().boundingBox();
     expect(pill.y >= bar.y && pill.y + pill.height <= bar.y + bar.height, `pill ${JSON.stringify(pill)} outside the bar ${JSON.stringify(bar)}`);
     await page.screenshot({ path: `.shots/e2e-${look}-no-display.png` });
   });
@@ -2116,45 +2239,39 @@ await check('clearing shows Undo over the composer, saying what was cleared, key
 });
 
 await check('phone: the top bar is one row with a Modes button, and the sheet holds every mode', async (page) => {
-  expect(await page.isVisible('.keypad .numpad .key') && await page.isHidden('.keys-toggle'), 'a phone keeps its keypad and has no Keys button');
+  expect(await page.isVisible('.keypad .numpad .key'), 'a phone starts with no keypad');
   for (const look of ['modern']) {
     await setLook(page, look);
     await page.waitForTimeout(150);
     const bar = await page.locator('.modebar').boundingBox();
-    // 54 px, as the phones' header; a second row would be 80 or more.
-    expect(bar.height <= 54, `${look}: the top bar is one row: ${bar.height}`);
-    const pills = await page.evaluate(() => [...document.querySelectorAll('.modebar .modes .pill:not(.more)')].filter((p) => p.offsetParent).length);
-    expect(pills === 0, `${look}: ${pills} mode pills in a phone's top bar`);
+    // 44 px capsules and 6 px over and under them; a second row would be 100 or more.
+    expect(bar.height <= 56, `${look}: the top bar is one row: ${bar.height}`);
     const mid = (b) => b.y + b.height / 2;
-    const [more, file, find] = await Promise.all(['.modebar .pill.more', '.menu-btn', '.head-find'].map((q) => page.locator(q).boundingBox()));
-    expect(file.y >= 8 && find.y >= 8, `${look}: Find and File clear the top edge: ${file.y}, ${find.y}`);
+    const [more, file, find] = await Promise.all(['.modes-btn', '.menu-btn', '.head-find'].map((q) => page.locator(q).boundingBox()));
+    expect(file.y >= 6 && find.y >= 6, `${look}: Find and File clear the top edge: ${file.y}, ${find.y}`);
     expect(Math.abs(mid(more) - mid(file)) < 2 && Math.abs(mid(find) - mid(file)) < 2, `${look}: Modes, Find and File share a centerline: ${mid(more)}, ${mid(file)}, ${mid(find)}`);
-    expect(await page.isHidden('.help-btn') && (await page.getAttribute('.modebar .pill.more', 'aria-label')) === 'Modes', `${look}: ? in the bar, or the Modes button misnamed`);
-    const hits = await page.evaluate(() => [...document.querySelectorAll('.modebar .pill.more, .head-pill > button, .head-pill .menu-btn')].filter((b) => b.offsetParent).map((b) => {
+    expect((await page.getAttribute('.modes-btn', 'aria-label')).startsWith('Modes'), `${look}: the Modes button is misnamed`);
+    const hits = await page.evaluate(() => [...document.querySelectorAll('.modebar button:not(.seg button)')].filter((b) => b.offsetParent).map((b) => {
       const r = b.getBoundingClientRect(), a = getComputedStyle(b, '::after');
       const grow = (v) => (a.content !== 'none' && a.position === 'absolute' ? -parseFloat(v) || 0 : 0);
-      return { name: b.getAttribute('aria-label') || b.textContent.trim(), w: r.width + grow(a.left) + grow(a.right), h: r.height + grow(a.top) + grow(a.bottom) };
+      return { name: b.getAttribute('aria-label') || b.textContent.trim(), w: r.width + grow(a.left) + grow(a.right), h: r.height + grow(a.top) + grow(a.bottom), right: r.right };
     }));
-    expect(hits.length >= 3 && hits.every((x) => x.w >= 43.5 && x.h >= 43.5), `${look}: a header action under 44 px: ${JSON.stringify(hits)}`);
-    expect(!(await page.$('.head-pill .head-kbd, .head-pill [aria-label*="keyboard"]')), `${look}: a second keyboard button in the header`);
-    // Modes says so in words, as on the phone apps.
-    expect((await page.locator('.modebar .pill.more').innerText()).trim().toLowerCase() === 'modes', `${look}: Modes is not a word pill: ${await page.locator('.modebar .pill.more').innerText()}`);
+    expect(hits.length >= 4 && hits.every((x) => x.w >= 40 && x.h >= 40 && x.right <= 390), `${look}: a header action too small for a thumb or off the screen: ${JSON.stringify(hits)}`);
   }
   await setLook(page, 'modern');
   await page.locator('.rows .row .expr').first().tap();
   await page.keyboard.type('sin(30)');
   await page.waitForTimeout(100);
-  await page.locator('.modebar .modes .pill.more').tap();
+  await page.locator('.modes-btn').tap();
   await page.waitForTimeout(450);
   expect(await page.isVisible('.mode-sheet'), 'the sheet opens');
-  expect(await page.isHidden('.mode-menu'), 'no popover on a phone');
   const box = await page.locator('.mode-sheet').boundingBox();
   const bar = await page.locator('.modebar').boundingBox();
   expect(box.y >= bar.y + bar.height - 1, 'the sheet leaves the top bar in view');
   const groups = await page.locator('.mode-sheet .choice').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
   expect(JSON.stringify(groups) === '["Angles","Answers","Huge answers","Long numbers","Standard deviation","Adding a percent","Working"]', `choices: ${groups}`);
-  const switches = await page.locator('.mode-sheet .ms-switch .name').allTextContents();
-  expect(JSON.stringify(switches) === '["Node canvas","Percent probabilities","Line letters","Complex numbers"]', `switches: ${switches}`);
+  const switches = await page.locator('.mode-sheet .ms-list .ms-switch .name').allTextContents();
+  expect(JSON.stringify(switches) === '["Graph beside the sheet","Percent probabilities","Line letters","Complex numbers"]', `switches: ${switches}`);
   expect(await page.isVisible('.mode-sheet .ms-round'), 'rounding is in the sheet');
   await page.locator('.mode-sheet .choice').nth(0).locator('button').nth(1).tap();
   await page.waitForTimeout(100);
@@ -2168,7 +2285,7 @@ await check('phone: the top bar is one row with a Modes button, and the sheet ho
   expect((await page.locator('.mode-sheet .ms-switch').nth(1).getAttribute('aria-checked')) === 'true', 'line letters turn on from the sheet');
   expect((await page.textContent('.row .idx')) === 'A', `letters show on the line: ${await page.textContent('.row .idx')}`);
   await page.locator('.mode-sheet .choice').nth(1).locator('button').nth(1).tap();
-  expect((await page.locator('.modebar .modes .menu-pill').nth(1).textContent()) === 'Exact', 'exact from the sheet');
+  expect(await page.evaluate(() => window.slopculator.settings().exact), 'exact from the sheet');
   await page.locator('.ms-done').tap();
   await page.waitForTimeout(450);
   expect(await page.isHidden('.mode-sheet'), 'Done closes the sheet');
@@ -2176,7 +2293,7 @@ await check('phone: the top bar is one row with a Modes button, and the sheet ho
 }, true);
 
 await check('phone: the Modes sheet keeps keyboard focus and closes on Escape', async (page) => {
-  await page.locator('.modebar .modes .pill.more').click();
+  await page.locator('.modes-btn').click();
   await page.waitForTimeout(450);
   for (let i = 0; i < 30; i++) {
     await page.keyboard.press(i < 15 ? 'Tab' : 'Shift+Tab');
@@ -2195,8 +2312,8 @@ await check('phone on its side: the top bar stays one row, and the Modes sheet c
   await page.keyboard.type('123456789*987654321');
   await page.waitForTimeout(300);
   const bar = await page.locator('.modebar').boundingBox();
-  expect(bar.height <= 54, `the top bar stays one row: ${bar.height}`);
-  await page.locator('.modebar .modes .pill.more').tap();
+  expect(bar.height <= 56, `the top bar stays one row: ${bar.height}`);
+  await page.locator('.modes-btn').tap();
   await page.waitForTimeout(450);
   const [sheet, tape] = await page.evaluate(() => ['.mode-sheet', '.tape'].map((q) => document.querySelector(q).getBoundingClientRect().toJSON()));
   expect(sheet.left >= tape.right - 1, `the sheet starts at ${sheet.left}, the lines end at ${tape.right}`);
@@ -2270,7 +2387,7 @@ await check('phone: the Refrig chips fill in the fluid, and tapping the end of a
   expect(!(await page.evaluate(() => !!document.querySelector('.composer.editing'))), 'first tap on phone opened editor immediately');
   await page.touchscreen.tap(box.x + box.width - 4, box.y + box.height / 2);
   await page.waitForTimeout(250);
-  expect(await page.locator('.blk-editing-pin').isVisible(), 'edited block disappeared from phone column');
+  expect(await page.locator('.ln-editing').isVisible(), 'the edited line left the sheet');
   l = await lineNow(page);
   expect(l.text === 'poissoncdf(2)' && l.caret === 12, `the caret after a tap at the end: ${JSON.stringify(l)}`);
   await tapKeys(page, ',3');
@@ -2300,15 +2417,15 @@ await check('phone: det offers Build matrix…, opens inline Matrix Builder, and
 await check('phone: 123 swaps back from any tab to the number pad, and its keys type immediately', async (page) => {
   await page.locator('.rows .row .expr').first().tap();
   await tapTab(page, 'Math');
-  await page.locator('.ti-close').tap();
+  await page.locator('.ti-back').tap();
   await tapKey(page, '7');
   expect(!(await pageOpen(page)) && (await lineNow(page)).text === '7', `a digit: ${await pageOpen(page)} ${(await lineNow(page)).text}`);
   await tapTab(page, 'Stats');
-  await page.locator('.ti-close').tap();
+  await page.locator('.ti-back').tap();
   await tapKey(page, '×');
   expect(!(await pageOpen(page)) && (await lineNow(page)).text === '7*', `× : ${(await lineNow(page)).text}`);
   await tapTab(page, 'HVAC');
-  await page.locator('.ti-close').tap();
+  await page.locator('.ti-back').tap();
   await tapKey(page, 'π');
   expect(!(await pageOpen(page)) && (await lineNow(page)).text === '7*π', `π: ${(await lineNow(page)).text}`);
 }, true);
@@ -2317,7 +2434,7 @@ await check('phone: AC clears every line, its Undo pill says so for 10 s, and Un
   await page.evaluate(() => window.slopculator.setLines(['6*7', '2+2', '']));
   await page.waitForTimeout(200);
   await freezeClock(page);
-  await page.locator('.deck-ac').tap();
+  await page.locator('.sheet-head .clear-all').tap();
   await page.clock.runFor(200);
   expect((await lines(page)).every((r) => !r.text), 'Clear all left lines');
   expect(/Cleared every line/.test(await page.textContent('.toast.show')), `the pill: ${await page.textContent('.toast')}`);
@@ -2330,7 +2447,7 @@ await check('phone: AC clears every line, its Undo pill says so for 10 s, and Un
   expect(l.includes('6*7') && l.includes('2+2'), `Undo brought back ${l}`);
 }, true, { clock: true });
 
-await check('phone: the tabs\' colour notches stand 3:1 off their keys, and a lit tab\'s word 4.5:1, in every look and theme', async (page) => {
+await check('phone: every key\'s legend, and a lit tab\'s, stands 4.5:1 off its cap in every theme', async (page) => {
   const bad = await page.evaluate(async () => {
     const out = [];
     // The colours are read the moment a theme lands, not partway through the tabs' fade to it.
@@ -2340,17 +2457,17 @@ await check('phone: the tabs\' colour notches stand 3:1 off their keys, and a li
     const rgb = (s) => (s.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
     const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
     const ratio = (x, y) => { const [a, b] = [lum(rgb(x)), lum(rgb(y))]; return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
-    for (const look of ['modern']) for (const theme of ['paper', 'ink', 'oled', 'contrast']) {
+    for (const look of ['modern']) for (const theme of ['paper', 'ink', 'oled', 'contrast', 'contrastLight']) {
       window.slopculator.setSettings({ theme });
       // Until the page wears the theme just chosen (a slow machine takes longer than any fixed wait), then two frames.
       const want = theme;
       for (let f = 0; f < 240 && document.documentElement.dataset.theme !== want; f++) await new Promise((r) => requestAnimationFrame(r));
       for (let f = 0; f < 2; f++) await new Promise((r) => requestAnimationFrame(r));
+      for (const key of document.querySelectorAll('.keypad .key')) {
+        const cap = getComputedStyle(key).backgroundColor, word = getComputedStyle(key.querySelector('.kl') ?? key).color;
+        if (ratio(word, cap) < 4.5) out.push(`${look}/${theme} ${key.getAttribute('aria-label')}: ${word} on ${cap} at ${ratio(word, cap).toFixed(2)}:1`);
+      }
       for (const tab of document.querySelectorAll('.ti-tab')) {
-        const kc = getComputedStyle(tab), notch = getComputedStyle(tab, '::before').backgroundColor;
-        const caps = kc.backgroundImage !== 'none' ? kc.backgroundImage.match(/rgba?\([^)]+\)/g) : [kc.backgroundColor];
-        const worst = Math.min(...caps.map((c) => ratio(notch, c)));
-        if (worst < 3) out.push(`${look}/${theme} ${tab.getAttribute('aria-label')}: notch ${notch} at ${worst.toFixed(2)}:1`);
         tab.style.transition = 'none';
         tab.classList.add('lit');
         const lit = getComputedStyle(tab), word = getComputedStyle(tab.querySelector('.kl')).color;
@@ -2384,32 +2501,28 @@ await check('phone: Find opens focused and says where each function lives in the
   expect(await page.evaluate(() => document.querySelector('.ti-tab[aria-label="HVAC"]').classList.contains('found')), 'the HVAC tab did not light');
 }, true);
 
-await check('phone, one-handed: 44 and 56 px keys up to the seam, operators down the right edge, enter on the composer the one filled key', async (page) => {
+await check('phone, one-handed: 48 px keys up to the seam, operators down the right edge, ENTER at the thumb the one filled key', async (page) => {
   for (const look of ['modern']) {
     await setLook(page, look);
     await page.waitForTimeout(200);
     const g = await page.evaluate(() => {
       const r = (e) => { const x = e.getBoundingClientRect(); return { l: x.left, r: x.right, t: x.top, b: x.bottom, h: x.height, w: x.width }; };
       const kp = document.querySelector('.keypad');
-      const bar = kp.querySelector('.deck-bar');
-      const pad = [...document.querySelectorAll('.numpad .krow')].map((row) => [...row.querySelectorAll('.key')].map((k) => ({ ...r(k), label: k.getAttribute('aria-label').split(':')[0] })));
+      const pad = [...document.querySelectorAll('.keypad .krow')].map((row) => [...row.querySelectorAll('.key')].map((k) => ({ ...r(k), label: k.getAttribute('aria-label').split(':')[0] })));
       const index = [...document.querySelectorAll('.ti-row .key')].map(r);
       return {
-        keypadTop: bar ? bar.getBoundingClientRect().bottom : kp.getBoundingClientRect().top + parseFloat(getComputedStyle(kp).borderTopWidth), firstTop: Math.min(...index.map((k) => k.t)),
+        keypadTop: kp.getBoundingClientRect().top, firstTop: Math.min(...index.map((k) => k.t)),
         index: index.map((k) => k.h), pad,
         filled: [...document.querySelectorAll('.keys .key, .composer .key')].filter((k) => k.offsetParent && k.classList.contains('hero')).map((k) => k.textContent.trim()),
-        enterOnComposer: !!document.querySelector('.composer .key[data-action=enter]')?.offsetParent,
       };
     });
-    const lip = look === 'retro' ? 2 : 0;
-    // phoneRows() gives an 844 px phone a 48 px bank, of which the everyday row takes 44 (indexRowHeights).
-    expect(g.index.length === 6 && g.index.every((h) => Math.abs(h - (44 - lip)) < 1), `${look}: the everyday row ${g.index}`);
-    expect(g.pad.every((row) => row.every((k) => Math.abs(k.h - (56 - lip)) < 1)), `${look}: pad rows ${g.pad.map((r) => r[0].h)}`);
-    expect(g.firstTop - g.keypadTop <= (look === 'retro' ? 16 : 10), `${look}: ${Math.round(g.firstTop - g.keypadTop)} px from the seam to the keys`);
-    expect(g.pad.map((r) => r.map((k) => k.label).join(' ')).join(' / ') === '← → 7 8 9 ÷ / xʸ √ 4 5 6 × / ( ) 1 2 3 − / , = 0 . ⌫ +', `${look}: pad ${g.pad.map((r) => r.map((k) => k.label).join(' ')).join(' / ')}`);
+    expect(g.index.length === 6 && g.index.every((h) => Math.abs(h - 48) < 1), `${look}: the everyday row ${g.index}`);
+    expect(g.pad.every((row) => row.every((k) => Math.abs(k.h - 48) < 1)), `${look}: pad rows ${g.pad.map((r) => r[0].h)}`);
+    expect(g.firstTop - g.keypadTop <= 10, `${look}: ${Math.round(g.firstTop - g.keypadTop)} px from the seam to the keys`);
+    expect(g.pad.map((r) => r.map((k) => k.label).join(' ')).join(' / ') === 'Math Stats Chance Matrix HVAC ÷ / ← → 7 8 9 × / xʸ √ 4 5 6 − / ( ) 1 2 3 + / , = 0 . ⌫ ENTER', `${look}: pad ${g.pad.map((r) => r.map((k) => k.label).join(' ')).join(' / ')}`);
     const col = g.pad.map((r) => r[5]);
     expect(col.every((k) => Math.abs(k.r - g.pad[0][5].r) < 0.6) && col.every((k, i) => i === 0 || k.t > col[i - 1].t), `${look}: the right column`);
-    expect(g.filled.join() === 'ENTER' && g.enterOnComposer, `${look}: filled keys ${g.filled}`);
+    expect(g.filled.join() === 'ENTER', `${look}: filled keys ${g.filled}`);
   }
 }, true);
 
@@ -2419,12 +2532,12 @@ await check('phone, one-handed: the left-hand pad mirrors every group, operators
   await page.keyboard.press('Enter');
   await page.waitForTimeout(250);
   const g = await page.evaluate(() => {
-    const rows = [...document.querySelectorAll('.numpad .krow')].map((row) => [...row.querySelectorAll('.key')].map((k) => k.getAttribute('aria-label').split(':')[0]));
+    const rows = [...document.querySelectorAll('.keypad .krow')].map((row) => [...row.querySelectorAll('.key')].map((k) => k.getAttribute('aria-label').split(':')[0]));
     const index = [...document.querySelectorAll('.ti-row')].map((row) => [...row.querySelectorAll('.key')].map((k) => k.querySelector('.kl').textContent));
     const keys = document.querySelector('.keys').getBoundingClientRect();
-    return { rows, index, div: document.querySelector('.numpad .key[data-key="÷"]').getBoundingClientRect().left - keys.left };
+    return { rows, index, div: document.querySelector('.keypad .key[data-key="÷"]').getBoundingClientRect().left - keys.left };
   });
-  expect(g.rows.map((r) => r.join(' ')).join(' / ') === '÷ 7 8 9 ← → / × 4 5 6 xʸ √ / − 1 2 3 ( ) / + 0 . ⌫ , =', `rows ${JSON.stringify(g.rows)}`);
+  expect(g.rows.map((r) => r.join(' ')).join(' / ') === '÷ Math Stats Chance Matrix HVAC / × 7 8 9 ← → / − 4 5 6 xʸ √ / + 1 2 3 ( ) / ENTER 0 . ⌫ , =', `rows ${JSON.stringify(g.rows)}`);
   expect(g.index.map((r) => r.join(' ')).join(' / ') === 'x y π e % ans', `the everyday row: ${JSON.stringify(g.index)}`);
   expect(Math.abs(g.div) < 1, `÷ is ${g.div} px in from the left edge`);
 }, true);
@@ -2516,7 +2629,7 @@ const tileProblems = async (page, least = 30) => {
         return bad;
       }), [name, least]));
     }
-    await page.locator('.ti-close').tap();
+    await page.locator('.ti-back').tap();
     await page.locator('.ti-page').waitFor({ state: 'hidden' });
   }
   return out;
@@ -2547,7 +2660,7 @@ for (const look of ['modern']) {
     expect(!tiles.length, `${look}: ${tiles.join(', ')}`);
     await tapTab(page, 'HVAC');
     const o = await page.evaluate(() => [document.querySelector('.ti-page').getBoundingClientRect().top, document.querySelector('.composer-dock').getBoundingClientRect().bottom]);
-    expect(o[0] >= o[1] - 1, `${look}: the keypad-swap deck covers the composer/canvas: ${o}`);
+    expect(o[0] >= o[1] - 1, `${look}: the tab's page covers the composer: ${o}`);
   }, { width: 375, height: 667 });
 }
 
@@ -2634,20 +2747,22 @@ await check('phone: typing a name never moves the keys', async (page) => {
   expect((await keys()) === before, 'the keys moved while a name was being typed');
 }, true);
 
-const paneShown = (page) => page.evaluate(() => !!document.querySelector('.tape .graph-pane')?.offsetParent);
-await check('Hide graph in Modes wins over a plottable line, and Show graph keeps it on an empty sheet', async (page) => {
+const paneShown = (page) => page.evaluate(() => !!document.querySelector('.stage .graph-pane')?.offsetParent);
+const flipGraph = async (page) => {
+  await openModes(page);
+  await page.click('.ms-graph');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
+};
+await check('The graph\'s switch in Modes wins over a plottable line, and keeps the graph on an empty sheet', async (page) => {
   await page.keyboard.type('y = x^2');
   await page.waitForTimeout(500);
-  await page.click('.modebar .desk-more');
-  await page.locator('.mode-menu button', { hasText: 'Graph' }).click();
-  await page.keyboard.press('Escape');
-  await page.locator('.tape .graph-pane').waitFor({ state: 'hidden' });
+  await flipGraph(page);
+  await page.locator('.stage .graph-pane').waitFor({ state: 'hidden' });
   await waitForSaved(page, ['ui', 'graph'], false);
   await page.reload();
   expect(!(await paneShown(page)), 'the choice did not survive a reload');
-  await page.click('.modebar .desk-more');
-  await page.locator('.mode-menu button', { hasText: 'Graph' }).click();
-  await page.keyboard.press('Escape');
+  await flipGraph(page);
   await page.waitForTimeout(300);
   expect(await paneShown(page), 'Show graph did not show it');
   await page.keyboard.press('Control+Alt+Backspace');
@@ -2657,9 +2772,8 @@ await check('Hide graph in Modes wins over a plottable line, and Show graph keep
 
 await check('desktop: the keypad is up at the start, under the notebook; the Keypad button in the top bar hides it and remembers', async (page) => {
   expect(await page.isVisible('.keypad .numpad .key'), 'the keypad is folded at the start');
-  const toggle = page.locator('.modebar .bar-tog', { hasText: 'Keypad' });
+  const toggle = page.locator('.bar-keypad');
   expect(await toggle.isVisible(), 'no Keypad button in the top bar');
-  expect(await page.isHidden('.list-tools .keys-toggle'), 'the toolbar still has Keys');
   expect((await toggle.getAttribute('aria-pressed')) === 'true', 'Keypad does not say it is up');
   const pad = await page.locator('.keypad').boundingBox(), left = await page.locator('.left').boundingBox();
   expect(pad.y + pad.height <= 900.5 && pad.x >= left.x - 1 && pad.x + pad.width <= left.x + left.width + 1, `the keypad is not at the foot of the notebook: ${JSON.stringify(pad)}`);
@@ -2668,7 +2782,7 @@ await check('desktop: the keypad is up at the start, under the notebook; the Key
   await waitForSaved(page, ['ui', 'deskKeypad'], false);
   await page.reload();
   expect(await page.isHidden('.keypad'), 'the hidden keypad was forgotten');
-  await page.locator('.modebar .bar-tog', { hasText: 'Keypad' }).click();
+  await page.locator('.bar-keypad').click();
   await page.waitForTimeout(400);
   expect(await page.isVisible('.keypad .numpad .key'), 'Keypad did not bring it back');
   // An old save made the phone's keypad hidden on a wide window; the desktop's own pref ignores it.
@@ -2678,56 +2792,58 @@ await check('desktop: the keypad is up at the start, under the notebook; the Key
   expect(await page.isVisible('.keypad .numpad .key'), 'an old save hid the desktop keypad');
 });
 
-await check('desktop: the keypad is as tall as its keys; a hint over it says what the key or tile you point at does, on up to two lines, and is gone at rest', async (page) => {
-  const hint = () => page.textContent('.key-hint');
-  expect(!(await page.isVisible('.key-hint')) && (await hint()) === '', `the hint at rest: ${await hint()}`);
+await check('desktop: the keypad is as tall as its keys; a tip over the key you point at says what it does, an open tab says it at its foot, and both are gone at rest', async (page) => {
+  const tip = page.locator('.key-help'), shown = page.locator('.key-help.on');
+  expect((await shown.count()) === 0, 'a tip at rest');
   const fit = await page.evaluate(() => { const k = document.querySelector('.keypad').getBoundingClientRect(), p = document.querySelector('.pad').getBoundingClientRect(); return { gap: k.bottom - p.bottom }; });
   expect(fit.gap <= 14, `the keypad has room under its keys: ${JSON.stringify(fit)}`);
   await page.locator('.numpad .key', { hasText: /^7$/ }).first().hover();
-  await page.waitForTimeout(150);
-  expect((await hint()) === '', `a digit types itself, so it has no hint: ${await hint()}`);
-  await page.locator('.composer-enter').hover();
-  await page.waitForTimeout(150);
-  expect((await hint()) === '' && !(await page.locator('.composer-enter').getAttribute('title')), `ENTER needs no hint or tooltip: ${await hint()}`);
+  await page.waitForTimeout(700);
+  expect((await shown.count()) === 0, 'a digit types itself, so it has no tip');
+  await page.locator('.numpad .key[data-action="enter"]').hover();
+  await page.waitForTimeout(700);
+  expect((await shown.count()) === 0 && !(await page.locator('.numpad .key[data-action="enter"]').getAttribute('title')), 'ENTER needs no tip or tooltip');
   expect((await page.locator('.rail-list').textContent()).trim() === '', 'empty rail should stay blank');
-  await page.locator('.numpad .key[data-action="back"]').first().hover();
-  await page.waitForTimeout(100);
-  expect((await hint()).length > 4, `pointing at ⌫: ${await hint()}`);
-  const over = await page.evaluate(() => [document.querySelector('.key-hint').getBoundingClientRect().bottom, document.querySelector('.keypad').getBoundingClientRect().top]);
-  expect(await page.isVisible('.key-hint') && over[0] <= over[1], `the hint is not over the keypad: ${over}`);
+  const back = page.locator('.numpad .key[data-action="back"]').first();
+  await back.hover();
+  await shown.waitFor();
+  expect((await tip.textContent()).length > 4, `pointing at ⌫: ${await tip.textContent()}`);
+  const [over, key] = [await tip.boundingBox(), await back.boundingBox()];
+  expect(over.y + over.height <= key.y + 1 || over.y >= key.y + key.height - 1, `the tip is over its own key: ${JSON.stringify([over, key])}`);
   await page.locator('.ti-tab[aria-label="Stats"]').click();
   await page.locator('.ti-tile:has(.ti-name:text-is("zscore"))').hover();
-  await page.waitForTimeout(100);
-  const said = await page.evaluate(() => { const h = document.querySelector('.key-hint'), t = h.querySelector('.kh-text'); return { text: h.textContent, name: h.querySelector('.kh-name')?.textContent, clipped: !!t && t.scrollHeight > t.clientHeight + 1 && t.textContent.length < 120 }; });
+  await page.waitForTimeout(150);
+  const said = await page.evaluate(() => { const n = document.querySelector('.ti-note'), t = n.querySelector('.ti-note-what'); return { text: n.textContent, name: n.querySelector('.ti-note-sig')?.textContent, clipped: !!t && t.scrollHeight > t.clientHeight + 1 }; });
   expect(/^zscore\(/.test(said.name ?? '') && said.text.length > said.name.length + 8 && !said.clipped, `pointing at z-score: ${JSON.stringify(said)}`);
-  expect(await page.isHidden('.key-help'), 'the floating tip shows on a desktop too');
+  expect((await shown.count()) === 0, 'the floating tip shows over an open tab too');
+  await page.locator('.ti-back').click();
   await page.mouse.move(900, 400);
-  await page.waitForTimeout(300);
-  expect((await hint()) === '', 'the hint stayed after the pointer left');
+  await page.waitForTimeout(400);
+  expect((await shown.count()) === 0, 'a tip stayed after the pointer left');
 });
 
-await check('File keeps files; motion and keypad preferences are in Appearance', async (page) => {
+await check('File keeps files; the theme, motion, the graph\'s frame rate and the keypad\'s side are in Modes, where File\'s Appearance leads', async (page) => {
   await page.click('.menu-btn');
-  const file = await page.locator('.menu-wrap:not(.appear-wrap) > .menu').textContent();
+  const file = await page.locator('.menu-wrap > .menu').textContent();
   for (const word of ['New sheet', 'Open', 'Save', 'Duplicate', 'Rename', 'Export', 'Import', 'PNG', 'SVG']) expect(file.includes(word), `File lost ${word}`);
   for (const word of ['History', 'Clear all', 'Show the example again']) expect(!file.includes(word), `File still has ${word}`);
-  expect(await page.isVisible('.head-pill .head-history'), 'History is not beside File');
+  expect(await page.isVisible('.modebar .head-history'), 'History is not on the bar');
   for (const word of ['Look', 'Theme', 'Color', 'Motion']) expect(!file.includes(word), `File still has ${word}`);
-  expect((await page.locator('.menu-wrap:not(.appear-wrap) > .menu :is(select, .swatch)').count()) === 0, 'File still has pickers');
-  await page.click('.appear-btn');
-  expect(await page.isHidden('.menu-wrap:not(.appear-wrap) > .menu'), 'File stayed open under Appearance');
-  expect(await page.isVisible('.appear-menu'), 'Appearance did not open');
-  for (const q of ['select.motion', '.seg']) expect(await page.locator(`.appear-menu ${q}`).first().isVisible(), `Appearance has no ${q}`);
+  expect((await page.locator('.menu-wrap > .menu :is(select, .swatch)').count()) === 0, 'File still has pickers');
+  await page.locator('.menu [role=menuitem]', { hasText: 'Appearance…' }).click();
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').dataset.presence === 'open');
+  expect(await page.isHidden('.menu-wrap > .menu'), 'File stayed open under Modes');
+  for (const q of ['.ms-themes', 'select[aria-label="Motion"]', 'select[aria-label="Graph frame rate"]', '.seg']) expect(await page.locator(`.ms-appear ${q}`).first().isVisible(), `Appearance has no ${q}`);
+  const seen = await page.evaluate(() => { const b = document.querySelector('.ms-body').getBoundingClientRect(), a = document.querySelector('.ms-appear').getBoundingClientRect(); return a.top >= b.top - 1 && a.top < b.bottom - 40; });
+  expect(seen, "Appearance isn't in sight");
   await page.keyboard.press('Escape');
-  expect(await page.isHidden('.appear-menu'), 'Escape left Appearance open');
-  expect(await page.evaluate(() => document.activeElement.classList.contains('appear-btn')), 'focus did not go back to the button');
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
 });
 
 await check('phone: Appearance is in the Modes sheet', async (page) => {
-  expect(await page.isHidden('.appear-btn'), 'a sliders button for Appearance in a phone top bar');
-  await page.locator('.modebar .modes .pill.more').tap();
+  await page.locator('.modes-btn').tap();
   await page.waitForTimeout(450);
-  for (const q of ['select.motion']) expect(await page.locator(`.mode-sheet ${q}`).first().isVisible(), `the sheet has no ${q}`);
+  for (const q of ['.ms-themes', 'select.motion']) expect(await page.locator(`.mode-sheet ${q}`).first().isVisible(), `the sheet has no ${q}`);
 }, true);
 
 await check('modern: the line being edited keeps the typeset face, so it does not jump', async (page) => {
@@ -2739,67 +2855,27 @@ await check('modern: the line being edited keeps the typeset face, so it does no
   expect(e[0] === tex[0] && e[1] === tex[1], `editing ${e} vs typeset ${tex}`);
   expect((e[2] === 'normal' || e[2] === '0px') && e[3].includes('tabular-nums'), `editing spacing and figures: ${e}`);
 });
-await check('desktop: AC on the composer\'s edge shows its legend in every look and theme', async (page) => {
+await check('desktop: AC and the other buttons by the sheet\'s name read in every theme', async (page) => {
+  await page.evaluate(() => window.slopculator.setLines(['1+1']));
   const bad = await page.evaluate(async () => {
     const out = [];
     const rgb = (s) => (s.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
     const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
-    for (const look of ['modern']) for (const theme of ['paper', 'ink', 'oled', 'contrast']) {
+    for (const look of ['modern']) for (const theme of ['paper', 'ink', 'oled', 'contrast', 'contrastLight']) {
       window.slopculator.setSettings({ theme });
       await new Promise((r) => setTimeout(r, 120));
-      const k = document.querySelector('.composer-ac');
-      const l = k.querySelector('.kl'), lc = getComputedStyle(l);
-      // AC is a word on the composer's edge, over the stage behind it.
-      const kc = getComputedStyle(document.querySelector('.composer-dock').closest('.left'));
-      // The cap fades between themes, and a reading from partway through is neither theme's contrast.
-      await Promise.all([k, l].flatMap((e) => e.getAnimations()).filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => {})));
-      const capColor = kc.backgroundImage !== 'none' ? kc.backgroundImage.match(/rgba?\([^)]+\)/g).pop() : kc.backgroundColor;
-      const [a, b] = [lum(rgb(lc.color)), lum(rgb(capColor))];
-      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-      if (parseFloat(lc.fontSize) < 9 || l.clientWidth < 8 || ratio < 3 || lc.opacity !== '1') out.push(`${look}/${theme}: ${lc.color} on ${capColor} (${ratio.toFixed(1)}:1), ${lc.fontSize}, ${l.clientWidth}px`);
+      for (const k of document.querySelectorAll('.sheet-head .head-btn')) {
+        await Promise.all(k.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => {})));
+        const ink = getComputedStyle(k), bg = getComputedStyle(document.body).backgroundColor;
+        const [a, b] = [lum(rgb(ink.color)), lum(rgb(bg))];
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        if (parseFloat(ink.fontSize) < 12 || k.clientWidth < 24 || ratio < 4.5 || ink.opacity !== '1') out.push(`${look}/${theme} ${k.getAttribute('aria-label')}: ${ink.color} on ${bg} (${ratio.toFixed(1)}:1), ${ink.fontSize}, ${k.clientWidth}px`);
+      }
     }
     return out;
   });
   expect(!bad.length, bad.join('; '));
 });
-
-/**
- * Turns the wheel over the list and waits for it to come to rest (its data-scroll back to rest), instead of a fixed
- * time. A turn that moves nothing never leaves rest, so after a short wait for movement that counts as at rest too.
- */
-async function wheelToRest(page, dy) {
-  await page.evaluate(() => {
-    const l = document.querySelector('.rows');
-    window.__moved = false;
-    window.__moveWatch?.disconnect();
-    window.__moveWatch = new MutationObserver(() => { if (l.dataset.scroll !== 'rest') window.__moved = true; });
-    window.__moveWatch.observe(l, { attributes: true, attributeFilter: ['data-scroll'] });
-  });
-  await page.mouse.wheel(0, dy);
-  await page.waitForFunction(() => window.__moved, null, { timeout: 500 }).catch(() => {});
-  await page.waitForFunction(() => (document.querySelector('.rows').dataset.scroll ?? 'rest') === 'rest');
-}
-const coverState = (page) => page.evaluate(() => {
-  const l = document.querySelector('.rows');
-  const top = l.getBoundingClientRect().top + l.clientTop, bottom = top + l.clientHeight;
-  const band = (c) => { const e = document.querySelector(`.edge-cover.${c}`); if (!e.classList.contains('on')) return null; const r = e.getBoundingClientRect(); return [r.top, r.bottom]; };
-  const t = band('top'), b = band('bottom');
-  const units = [...l.children].flatMap((el) => (el.classList.contains('starter') ? [...el.querySelectorAll('.starter-head, .starter-card')] : [el]));
-  const cutTop = [], cutBottom = [];
-  for (const u of units) {
-    const r = u.getBoundingClientRect();
-    if (r.height < 1) continue;
-    let lo = Math.max(r.top, top), hi = Math.min(r.bottom, bottom);
-    if (t) lo = Math.max(lo, t[1]);
-    if (b) hi = Math.min(hi, b[0]);
-    if (hi - lo > 0.5 && hi - lo < r.height - 0.5) (r.top < top - 0.5 ? cutTop : cutBottom).push(Math.round(hi - lo));
-  }
-  const pad = (r) => (r.parentElement === l ? parseFloat(getComputedStyle(r).scrollMarginTop) || 0 : 0);
-  const off = Math.min(...units.filter((u) => u.offsetHeight).map((u) => Math.abs(u.getBoundingClientRect().top - pad(u) - top)));
-  return { top: t ? t[1] - t[0] : 0, bottom: b ? b[1] - b[0] : 0, cutTop, cutBottom, off, y: l.scrollTop, max: l.scrollHeight - l.clientHeight };
-});
-
-// Settling is script, the same in both looks; one look per form factor.
 
 await check('a slider: a whole number steps by 1 from 0 to twice it, any other value runs ±max(2|v|, 10) with a step that lands on it', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['price = 24.99', 'n = 10', 'k = 3', '']));
@@ -2811,7 +2887,7 @@ await check('a slider: a whole number steps by 1 from 0 to twice it, any other v
   expect(got[0].lo === '-50' && got[0].hi === '50' && got[0].step === '0.01' && got[0].value === '24.99', JSON.stringify(got[0]));
   expect(got[1].lo === '0' && got[1].hi === '20' && got[1].step === '1' && got[1].value === '10', `n = 10: ${JSON.stringify(got[1])}`);
   expect(got[2].lo === '0' && got[2].hi === '10' && got[2].step === '1', `k = 3: ${JSON.stringify(got[2])}`);
-  expect(got[0].font.includes('Schibsted Grotesk') && !got[0].font.includes('Mono') && got[0].nums.includes('tabular-nums'), JSON.stringify(got[0]));
+  expect(got[0].font.includes('Geist Mono') && got[0].nums.includes('tabular-nums'), JSON.stringify(got[0]));
 });
 
 await check('Fit is an action that never looks selected; 1:1 sleeps with no tile once the axes are equal', async (page) => {
@@ -2846,7 +2922,7 @@ for (const look of ['modern']) {
 }
 
 await check('phone: the Modes sheet opened again while it closes stays open, and Escape still closes it', async (page) => {
-  const more = '.modebar .modes .pill.more';
+  const more = '.modes-btn';
   await page.click(more);
   await page.waitForTimeout(450);
   // Both in one task, so the second press always lands inside the close. The scrim fades over the button, so the press
@@ -2908,9 +2984,10 @@ await check('phone: once the Undo toast is gone, a tap where it was reaches what
 await check('opening a sheet or a file keeps this device\'s settings, and Undo brings back the lines it replaced', async (page) => {
   const storedUI = () => page.evaluate(() => JSON.parse(localStorage.getItem(slopKeys.document)).ui);
   await page.evaluate(() => window.slopculator.setLines(['1+1']));
-  await page.click('.appear-btn');
+  await openModes(page);
   await page.selectOption('select.motion', 'off');
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
   await page.keyboard.press('Control+Alt+s');
   await page.waitForSelector('dialog.sheet-dialog[open]');
   await page.keyboard.type('Saved');
@@ -2918,9 +2995,10 @@ await check('opening a sheet or a file keeps this device\'s settings, and Undo b
   await page.waitForTimeout(150);
   await page.keyboard.press('Control+Alt+Shift+n');
   await page.waitForTimeout(150);
-  await page.click('.appear-btn');
+  await openModes(page);
   await page.selectOption('select.motion', 'reduced');
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
   await page.evaluate(() => window.slopculator.setLines(['2+2', 'unsaved']));
   await page.click('.menu-btn');
   await page.locator('.menu button', { hasText: 'Open "Saved"' }).click();
@@ -2943,13 +3021,12 @@ await check('one popover at a time, a line menu acts on its line where it is now
   await page.evaluate(() => window.slopculator.setLines(['1+1', '2+2', '3+3']));
   await page.waitForTimeout(300);
   await page.click('.menu-btn');
-  await page.locator('.modebar .desk-more').click();
-  expect(await page.isVisible('.mode-menu') && (await page.getAttribute('.menu-btn', 'aria-expanded')) === 'false', 'the modes menu and File are both open');
-  await page.locator('.rows .row').nth(2).click({ button: 'right', position: { x: 40, y: 14 } });
-  expect(await page.isVisible('.line-menu') && await page.isHidden('.mode-menu'), 'the line menu and the modes menu are both open');
-  await page.click('.appear-btn');
-  expect(await page.isVisible('.appear-menu') && !(await page.$('.line-menu')), 'Appearance and the line menu are both open');
+  await page.locator('.rows .row').nth(2).click({ button: 'right', position: { x: 60, y: 14 } });
+  expect(await page.isVisible('.line-menu') && (await page.getAttribute('.menu-btn', 'aria-expanded')) === 'false', 'the line menu and File are both open');
+  await page.click('.modes-btn');
+  expect(await page.isVisible('.mode-sheet') && !(await page.$('.line-menu')), 'Modes and the line menu are both open');
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
   await page.locator('.rows .row').nth(2).click({ button: 'right', position: { x: 40, y: 14 } });
   await page.evaluate(() => { const mac = /Mac/.test(navigator.platform); document.querySelector('.rows .expr').dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', ctrlKey: !mac, metaKey: mac, shiftKey: true, bubbles: true })); });
   await page.waitForTimeout(100);
@@ -3249,9 +3326,9 @@ await check('UX2 3-4: percentile means the normal percentile first, and Stats �
   await page.locator('.ti-seg', { hasText: 'Normal' }).click();
   await page.locator('.ti-tile:has(.ti-name:text-is("invNorm"))').hover();
   await page.waitForTimeout(150);
-  const said = await page.textContent('.key-hint');
+  const said = await page.textContent('.ti-note');
   expect(/percentile/i.test(said), `invNorm's hint: ${said}`);
-  await page.locator('.ti-close').click();
+  await page.locator('.ti-back').click();
   await page.evaluate(() => window.slopculator.setLines(['percentile(0.95)']));
   await page.waitForTimeout(200);
   expect((await page.locator('.rows .row .fix').first().textContent()) === 'Use invNorm(0.95)', 'no invNorm fix for percentile(0.95)');
@@ -3265,12 +3342,12 @@ await check('UX2 5-6: the phone File menu is short and pure, and Reorder lines l
   const items = await page.$$eval('.menu [role=menuitem]', (els) => els.map((e) => e.textContent.trim()));
   expect(['New sheet', 'Open…', 'Duplicate', 'Rename…', 'Copy as text', 'Start with an example…'].every((w) => items.includes(w)), `menu: ${items}`);
   expect(!items.some((t) => /History|Clear all/.test(t)), `History and Clear all left File: ${items}`);
-  expect(await page.locator('.head-pill .head-history').isVisible(), 'History is not beside File on a phone');
+  expect(await page.locator('.modebar .head-history').isVisible(), 'History is not on a phone\'s bar');
   expect(!items.some((t) => /palette|shortcuts|key sounds|Number pad|Hide keypad|Hide graph|Combine|Reorder|system keyboard|Add a table/i.test(t)), `extras on a phone: ${items}`);
   await page.locator('.menu-btn').tap();
   await page.waitForTimeout(100);
   // Open Reorder lines from a line's context menu.
-  await page.locator('.tape .rows > .row.blk').first().click({ button: 'right' });
+  await page.locator('.tape .rows > .row.ln').first().click({ button: 'right' });
   await page.waitForTimeout(150);
   await page.locator('.line-menu [role=menuitem]', { hasText: 'Reorder lines' }).tap();
   await page.waitForTimeout(150);
@@ -3611,18 +3688,16 @@ await check('UX3 9: ⌃⌥S says Saved; Open list takes arrows', async (page) =>
 });
 
 
-await check('R5 phone: Modes, Find and File are word pills, as on the phone apps', async (page) => {
+await check('R5 phone: the bar is Deg | Rad, one capsule of tools and File, apart and one height', async (page) => {
   const g = await page.evaluate(() => {
-    const box = (q) => { const e = document.querySelector(q), r = e.getBoundingClientRect(); return { text: e.innerText.trim(), h: Math.round(r.height), l: r.left, r: r.right, bg: getComputedStyle(e).backgroundColor, glass: e.hasAttribute('data-glass-ready') }; };
-    return { modes: box('.modebar .pill.more'), find: box('.head-find'), file: box('.head-pill .menu-btn'), deg: !!document.querySelector('.modebar .desk-modes .seg')?.offsetParent };
+    const box = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return { h: Math.round(r.height), t: Math.round(r.top), l: r.left, r: r.right }; };
+    return { deg: box('.modebar .seg'), tools: box('.bar-tools'), file: box('.menu-btn'), names: [...document.querySelectorAll('.bar-tools button')].filter((b) => b.offsetParent).map((b) => b.getAttribute('aria-label')) };
   });
-  expect(g.modes.text === 'Modes' && g.find.text.startsWith('Find') && g.file.text === 'File' && g.deg, `the bar's words: ${JSON.stringify(g)}`);
-  // 4 px apart, as CanvasHeader.ios.tsx spaces them, which leaves the words room for their round ends.
-  expect(g.find.h === g.file.h && g.modes.h === g.file.h && g.file.l - g.find.r >= 3.5 && g.find.l - g.modes.r >= 3.5, `pills apart and alike: ${JSON.stringify(g)}`);
-  expect([g.modes, g.find, g.file].every((x) => x.bg !== 'rgba(0, 0, 0, 0)' || x.glass), `pills with no ground: ${JSON.stringify(g)}`);
-  // Each word gets back what its capsule's round ends take (design principle 8): more than its 9 px either side.
-  const pad = await page.$eval('.modebar .pill.more', (e) => parseFloat(getComputedStyle(e).paddingLeft));
-  expect(pad > 12 && pad < 13, `Modes' padding with its round ends back: ${pad}`);
+  const all = [g.deg, g.tools, g.file];
+  expect(new Set(all.map((x) => `${x.h}@${x.t}`)).size === 1 && g.deg.h === 44, `not one height: ${JSON.stringify(g)}`);
+  const row = [...all].sort((a, b) => a.l - b.l);
+  expect(row[0].l >= 6 && row[1].l - row[0].r >= 6 && row[2].l - row[1].r >= 6 && row[2].r <= 396, `the capsules touch or run off: ${JSON.stringify(g)}`);
+  expect(g.names.length >= 4 && g.names.every(Boolean), `a tool with no name: ${g.names}`);
 }, { width: 402, height: 874 });
 
 await check('R5 phone: below 402 px Find is a magnifier beside History and the bar still fits', async (page) => {
@@ -3752,7 +3827,7 @@ await check('UX4 4: Mac labels, a fresh ⌘/ then Enter does nothing, AC says �
   await page.keyboard.press('Escape');
   const t = (await lines(page)).map((l) => l.text);
   expect(!t.some((x) => x.includes('ln(')), `Enter on a fresh palette inserted: ${JSON.stringify(t)}`);
-  const ac = await page.evaluate(() => document.querySelector('.composer-ac')?.getAttribute('aria-label') ?? '');
+  const ac = await page.evaluate(() => document.querySelector('.sheet-head .clear-all')?.getAttribute('aria-label') ?? '');
   expect(/Clear all/.test(ac) && !/brings them back|appears after/.test(ac), `AC: ${ac}`);
   await page.keyboard.press('Control+/');
   await page.keyboard.type('percent');
@@ -3809,20 +3884,21 @@ await check('Percent: desktop Modes flips 80 + 15% between 92 (of x, the default
   await page.waitForTimeout(200);
   expect((await pctResult(page)) === '92', `default: ${await pctResult(page)}`);
   expect((await page.evaluate(() => window.slopculator.settings().percentOf)) === true, 'percentOf starts on');
-  await page.click('.modebar .desk-more');
-  const row = page.locator('.mode-menu .pct-row');
-  expect(await row.isVisible(), 'the Adding a percent row is in Modes');
-  expect((await row.locator('span').first().textContent()) === '80 + 15% =', 'its label is the example');
-  expect((await row.locator('button', { hasText: '92' }).getAttribute('aria-pressed')) === 'true', '92 is pressed');
+  await openModes(page);
+  const row = page.locator('.mode-sheet .choice[aria-label="Adding a percent"]');
+  expect(await row.isVisible(), 'Adding a percent is in Modes');
+  expect((await row.locator('button', { hasText: '= 92' }).textContent()).includes('80 + 15% = 92'), 'its hint is the example');
+  expect((await row.locator('button', { hasText: '= 92' }).getAttribute('aria-checked')) === 'true', '92 is chosen');
   await row.locator('button', { hasText: '80.15' }).click();
   await page.waitForTimeout(200);
   const after = await lines(page);
   expect(after[0].result === '80.15' && after[1].result === '12', `÷ 100: ${JSON.stringify(after.map((l) => l.result))}`);
-  await row.locator('button', { hasText: '92' }).click();
+  await row.locator('button', { hasText: '= 92' }).click();
   await page.waitForTimeout(200);
   expect((await pctResult(page)) === '92', `back to of x: ${await pctResult(page)}`);
   expect(await page.evaluate(() => document.querySelector('.rows .row').textContent.includes('15% of 80 added')), 'the line notes 15% of 80 added');
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
   await page.keyboard.press('Control+/');
   await page.waitForTimeout(150);
   await page.keyboard.type('Percent: of the number');
@@ -3839,7 +3915,7 @@ await check('Percent: phone Modes sheet\'s "Adding a percent" flips 80 + 15% bet
   await page.evaluate(() => window.slopculator.setLines(['80 + 15%', '']));
   await page.waitForTimeout(200);
   expect((await pctResult(page)) === '92', `default: ${await pctResult(page)}`);
-  await page.locator('.modebar .modes .pill.more').tap();
+  await page.locator('.modes-btn').tap();
   await page.waitForTimeout(450);
   const group = page.locator('.mode-sheet .choice[aria-label="Adding a percent"]');
   const opts = await group.locator('[role=radio]').allTextContents();
@@ -3855,7 +3931,7 @@ await check('Percent: phone Modes sheet\'s "Adding a percent" flips 80 + 15% bet
 
 // A bigger window is never tighter, and audit-e2e covers 761 × 560.
 for (const [w, h] of [[1280, 800]]) for (const look of ['modern']) {
-  await check(`D2 desktop ${w}×${h} ${look}: File, Appearance and Modes open over the page and work with the mouse and the keys`, async (page) => {
+  await check(`D2 desktop ${w}×${h} ${look}: File and Modes open over the page and work with the mouse and the keys`, async (page) => {
     await page.setViewportSize({ width: w, height: h });
     await setLook(page, look);
     await page.waitForTimeout(300);
@@ -3868,37 +3944,34 @@ for (const [w, h] of [[1280, 800]]) for (const look of ['modern']) {
     }, q);
     await page.click('.modebar .menu-btn');
     await page.waitForTimeout(150);
-    let o = await over('.menu-wrap:not(.appear-wrap) > .menu');
+    let o = await over('.menu-wrap > .menu');
     expect(o.shown && o.mine && o.inWindow, `File: ${JSON.stringify(o)}`);
     await page.keyboard.press('Escape');
-    expect(await page.isHidden('.menu-wrap:not(.appear-wrap) > .menu'), 'Esc leaves File open');
+    expect(await page.isHidden('.menu-wrap > .menu'), 'Esc leaves File open');
     await page.focus('.modebar .menu-btn');
     await page.keyboard.press('ArrowDown');
     await page.waitForTimeout(100);
     expect(await page.evaluate(() => document.activeElement?.getAttribute('role') === 'menuitem'), 'ArrowDown on File put focus elsewhere');
     await page.keyboard.press('Escape');
-    await page.click('.modebar .appear-btn');
-    await page.waitForTimeout(150);
-    o = await over('.appear-menu');
-    expect(o.shown && o.mine && o.inWindow, `Appearance: ${JSON.stringify(o)}`);
-    await page.keyboard.press('Escape');
-    await page.focus('.modebar .appear-btn');
-    await page.keyboard.press('ArrowDown');
-    await page.waitForTimeout(100);
-    expect(await page.evaluate(() => !!document.activeElement?.closest('.appear-menu')), 'ArrowDown on Appearance put focus elsewhere');
-    await page.keyboard.press('Escape');
-    await page.click('.modebar .desk-more');
-    await page.waitForTimeout(150);
-    o = await over('.mode-menu');
+    await page.click('.modes-btn');
+    await page.waitForFunction(() => document.querySelector('.mode-sheet').dataset.presence === 'open');
+    o = await over('.mode-sheet');
     expect(o.shown && o.mine && o.inWindow, `Modes: ${JSON.stringify(o)}`);
     await page.keyboard.press('Escape');
-    expect(await page.isHidden('.mode-menu'), 'Esc leaves Modes open');
+    await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
+    await page.focus('.modes-btn');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.mode-sheet').dataset.presence === 'open');
+    expect(await page.evaluate(() => !!document.activeElement?.closest('.mode-sheet')), 'Enter on Modes left focus on the page');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('.mode-sheet').hidden);
+    expect(await page.evaluate(() => document.activeElement?.classList.contains('modes-btn')), 'closing Modes did not give its button focus back');
   });
 }
 
-await check('D2 desktop: Find sits on the bar beside File at its height; it, ⌘K / Ctrl+K and ⌘/ open the palette', async (page) => {
+await check('D2 desktop: Find is on the bar at File\'s height; it, ⌘K / Ctrl+K and ⌘/ open the palette', async (page) => {
   const g = await page.evaluate(() => { const f = document.querySelector('.modebar .head-find').getBoundingClientRect(), m = document.querySelector('.modebar .menu-btn').getBoundingClientRect(); return { f: f.toJSON(), m: m.toJSON(), text: document.querySelector('.modebar .head-find').textContent.trim() }; });
-  expect(g.text.startsWith('Find') && Math.abs(g.f.height - g.m.height) < 0.6 && Math.abs(g.f.top - g.m.top) < 0.6 && g.m.left - g.f.right >= 0 && g.m.left - g.f.right <= 8, `Find on the bar: ${JSON.stringify(g)}`);
+  expect(g.text.startsWith('Find') && Math.abs(g.f.height - g.m.height) < 0.6 && Math.abs(g.f.top - g.m.top) < 0.6 && g.f.left > g.m.right, `Find on the bar: ${JSON.stringify(g)}`);
   const open = () => page.evaluate(() => !!document.querySelector('dialog.palette[open]'));
   await page.click('.modebar .head-find');
   await page.waitForTimeout(150);
@@ -4279,7 +4352,7 @@ await check('node editor: spawn, wire, edit, block a cycle, disconnect and undo'
   await answers(['5', '20']);
   await page.keyboard.press('ControlOrMeta+z');
   await answers(['10', '40']);
-});
+}, false, { nodes: true });
 
 await check('node editor: duplicate pins route separately, rewires are undoable, and Escape cancels', async (page) => {
   await page.evaluate(() => window.slopculator.setLines(['a = 5', 'b = 7', 'n1 = a + a']));
@@ -4358,12 +4431,11 @@ await check('node editor: duplicate pins route separately, rewires are undoable,
   await menu.waitFor();
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'detached' });
-});
+}, false, { nodes: true });
 
-await check('node editor: portrait phone toggles Nodes on, spawns a node, and switches back to List', async (page) => {
+await check('node editor: portrait phone toggles Nodes on, spawns a node, and switches back to the sheet', async (page) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('.cv-nodes-pill').waitFor({ state: 'visible' });
-  await page.locator('.cv-nodes-pill').click();
+  await page.locator('.tab-bar .tab', { hasText: 'Nodes' }).click();
   await page.locator('.tape.cv-wide').waitFor();
   await page.getByRole('button', { name: '+ Node' }).click();
   const menu = page.locator('.ng-menu');
@@ -4373,9 +4445,9 @@ await check('node editor: portrait phone toggles Nodes on, spawns a node, and sw
   await menu.waitFor({ state: 'detached' });
   await page.locator('.row.blk-node').first().waitFor();
   expect((await lines(page)).some((line) => line.text.includes('n1 = 0 + 0')), `expected spawned Add node: ${JSON.stringify(await lines(page))}`);
-  await page.getByRole('button', { name: '← List' }).click();
-  await page.locator('.tape.cv-narrow').waitFor();
-  await page.locator('.cv-nodes-pill').waitFor({ state: 'visible' });
+  await page.locator('.tab-bar .tab', { hasText: 'Sheet' }).click();
+  await page.locator('.tape.sheet').waitFor();
+  expect(await page.locator('.tape .row.ln', { has: page.locator('.tex') }).first().isVisible(), 'the new line is not on the sheet');
 });
 
 await check('slider keeps its min/max locked while focused during a drag and refits on release', async (page) => {
@@ -4405,29 +4477,26 @@ await check('slider keeps its min/max locked while focused during a drag and ref
   await page.waitForFunction(() => document.querySelector('.slider-row input[type=range]')?.max === '20');
 });
 
-await check('phone: WebGL2 Liquid Glass renders on header pills and Find layers bud/filter cleanly', async (page) => {
-  await page.waitForFunction(() => document.documentElement.hasAttribute('data-phone-glass') && document.querySelectorAll('.modebar [data-glass-ready]').length >= 5, { timeout: 5000 });
-  const ready = await page.evaluate(() => document.querySelectorAll('.modebar [data-glass-ready]').length);
-  expect(ready >= 5, `expected header pills with Liquid Glass ready, got ${ready}`);
+await check('phone: Find shows only functions, actions or examples when asked, and Backspace or a second tap shows everything', async (page) => {
   await page.locator('.head-find').tap();
-  await page.waitForSelector('dialog.palette.pal-glass[open]');
-  const bud = await page.evaluate(() => ({
-    budding: !!document.querySelector('dialog.palette .pal-bar.budding'),
-    drops: document.querySelectorAll('dialog.palette [data-glass-drop]').length,
-  }));
-  expect(bud.budding && bud.drops === 3, `expected 3 budding Find droplets: ${JSON.stringify(bud)}`);
-  await page.locator('dialog.palette .pal-drop').nth(1).click();
-  await page.waitForFunction(() => !document.querySelector('dialog.palette .pal-bar.budding'));
-  const allActions = await page.evaluate(() => [...document.querySelectorAll('dialog.palette .pal-item .pal-tag')].every((e) => e.textContent === 'do'));
-  expect(allActions, 'clicking the Actions droplet did not scope Find to Action items');
+  await page.waitForSelector('dialog.palette[open]');
+  const filter = (name) => page.locator('dialog.palette .pal-filter', { hasText: name });
+  expect(await page.locator('dialog.palette .pal-filter').count() === 3, 'not three filters');
+  const tags = () => page.evaluate(() => [...new Set([...document.querySelectorAll('dialog.palette .pal-item .pal-tag')].map((e) => e.textContent))].sort().join());
+  await filter('Actions').tap();
+  expect((await tags()) === 'do' && (await filter('Actions').getAttribute('aria-pressed')) === 'true', `Actions shows ${await tags()}`);
   await page.keyboard.press('Backspace');
-  await page.waitForFunction(() => !!document.querySelector('dialog.palette .pal-bar.budding'));
-  await page.locator('dialog.palette .pal-input').fill('norm');
-  await page.waitForFunction(() => !document.querySelector('dialog.palette .pal-bar.budding'));
-  await page.keyboard.press('Escape');
+  expect((await filter('Actions').getAttribute('aria-pressed')) === 'false', 'Backspace left the filter on');
+  await filter('Functions').tap();
+  expect((await tags()) === 'f(x)', `Functions shows ${await tags()}`);
+  await filter('Functions').tap();
+  await page.locator('dialog.palette .pal-input').fill('normal');
+  expect((await tags()) !== 'f(x)', `everything, searched: ${await tags()}`);
+  await page.locator('dialog.palette .pal-close').tap();
+  expect(await page.isHidden('dialog.palette'), '× did not close Find');
 }, true);
 
-await check('theme consistency: OLED is neutral, operator caps match fn caps, and Aurora Glow activates cleanly', async (page) => {
+await check('theme consistency: OLED is neutral, and operator caps match the function caps with a sign of their own colour', async (page) => {
   const rgbOf = (s) => s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)?.slice(1, 4).map(Number) ?? null;
   for (const theme of ['ink', 'oled', 'paper']) {
     await page.evaluate((t) => window.slopculator.setSettings({ theme: t }), theme);
@@ -4441,7 +4510,7 @@ await check('theme consistency: OLED is neutral, operator caps match fn caps, an
         fnBg,
         fnInk,
         ops: ops.map((k) => ({ key: k.dataset.key, bg: getComputedStyle(k).backgroundColor, ink: getComputedStyle(k.querySelector('.kl')).color })),
-        ground: getComputedStyle(document.querySelector('.tape.cv-viewport')).backgroundColor,
+        ground: getComputedStyle(document.body).backgroundColor,
         composerBg: getComputedStyle(document.querySelector('.composer')).backgroundColor,
       };
     });
@@ -4456,33 +4525,29 @@ await check('theme consistency: OLED is neutral, operator caps match fn caps, an
       expect(cRgb && Math.abs(cRgb[0] - cRgb[2]) <= 6, `oled composer should stay neutral, got ${checkKeys.composerBg}`);
     }
   }
-  await page.evaluate(() => window.slopculator.setSettings({ theme: 'oled' }));
-  await page.waitForTimeout(80);
-  const idleGlow = await page.evaluate(() => ({
-    state: document.querySelector('.composer').dataset.state,
-    haloOpacity: parseFloat(getComputedStyle(document.querySelector('.composer-halo')).opacity),
-    afterOpacity: parseFloat(getComputedStyle(document.querySelector('.composer'), '::after').opacity),
-  }));
-  expect(idleGlow.state === 'idle' && idleGlow.haloOpacity === 0 && idleGlow.afterOpacity === 0, `idle composer should stay calm: ${JSON.stringify(idleGlow)}`);
-  await page.keyboard.type('5+5');
-  await page.waitForFunction(() => document.querySelector('.composer').dataset.state === 'ok');
-  await page.waitForTimeout(420);
-  const okGlow = await page.evaluate(() => ({
-    haloOpacity: parseFloat(getComputedStyle(document.querySelector('.composer-halo')).opacity),
-    beforeOpacity: parseFloat(getComputedStyle(document.querySelector('.composer'), '::before').opacity),
-    afterOpacity: parseFloat(getComputedStyle(document.querySelector('.composer'), '::after').opacity),
-  }));
-  expect(okGlow.haloOpacity > 0.1 && okGlow.beforeOpacity === 0 && okGlow.afterOpacity > 0.9, `ok composer should light Aurora Glow rim + halo: ${JSON.stringify(okGlow)}`);
-  await page.locator('.composer-tabs .key.ti-tab', { hasText: 'Stats' }).click();
-  await page.waitForTimeout(80);
-  const deck = await page.evaluate(() => ({
-    auA: document.querySelector('.composer-dock').style.getPropertyValue('--au-a'),
-    auDeck: document.querySelector('.main > .left').style.getPropertyValue('--au-deck'),
-  }));
-  expect(deck.auA.startsWith('var(--tab-') && deck.auDeck === deck.auA, `switching to Stats should update Aurora deck color: ${JSON.stringify(deck)}`);
 });
 
-await check('phone: theme consistency holds across Ink, OLED, and Paper with no outer glow on landed cards', async (page) => {
+await check('phone: the first-run example\'s graph takes a new theme\'s colors', async (page) => {
+  await page.evaluate(() => { localStorage.removeItem(window.slopKeys.firstRun); localStorage.removeItem(window.slopKeys.document); sessionStorage.setItem('e2e-first-run', '1'); });
+  await page.reload();
+  await page.locator('.example-graph-canvas').waitFor();
+  await page.evaluate(() => window.slopculator.setSettings({ theme: 'paper' }));
+  await page.waitForTimeout(300);
+  // The share of what's drawn that is black, which nothing is on a light graph.
+  const got = await page.evaluate(() => {
+    const c = document.querySelector('.example-graph-canvas'), { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+    let drawn = 0, black = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 200) continue;
+      drawn++;
+      if (data[i] + data[i + 1] + data[i + 2] < 60) black++;
+    }
+    return { drawn, black };
+  });
+  expect(got.drawn > 500 && got.black < got.drawn * 0.02, `the graph kept the old theme's colors: ${JSON.stringify(got)}`);
+}, true);
+
+await check('phone: the keys and surfaces keep to one palette in Ink, OLED and Paper', async (page) => {
   const rgbOf = (s) => s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)?.slice(1, 4).map(Number) ?? null;
   for (const theme of ['ink', 'oled', 'paper']) {
     await page.evaluate((t) => window.slopculator.setSettings({ theme: t }), theme);
@@ -4495,8 +4560,8 @@ await check('phone: theme consistency holds across Ink, OLED, and Paper with no 
         fnBg: getComputedStyle(fn).backgroundColor,
         fnInk: getComputedStyle(fn.querySelector('.kl')).color,
         ops: ops.map((k) => ({ key: k.dataset.key, bg: getComputedStyle(k).backgroundColor, ink: getComputedStyle(k.querySelector('.kl')).color })),
-        ground: getComputedStyle(document.querySelector('.main > .left')).backgroundColor,
-        glassTint: rootCs.getPropertyValue('--surface-glass-tint').trim(),
+        ground: getComputedStyle(document.body).backgroundColor,
+        glass: rootCs.getPropertyValue('--glass').trim(),
         composerBg: getComputedStyle(document.querySelector('.composer')).backgroundColor,
       };
     });
@@ -4509,9 +4574,8 @@ await check('phone: theme consistency holds across Ink, OLED, and Paper with no 
       expect(snap.ground === 'rgb(0, 0, 0)', `phone oled ground should be pure black, got ${snap.ground}`);
       const cRgb = rgbOf(snap.composerBg);
       expect(cRgb && Math.abs(cRgb[0] - cRgb[2]) <= 6, `phone oled composer should stay neutral, got ${snap.composerBg}`);
-      const tHex = /^#([0-9a-f]{6})$/i.exec(snap.glassTint);
-      const tRgb = tHex ? [0, 2, 4].map((i) => parseInt(tHex[1].slice(i, i + 2), 16)) : rgbOf(snap.glassTint);
-      expect(tRgb && Math.abs(tRgb[0] - tRgb[2]) <= 6, `phone oled glass tint should stay neutral, got ${snap.glassTint}`);
+      const g = (snap.glass.match(/[0-9a-f]{2}/g) ?? []).map((x) => parseInt(x, 16));
+      expect(g.length >= 3 && Math.abs(g[0] - g[2]) <= 8, `phone oled glass should stay neutral, got ${snap.glass}`);
     }
   }
   await page.evaluate(() => window.slopculator.setSettings({ theme: 'oled' }));

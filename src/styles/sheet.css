@@ -1,0 +1,1287 @@
+/* The sheet: its head, its lines with their answers on them, and everything a line can hold under it. */
+
+/* ---------- its head ---------- */
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+  height: 44px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.sheet-title {
+  min-width: 0;
+  height: 32px;
+  margin-left: -8px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 15px/1.3 var(--sans);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-title.unnamed {
+  color: var(--ink-2);
+}
+
+.sheet-count {
+  flex: none;
+  color: var(--ink-3);
+  font: 500 12px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.list-tools {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.head-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 13px/1 var(--sans);
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.head-btn svg {
+  display: block;
+}
+
+.head-btn.clear-all {
+  color: var(--err);
+  font-weight: 600;
+}
+
+.head-btn:disabled {
+  opacity: 0.4;
+}
+
+.head-btn:active:not(:disabled) {
+  background: var(--press);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sheet-title:hover,
+  .head-btn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .head-btn:not(.clear-all):hover {
+    color: var(--ink);
+  }
+}
+
+/* ---------- the list ---------- */
+
+.tape.sheet {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tape.sheet > .rows {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-2) transparent;
+  /* Its foot: what floats over it (a phone's composer and tabs), and a toast while one shows (src/app/toast.ts). */
+  --floats: 0px;
+  padding-bottom: calc(12px + var(--floats) + var(--toast-room, 0px));
+  scroll-padding-bottom: calc(var(--floats) + var(--toast-room, 0px));
+}
+
+.sheet > .rows > :is(.cv-wires, .cv-tags, .blk-ghost) {
+  display: none;
+}
+
+/* ---------- a line ---------- */
+
+.row.ln,
+.ln-editing {
+  --c: var(--ink);
+  position: relative;
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 30px;
+  align-items: start;
+  min-height: 48px;
+  border-bottom: 1px solid var(--rule);
+  transition: background-color 0.12s;
+}
+
+.row.blk-blank {
+  display: none !important;
+}
+
+.row.ln {
+  cursor: text;
+}
+
+/* The number, or the line's letter. A line that draws has it on a disc of its curve's color: filled, the curve shows;
+   a ring, it's hidden. The disc is the button that says which. */
+.gutter {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 48px;
+  padding-left: 4px;
+}
+
+.gutter > * {
+  grid-area: 1 / 1;
+}
+
+.gutter .idx,
+.edit-pin-idx {
+  z-index: 1;
+  color: var(--ink-3);
+  font: 500 12px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.gutter .idx.letter {
+  color: var(--ink-2);
+  font: 600 13px/1 var(--mono);
+}
+
+.gutter .chip {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid var(--c);
+  border-radius: 50%;
+  background: var(--c);
+  transition: background-color 0.14s, transform 0.14s var(--ease-out);
+}
+
+/* Reached by a finger too. */
+.gutter .chip::after {
+  content: '';
+  position: absolute;
+  inset: -12px -9px;
+}
+
+.gutter .chip:active {
+  transform: scale(0.9);
+}
+
+.gutter .chip[aria-pressed='false'] {
+  background: transparent;
+}
+
+.gutter:has(> .chip[aria-pressed='true']:not([hidden])) > .idx {
+  color: var(--on-curve);
+  font-weight: 700;
+}
+
+.row.ln > .body {
+  min-width: 0;
+  padding: 7px 0 7px 4px;
+}
+
+.line {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  align-content: center;
+  gap: 0 14px;
+  min-height: 34px;
+}
+
+.src {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.row.typeset:not(.active) .src {
+  flex: 1 0 min(100%, var(--nat, 0px));
+}
+
+.row.active:not(.has-error) .src {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.expr,
+.tex,
+.slots {
+  padding: 4px 0;
+  color: var(--ink);
+  font: 500 17px/26px var(--math);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.expr {
+  display: block;
+  field-sizing: content;
+  flex: 0 1 auto;
+  width: 100%;
+  min-width: 3ch;
+  max-width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  caret-color: var(--caret);
+}
+
+.expr:focus-visible {
+  outline: none;
+}
+
+.expr::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+
+.tex {
+  display: none;
+}
+
+.row.typeset:not(.active) .tex {
+  display: block;
+}
+
+/* The field stays over its typeset line, unseen, so a click or a screen reader finds it. */
+.row.typeset:not(.active) .src .expr {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+}
+
+.heading-row.ln {
+  min-height: 44px;
+}
+
+.heading-row :is(.expr, .tex) {
+  font: 700 15px/26px var(--sans);
+}
+
+/* ---------- its answer ---------- */
+
+.out {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 2px 10px;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.result {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: 500 18px/28px var(--mono);
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: -0.02em;
+  text-align: right;
+  cursor: copy;
+}
+
+.result .val,
+.dist-prob .pv {
+  white-space: nowrap;
+}
+
+/* anywhere: a 90 digit integer has no spaces, and only this lets it shrink to the line. */
+.result .val.long {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.eq {
+  color: var(--ink-3);
+}
+
+.truth {
+  font: 600 15px/32px var(--mono);
+}
+
+.truth.yes {
+  color: var(--ok);
+}
+
+.truth.no {
+  color: var(--err);
+}
+
+/* Under the answer, so every answer ends at the same edge. */
+.note {
+  flex: 1 0 100%;
+  margin-top: -4px;
+  color: var(--ink-3);
+  font: 400 12px/16px var(--sans);
+  text-align: right;
+}
+
+.note.warn {
+  color: var(--warn);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row.ln:hover {
+    background: var(--hover);
+  }
+
+  .result:hover {
+    background: var(--press);
+    box-shadow: 0 0 0 5px var(--press);
+  }
+}
+
+/* A number too long for the line: five whole lines of it, which scroll, and how many digits it has. */
+.line:has(.out.long-answer) {
+  align-content: flex-start;
+}
+
+.line .out.long-answer {
+  flex: 1 0 100%;
+  justify-content: stretch;
+  min-width: 0;
+}
+
+.out.long-answer .result {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+
+.out.long-answer .result .val {
+  display: block;
+  max-height: 105px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 21px;
+  letter-spacing: 0;
+}
+
+.out.long-answer .long-cue {
+  flex: 1 0 100%;
+  color: var(--ink-3);
+  font: 500 12px/18px var(--sans);
+}
+
+/* ---------- errors, warnings, hints ---------- */
+
+.err,
+.err.marked {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--err);
+  font: 500 13px/18px var(--sans);
+  text-align: left;
+}
+
+[data-theme^='contrast'] .err::before {
+  content: '⚠ ';
+}
+
+.row.completing .err,
+.row.completing .fix,
+.row.typing .err,
+.row.typing .fix:not(.calm-fix) {
+  display: none;
+}
+
+.row.has-error .line .expr {
+  flex: 1 1 auto;
+  min-width: 6ch;
+}
+
+.row.ln.has-error .line > .out {
+  flex: 1 1 100%;
+  justify-content: flex-start;
+  margin: 0;
+  padding-bottom: 4px;
+}
+
+.row.has-error:not(.active) .out .err {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* A failing line says so under its number too, so color doesn't carry it alone. */
+.row.ln.has-error > .gutter {
+  place-items: start center;
+  padding-top: 14px;
+}
+
+.row.ln.has-error > .gutter::after {
+  content: 'ERR' / '';
+  position: absolute;
+  top: 34px;
+  color: var(--err);
+  font: 700 10px/1 var(--mono);
+}
+
+/* The whole error, over the line, on hover, focus or a tap: the row holds its short form. */
+.out .err[data-full] {
+  position: relative;
+}
+
+.out .err[data-full]:is(:hover, :focus-visible, .full) {
+  overflow: visible;
+}
+
+.out .err[data-full]:is(:hover, :focus-visible, .full)::after {
+  content: attr(data-full);
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: max-content;
+  max-width: min(300px, calc(100vw - 80px));
+  padding: 8px 12px;
+  border: var(--ring) solid var(--rule-2);
+  border-radius: 10px;
+  background: var(--sheet);
+  box-shadow: var(--float);
+  color: var(--ink);
+  font: 500 13px/1.4 var(--sans);
+  white-space: normal;
+  pointer-events: none;
+}
+
+.fix {
+  flex: none;
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 13px/1.4 var(--mono);
+}
+
+.row.calm .out .fix.calm-fix {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rule-2);
+  color: var(--ink-2);
+}
+
+.calm-hint {
+  color: var(--ink-3);
+  font: 400 13px/18px var(--sans);
+}
+
+/* It waits for the first pause, and once shown it stays until the line is finished or left, so nothing jumps. */
+.row.typing:not(.calm-held) .out .calm-hint {
+  display: none;
+}
+
+.warn-dot {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  align-self: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--warn);
+  font: 700 12px/1 var(--sans);
+}
+
+.row.typing .warn-dot {
+  visibility: hidden;
+}
+
+.row.typing:has(.warn-line.now:not([hidden])) .warn-dot {
+  visibility: visible;
+}
+
+.warn-line {
+  display: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 0 4px;
+}
+
+.row.active:not(.typing) .warn-line:not([hidden]),
+.row.active.typing .warn-line.now:not([hidden]),
+.row.warn-open .warn-line:not([hidden]) {
+  display: flex;
+}
+
+.warn-ico {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--warn);
+  font: 700 12px/1 var(--sans);
+}
+
+.warn-text {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: 500 13px/1.35 var(--sans);
+  text-align: left;
+}
+
+.warn-line .fix {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+[data-theme^='contrast'] :is(.fix, .preset, .dist-prob, .add-col) {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+/* ---------- what a line can be told: delete, steps, move ---------- */
+
+.del {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  font: 400 18px/1 var(--sans);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.row.lone .del {
+  visibility: hidden;
+}
+
+.row:hover > .del,
+.del:focus-visible {
+  opacity: 1;
+}
+
+.del:hover {
+  background: var(--press);
+  color: var(--err);
+}
+
+/* A line worked out in steps has a chevron at its end that opens them under it. */
+.row.ln > .cv-steps {
+  position: absolute;
+  top: 12px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 0;
+}
+
+.row.ln > .cv-steps svg {
+  display: block;
+  transition: transform 0.16s var(--ease-out);
+}
+
+.row.ln > .cv-steps[aria-expanded='true'] {
+  color: var(--accent);
+}
+
+.row.ln > .cv-steps[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* Pointed at, the line shows its delete too, over the chevron. */
+@media (hover: hover) and (pointer: fine) {
+  .row.ln > .cv-steps:hover {
+    background: var(--press);
+    color: var(--ink);
+  }
+
+  .row.ln:has(> .cv-steps:not([hidden])) > .del {
+    height: 21px;
+    margin-top: 3px;
+  }
+
+  .row.ln:has(> .cv-steps:not([hidden])):is(:hover, :focus-within) > .cv-steps {
+    top: 24px;
+    height: 21px;
+  }
+}
+
+/* Its change while something it uses is dragged. */
+.row.ln > .cv-dl {
+  position: absolute;
+  right: 36px;
+  bottom: 0;
+  color: var(--accent);
+  font: 600 11px/14px var(--mono);
+  pointer-events: none;
+}
+
+.row.ln.cv-lit {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.row.ln.cv-selected {
+  background: var(--accent-soft);
+}
+
+/* Moving lines: each gets its two arrows at the right, and the answer goes under the line to make room. */
+.row > .reorder {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  transform: translateY(-50%);
+}
+
+.reorder-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--key-fn);
+  color: var(--ink);
+}
+
+.reorder-btn:disabled {
+  opacity: 0.35;
+}
+
+.rows.reordering .row .line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-right: 84px;
+}
+
+.rows.reordering .row .expr {
+  pointer-events: none;
+}
+
+/* Just the lines, so more of them fit and nothing is under the arrows. */
+.rows.reordering .row :is(.cv-steps, .del, .extra),
+.left:has(> .tape > .rows.reordering) .mobile-actions {
+  display: none;
+}
+
+.rows.reordering .row > .reorder {
+  right: 14px;
+}
+
+/* The line in the composer keeps its place here, live, with the accent down its edge. */
+.ln-editing {
+  grid-template-columns: 42px minmax(0, 1fr) auto;
+  align-items: center;
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.edit-pin-idx {
+  justify-self: center;
+  padding-left: 4px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.edit-pin-expr {
+  min-width: 0;
+  padding: 4px;
+  overflow: hidden;
+  font: 500 17px/26px var(--math);
+  text-overflow: ellipsis;
+}
+
+.edit-pin-out {
+  max-width: 200px;
+  padding: 0 30px 0 8px;
+  overflow: hidden;
+  font: 500 18px/28px var(--mono);
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- a slider: its ends, its track, play, and its step ---------- */
+
+.slider-row {
+  display: grid;
+  grid-template-columns: auto minmax(64px, 1fr) auto 32px minmax(40px, auto);
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.lim {
+  field-sizing: content;
+  min-width: 2.5ch;
+  max-width: 8ch;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12px/1.3 var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.lim:is(:hover, :focus) {
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rule-2);
+  color: var(--ink);
+}
+
+.slider-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slider-track > .slider {
+  flex: 1;
+  min-width: 0;
+}
+
+.step-label {
+  display: none;
+}
+
+.slider-row > .lim.step {
+  min-width: 40px;
+  padding-inline: 0;
+  color: var(--ink-3);
+}
+
+.slider-playback {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slider-playback button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--key-fn);
+  color: var(--ink);
+  font: 600 12px/1 var(--mono);
+}
+
+.slider-playback button svg {
+  display: block;
+}
+
+.slider-playback .slider-play.playing {
+  background: var(--hero-fill);
+  color: var(--hero-ink);
+}
+
+/* Playing, the speed takes the step's place, so starting moves nothing. */
+.slider-row .slider-speed-slot {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.slider-speed-slot .slider-speed {
+  width: 40px;
+  border-radius: 10px;
+}
+
+.slider-row:has(.slider-speed:not([hidden])) > .step {
+  visibility: hidden;
+}
+
+[data-theme^='contrast'] .slider-playback button {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+input.slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+@media (pointer: coarse) {
+  input.slider {
+    height: 40px;
+  }
+}
+
+input.slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--p, 10%), var(--track) var(--p, 10%));
+}
+
+input.slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+input.slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+input.slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.12), 0 1px 4px rgb(0 0 0 / 0.36);
+}
+
+input.slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.12), 0 1px 4px rgb(0 0 0 / 0.36);
+}
+
+[data-theme^='contrast'] input.slider::-webkit-slider-thumb {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink);
+}
+
+input.slider:focus-visible {
+  outline-offset: 0;
+  border-radius: 14px;
+}
+
+/* ---------- a line's figure, its readouts and its steps, under it ---------- */
+
+.row.ln > .cv-seg {
+  grid-row: 2;
+  grid-column: 2;
+  justify-self: end;
+  margin: 0 0 6px;
+}
+
+.row.ln > .cv-fig,
+.row.ln > .cv-reads {
+  grid-column: 2;
+  margin: 0 0 12px 4px;
+}
+
+.row.ln.fig-quiet .line > .out {
+  display: none;
+}
+
+.sheet .cv-tray {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 14px 12px 58px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--well);
+}
+
+.sheet .cv-tree {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.sheet .cv-tree path {
+  fill: none;
+  stroke: var(--rule-2);
+  stroke-width: 1.5;
+}
+
+/* ---------- the example a first visit opens with ---------- */
+
+.sheet .example-frame {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.example-frame::before {
+  content: 'Example';
+  color: var(--ink-3);
+  font: 600 12px/1 var(--sans);
+}
+
+.example-clear {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent);
+  font: 600 13px/1 var(--sans);
+}
+
+.example-clear:hover {
+  background: var(--hover);
+}
+
+.blk-example-graph {
+  position: relative;
+  height: 240px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--rule);
+  background: var(--graph-bg);
+}
+
+.example-graph-host {
+  position: absolute;
+  inset: 0;
+}
+
+.example-graph-canvas {
+  display: block;
+}
+
+/* ---------- an empty sheet ---------- */
+
+.cv-empty {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  overflow-y: auto;
+  padding: 24px 20px;
+}
+
+.cv-empty-title {
+  margin: 0 0 4px;
+  font: 600 20px/1.3 var(--sans);
+  letter-spacing: -0.015em;
+}
+
+.cv-empty-label {
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink-2);
+  font: 400 14px/1.45 var(--sans);
+}
+
+.cv-empty-starters {
+  display: grid;
+}
+
+.cv-empty-chip {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 12px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink);
+  font: 500 15px/1.4 var(--sans);
+  text-align: left;
+}
+
+.cv-empty-chip:hover {
+  background: var(--hover);
+}
+
+.cv-empty-name {
+  flex: none;
+}
+
+.cv-empty-line {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font: 500 13px/1.4 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv-wide .cv-empty {
+  inset: auto;
+  left: 50%;
+  top: 46%;
+  width: min(420px, calc(100% - 48px));
+  padding: 0;
+  overflow: visible;
+  transform: translate(-50%, -50%);
+}
+
+/* ---------- Nodes: the lines in order, beside the canvas ---------- */
+
+.rail-list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-2) transparent;
+}
+
+.rail-item {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) auto 30px;
+  align-items: center;
+  min-height: 44px;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+}
+
+.rail-item:focus-visible {
+  outline-offset: -2px;
+}
+
+.rail-item:hover {
+  background: var(--hover);
+}
+
+.rail-item.editing {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.rail-dot {
+  justify-self: center;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--rule-2);
+}
+
+.rail-item.has-curve .rail-dot {
+  width: 12px;
+  height: 12px;
+  background: var(--c);
+}
+
+.rail-expr {
+  padding: 6px 4px;
+  overflow: hidden;
+  font: 500 16px/24px var(--math);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-item.is-heading .rail-expr {
+  font: 700 14px/24px var(--sans);
+}
+
+.rail-meta {
+  max-width: 170px;
+  padding-left: 12px;
+  overflow: hidden;
+  font: 500 15px/24px var(--mono);
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-meta.kind {
+  color: var(--ink-3);
+  font: 500 12px/24px var(--sans);
+  letter-spacing: 0;
+}
+
+.rail-meta.err {
+  font-weight: 700;
+}
+
+.rail-del {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  font: 400 18px/1 var(--sans);
+  opacity: 0;
+}
+
+.rail-item:hover .rail-del,
+.rail-del:focus-visible {
+  opacity: 1;
+}
+
+.rail-del:hover {
+  background: var(--press);
+  color: var(--err);
+}
+
+/* ---------- a phone ---------- */
+
+@media (--phone) {
+  .tape.sheet > .rows {
+    padding-top: var(--bar-h);
+    scroll-padding-top: var(--bar-h);
+  }
+
+  .sheet-title {
+    height: 40px;
+    font-size: 17px;
+  }
+
+  .sheet-count {
+    display: none;
+  }
+
+  .head-btn {
+    min-width: 40px;
+    height: 40px;
+  }
+
+  .row.ln {
+    grid-template-columns: 42px minmax(0, 1fr) 36px;
+    min-height: 52px;
+  }
+
+  .row.ln > .del {
+    display: none;
+  }
+
+  .row.ln > .cv-fig {
+    grid-column: 1 / -1;
+    margin-inline: 12px;
+  }
+
+  .row.ln > .body {
+    padding-block: 9px;
+  }
+
+  .row.ln > .gutter {
+    height: 52px;
+  }
+
+  .row.ln > .cv-steps {
+    top: 4px;
+    right: 0;
+    width: 36px;
+    height: 44px;
+  }
+
+  .result,
+  .dist-prob,
+  .edit-pin-out {
+    font-size: 20px;
+  }
+
+  .edit-pin-out {
+    padding-right: 36px;
+  }
+
+  .example-clear {
+    min-height: 36px;
+  }
+
+  .slider-row {
+    grid-template-columns: auto minmax(64px, 1fr) auto 36px minmax(40px, auto);
+    /* Into the column the steps' chevron has on other lines. */
+    margin-right: -24px;
+    min-height: 44px;
+  }
+
+  .slider-playback button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .cv-empty {
+    padding: calc(var(--bar-h) + 12px) 20px 24px;
+  }
+}

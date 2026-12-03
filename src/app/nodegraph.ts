@@ -237,7 +237,7 @@ function nearestSocket(point: Point, selector: string, over: Element | null): HT
   // A direct hit wins. Otherwise snap in screen pixels, so zoom does not change how close the pointer must get.
   const direct = over?.closest<HTMLElement | SVGElement>(selector);
   if (direct) return direct;
-  if (!over || !tape.contains(over)) return null;
+  if (!over) return null;
   let best: HTMLElement | SVGElement | null = null;
   let distance = 24;
   for (const el of listEl.querySelectorAll<HTMLElement | SVGElement>(selector)) {
