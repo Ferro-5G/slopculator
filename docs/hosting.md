@@ -20,9 +20,24 @@ Without `SITE_URL`, `npm run build` outputs only `dist/index.html` (the standalo
 | `_headers` | Security headers in Cloudflare's format |
 | `preview.png`, `sitemap.xml`, `robots.txt` | Link preview image and crawler files |
 
-The landing and privacy pages run no scripts and inline their fonts and WebP screenshots so the app's strict CSP applies everywhere. `_headers` pins the exact SHA-256 hash of `app.html`'s module script, so always deploy `dist/` together.
+The landing and privacy pages run no scripts and inline their fonts and WebP screenshots. They share the calculator's strict content security policy (CSP). `_headers` pins the exact SHA-256 hash of `app.html`'s module script, so always deploy the whole output directory together.
 
 `npm run e2e` runs `scripts/site-e2e.mjs` at the end to test the built site in Chrome under its real CSP headers. The screenshots in `site/` are Modern Dark WebPs (`1440x900` at 2x and `390x844` at 3x); retake them after major visual changes.
+
+## Including the Redline pre-alpha
+
+Set `REDLINE_WEB_DIR` to a built Redline web bundle containing `index.html` and `app.wasm`. The hosted build copies the entire bundle to `/app-redline/` and adds a pre-alpha link to the landing page's Redline section.
+
+```sh
+REDLINE_WEB_DIR=/path/to/dist/web SITE_URL=https://your.domain/ npx vite build --outDir dist-site
+node scripts/site-e2e.mjs --no-build
+```
+
+You can also run `node scripts/sync-redline-web.mjs --from /path/to/dist/web` to stage the bundle in the ignored `redline-web/` directory. With no `--from` argument the helper uses `../slopculator-redline/dist/web`. Hosted builds use the staged bundle when `REDLINE_WEB_DIR` is unset. Without either input, the build omits Redline, and the Redline section says this copy of the site doesn't include it. Pass `--emptyOutDir` when rebuilding into a dedicated output directory outside the checkout so Vite clears old assets.
+
+The Cloudflare Pages `release` build requires `SITE_URL` and a Redline bundle. Commit the verified bundle under `redline-web/` in the public release tree so Pages can build it. The sync script stages an ignored directory, so use `git add -f redline-web/` when preparing that public release commit.
+
+The `/app-redline/*` rule detaches the default CSP and sets a scoped policy: same-origin scripts and styles, WASM, and inline scripts only by hash. Inline styles are blocked, so the bundle keeps its styles in files. Redline sends `X-Robots-Tag: noindex, nofollow` and a matching meta tag while staying out of `sitemap.xml` (and unblocked in `robots.txt` so crawlers can read `noindex`). The site E2E checks the two policies and reads pixels rendered by Redline's WebGL2 canvas.
 
 ## Cloudflare Pages setup
 

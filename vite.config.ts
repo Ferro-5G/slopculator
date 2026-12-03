@@ -1,6 +1,6 @@
 /// <reference types="vitest/config" />
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
@@ -117,6 +117,55 @@ function siteHeaders(script: string): string {
 }
 const moduleScript = (html: string) => /<script type="module"[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1];
 
+function redlineWebDir(): string | null {
+  const configured = process.env.REDLINE_WEB_DIR;
+  const dir = resolve(configured || 'redline-web');
+  if (['index.html', 'app.wasm'].every((file) => statSync(resolve(dir, file), { throwIfNoEntry: false })?.isFile())) return dir;
+  if (configured) throw new Error(`site-meta: REDLINE_WEB_DIR must contain index.html and app.wasm: ${dir}`);
+  return null;
+}
+
+function redlineHeaders(html: string): string {
+  const scripts = new Set(["'self'", "'wasm-unsafe-eval'"]);
+  for (const [, attributes, source] of html.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>([\s\S]*?)<\/script\s*>/gi)) {
+    if (!source.trim() || /(?:^|\s)src\s*=/i.test(attributes)) continue;
+    const hash = createHash('sha256').update(source.replace(/\r\n?/g, '\n')).digest('base64');
+    scripts.add(`'sha256-${hash}'`);
+  }
+  const csp = [
+    "default-src 'none'", `script-src ${[...scripts].join(' ')}`, "style-src 'self'", "font-src 'self' data:",
+    "img-src 'self' data:", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'",
+  ].join('; ');
+  // Pages combines matching rules. Replace just the CSP and inherit the other security headers from /*.
+  return `\n/app-redline/*\n  ! Content-Security-Policy\n  Content-Security-Policy: ${csp}\n  X-Robots-Tag: noindex, nofollow\n`;
+}
+
+function copyRedline(source: string, destination: string): string {
+  let html = readFileSync(resolve(source, 'index.html'), 'utf8');
+  const head = /<head\b[^>]*>/i;
+  const robots = /<meta\b[^>]*\sname\s*=\s*(?:"robots"|'robots'|robots(?=[\s/>]))[^>]*>/gi;
+  if (!head.test(html)) throw new Error('site-meta: Redline index.html needs a <head>');
+  const robotsTag = '<meta name="robots" content="noindex, nofollow" />';
+  html = robots.test(html) ? html.replace(robots, robotsTag) : html.replace(head, `$&\n  ${robotsTag}`);
+  if (!/<link\b[^>]*\srel\s*=\s*(?:"(?:shortcut )?icon"|'(?:shortcut )?icon'|icon(?=[\s/>]))/i.test(html)) {
+    html = html.replace(/<\/head\s*>/i, '  <link rel="icon" href="../apple-touch-icon.png" />\n$&');
+  }
+  const title = /(<title\b[^>]*>)([^<]*)(<\/title\s*>)/i;
+  html = title.test(html)
+    ? html.replace(title, (tag, open, text, close) => /\bpre-alpha\b/i.test(text) ? tag : `${open}${text.trim()} pre-alpha${close}`)
+    : html.replace(head, '$&\n  <title>Redline pre-alpha</title>');
+
+  cpSync(source, destination, {
+    recursive: true,
+    filter(file) {
+      if (lstatSync(file).isSymbolicLink()) throw new Error(`site-meta: Redline bundle contains a symlink: ${file}`);
+      return true;
+    },
+  });
+  writeFileSync(resolve(destination, 'index.html'), html);
+  return html;
+}
+
 /** The fonts the website uses, inlined, since the content security policy only lets fonts come from data: URLs. */
 function siteFonts(): string {
   const faces: [string, string, number][] = [['Geist Sans', 'geist-sans', 400], ['Geist Sans', 'geist-sans', 500], ['Geist Sans', 'geist-sans', 600], ['Geist Sans', 'geist-sans', 700], ['Geist Mono', 'geist-mono', 400]];
@@ -144,10 +193,17 @@ function siteMeta(): Plugin {
   const raw = process.env.SITE_URL;
   const site = raw ? new URL(raw.endsWith('/') ? raw : `${raw}/`).href : null;
   let outDir = 'dist';
+  let redline: string | null = null;
   return {
     name: 'site-meta',
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);
+      if (config.command !== 'build') return;
+      const productionPages = process.env.CF_PAGES === '1' && process.env.CF_PAGES_BRANCH === 'release';
+      if (site) redline = redlineWebDir();
+      if (productionPages && (!site || !redline)) {
+        throw new Error('site-meta: the Pages release build needs SITE_URL and a Redline web bundle in REDLINE_WEB_DIR or redline-web/');
+      }
     },
     transformIndexHtml(html) {
       if (!site) return html;
@@ -182,7 +238,8 @@ function siteMeta(): Plugin {
       const app = readFileSync(resolve(outDir, 'index.html'), 'utf8');
       const script = moduleScript(app);
       if (script === undefined) throw new Error('site-meta: no module script in index.html to hash');
-      writeFileSync(resolve(outDir, '_headers'), siteHeaders(script));
+      const scopedHeaders = redline ? redlineHeaders(copyRedline(redline, resolve(outDir, 'app-redline'))) : '';
+      writeFileSync(resolve(outDir, '_headers'), siteHeaders(script) + scopedHeaders);
       renameSync(resolve(outDir, 'index.html'), resolve(outDir, 'app.html'));
       const icon = /<link rel="icon"[^>]*>/.exec(readFileSync(resolve('index.html'), 'utf8'))?.[0] ?? '';
       const shared = { icon, logo: /href="([^"]*)"/.exec(icon)?.[1] ?? '', fonts: siteFonts(), css: readFileSync(resolve('site/site.css'), 'utf8') };
@@ -191,6 +248,9 @@ function siteMeta(): Plugin {
         ...shared,
         head: `<link rel="canonical" href="${site}" />\n    <link rel="manifest" href="./manifest.webmanifest" />\n    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />\n    <meta property="og:url" content="${site}" />\n    <meta property="og:image" content="${site}preview.png" />`,
         version: `v${version}`,
+        redlineLink: redline
+          ? '<a href="app-redline/">Open Redline pre-alpha</a>'
+          : '<p>This site build does not include the Redline calculator.</p>',
         desktop: dataUrl('site/app-desktop.webp', 'image/webp'),
         phone: dataUrl('site/app-phone.webp', 'image/webp'),
       }));

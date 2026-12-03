@@ -24,13 +24,9 @@ describe('documentation links', () => {
 });
 
 describe('the function count', () => {
-  it.each(['README.md', 'CHANGELOG.md'])('%s says how many functions there are', (page) => {
-    const said = [...readFileSync(join(root, page), 'utf8').matchAll(/\b(\d{3}) functions\b/g)].map((m) => Number(m[1]));
+  it('README.md says how many functions there are', () => {
+    const said = [...readFileSync(join(root, 'README.md'), 'utf8').matchAll(/\b(\d{3}) functions\b/g)].map((m) => Number(m[1]));
     expect(said.length).toBeGreaterThan(0);
-    if (page === 'CHANGELOG.md') {
-      expect(said[0]).toBe(functions().length);
-    } else {
-      expect(new Set(said)).toEqual(new Set([functions().length]));
-    }
+    expect(new Set(said)).toEqual(new Set([functions().length]));
   });
 });

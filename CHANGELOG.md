@@ -4,6 +4,10 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.4.1-alpha] - 2026-12-03
+
+- You can now try Redline, an early rebuild of Slopculator, at `/app-redline/` on the site. It's a pre-alpha, so expect rough edges. The first time you open it, it starts from a copy of your current sheet and saves its own version, so nothing you do there changes your sheets in the main app. The main app and the offline download work the same as in 0.4.0.
+
 ## [0.4.0-alpha] - 2026-11-30
 
 ### Math and graphing

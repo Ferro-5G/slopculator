@@ -210,6 +210,32 @@ code {
 }
 
 /* Footer */
+.redline {
+  padding: 24px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.redline .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 24px;
+}
+
+.redline h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.redline p {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.redline a {
+  color: var(--link);
+}
+
 footer {
   border-top: 1px solid var(--rule);
   padding: 24px 0 32px;

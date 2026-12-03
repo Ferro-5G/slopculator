@@ -8,6 +8,7 @@ mobile/android/
 mobile/ios/
 dist-node/
 dist-site/
+/redline-web/
 .DS_Store
 Thumbs.db
 *.tgz

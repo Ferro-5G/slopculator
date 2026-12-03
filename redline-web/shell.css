@@ -1,0 +1,154 @@
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: #f1f0ec;
+  font: 13px system-ui, sans-serif;
+  overscroll-behavior: none;
+}
+
+html[data-scheme="light"], html[data-scheme="light"] body {
+  background: #fff;
+}
+
+body {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+main {
+  position: relative;
+  min-height: 0;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+}
+
+/* The app draws its own focus states for the controls inside the canvas. */
+canvas:focus,
+canvas:focus-visible {
+  outline: none;
+}
+
+footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 14px;
+  color: #aeb9d1;
+  text-decoration: none;
+}
+
+footer a:hover, footer a:focus-visible {
+  color: #fff;
+  text-decoration: underline;
+}
+
+html[data-scheme="light"] footer a {
+  color: #3f4b66;
+}
+
+html[data-scheme="light"] footer a:hover, html[data-scheme="light"] footer a:focus-visible {
+  color: #000;
+}
+
+footer a:focus-visible {
+  outline: 2px solid #6e88c0;
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+#loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #000;
+}
+
+/* The fade belongs to the ready state, so a later failure reappears at once. */
+#loading.ready {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease-out, visibility 0s linear 180ms;
+}
+
+.loading-badge {
+  max-width: min(420px, 100% - 48px);
+  padding: 14px 19px 12px;
+  border: 1px solid #50391d;
+  border-radius: 14px;
+  background: #16110b;
+  color: #f7c26c;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.loading-badge noscript {
+  display: block;
+  margin-top: 6px;
+}
+
+.loading-progress {
+  height: 2px;
+  margin-top: 9px;
+  border-radius: 2px;
+  background: currentColor;
+  animation: pulse 1.3s ease-in-out infinite alternate;
+}
+
+#loading.ready .loading-progress {
+  animation: none;
+}
+
+#loading.failed .loading-progress {
+  display: none;
+}
+
+@keyframes pulse {
+  from { opacity: 0.25; }
+  to { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #loading.ready { transition: none; }
+  .loading-progress { animation: none; }
+}
+
+/* WORKAROUND(REDLINE-GAP-#7): Keep Redline's web accessibility mirror and IME bridge
+   visually hidden under strict CSP (where inline style.cssText assignments are blocked). */
+#redline-a11y,
+#redline-ime {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#redline-a11y > * {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
