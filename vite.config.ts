@@ -249,7 +249,7 @@ function siteMeta(): Plugin {
         head: `<link rel="canonical" href="${site}" />\n    <link rel="manifest" href="./manifest.webmanifest" />\n    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />\n    <meta property="og:url" content="${site}" />\n    <meta property="og:image" content="${site}preview.png" />`,
         version: `v${version}`,
         redlineLink: redline
-          ? '<a href="app-redline/">Open Redline pre-alpha</a>'
+          ? '<a class="btn primary small" href="app-redline/">Open Redline pre-alpha</a>'
           : '<p>This site build does not include the Redline calculator.</p>',
         desktop: dataUrl('site/app-desktop.webp', 'image/webp'),
         phone: dataUrl('site/app-phone.webp', 'image/webp'),

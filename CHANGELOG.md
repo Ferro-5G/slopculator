@@ -4,6 +4,11 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.5.1-alpha] - 2026-12-03
+
+- Updated the hosted Redline pre-alpha at `/app-redline/` to match the 0.5 design across desktop and phone: new palette tokens, Modes Appearance picker, colored graph-row badges, redesigned keypad with in-place function decks, and readable phone Nodes framing.
+- Added a plain-English Redline overview on the landing page with a link to [ferro-5g.github.io/redline](https://ferro-5g.github.io/redline/).
+
 ## [0.5.0-alpha] - 2026-12-03
 
 The web app has a new design. It has the same math, sheets, shortcuts, and settings, in a new layout for desktop, tablet, and phone. Your saved sheets open as before.
