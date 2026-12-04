@@ -32,16 +32,6 @@ export const ICONS: Record<string, string> = {
   sigma: '<path d="M12 3.25H4l4 4.75-4 4.75h8"/>',
   history: '<path d="M2.75 8a5.25 5.25 0 1 0 1.55-3.7"/><path d="M2.6 2.6v2.6h2.6"/><path d="M8 5.25V8l2 1.25"/>',
   search: '<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/>',
-  undo: '<path d="M6 3.25 2.75 6.5 6 9.75"/><path d="M3 6.5h6a4 4 0 0 1 0 8H7.5"/>',
-  redo: '<path d="M10 3.25 13.25 6.5 10 9.75"/><path d="M13 6.5H7a4 4 0 0 0 0 8h1.5"/>',
-  sheet: '<path d="M2.75 4h7M2.75 8h4.5M2.75 12h5.75"/><path d="M11.25 8h2M11.25 12h2M12.5 4h.75"/>',
-  plot: '<path d="M2.75 2.5v10.75h10.75"/><path d="M4.75 10.5c2.25 0 2.4-6 4.5-6s1.9 3.25 4 3.25"/>',
-  nodes: '<rect x="1.75" y="2.75" width="4.75" height="4" rx="1.25"/><rect x="9.5" y="9.25" width="4.75" height="4" rx="1.25"/><path d="M6.5 4.75h1.25A1.75 1.75 0 0 1 9.5 6.5M7 4.75c1.5 0 1 6.5 2.5 6.5"/>',
-  keysDown: '<path d="M2.25 2.75h11.5v6.5H2.25ZM4.75 5h.01M7 5h.01M9.25 5h.01M11.5 5h.01M5.5 7.25h5"/><path d="M6 11.75l2 1.75 2-1.75"/>',
-  enter: '<path d="M13 3.5v3.75a1.75 1.75 0 0 1-1.75 1.75H3.25"/><path d="M6 6 3 9l3 3"/>',
-  close: '<path d="M4 4l8 8M12 4l-8 8"/>',
-  more: '<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.2"/>',
-  help: '<path d="M6 6.1A2.05 2.05 0 0 1 8 4.5c1.2 0 2.1.8 2.1 1.9 0 1.5-2.1 1.7-2.1 3.1"/><path d="M8 12h.01" stroke-width="2"/>',
   clear: '<path d="M3 4.5h10M6.25 4.5V3h3.5v1.5M4.5 4.5l.6 8.1a.75.75 0 0 0 .75.65h4.3a.75.75 0 0 0 .75-.65l.6-8.1"/>',
 };
 export function icon(name: keyof typeof ICONS): HTMLElement {

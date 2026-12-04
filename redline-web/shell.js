@@ -242,26 +242,6 @@
     else download();
   }
 
-  // Save the graph, which arrives as an SVG, as a PNG at twice its size.
-  async function savePicture(svg) {
-    try {
-      const image = new Image();
-      image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth * 2;
-      canvas.height = image.naturalHeight * 2;
-      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-      const link = document.createElement("a");
-      link.href = canvas.toDataURL("image/png");
-      link.download = "slopculator-graph.png";
-      link.click();
-      send(EXPORTED, "download");
-    } catch {
-      send(EXPORTED, "failed");
-    }
-  }
-
   const dark = matchMedia("(prefers-color-scheme: dark)");
   const sendScheme = () => send(SCHEME, dark.matches ? "dark" : "light");
   dark.addEventListener("change", () => {
@@ -288,15 +268,8 @@
     replace: body => save(body, true),
     export: text => text ? exportText(text) : send(EXPORTED, "failed"),
     exportrejected: () => base?.raw ? exportText(base.raw) : send(EXPORTED, "failed"),
-    picture: savePicture,
     unsaved: value => { unsaved = value === "1"; },
     scheme: value => { document.documentElement.dataset.scheme = value; },
-    // The app's page color, for the strip around the canvas and the browser's bar.
-    ground(value) {
-      if (!/^#[0-9a-f]{6}$/.test(value)) return;
-      document.documentElement.style.setProperty("--ground", value);
-      document.querySelector('meta[name="theme-color"]').content = value;
-    },
   };
 
   // Replace the loading badge, or cover a stopped canvas, with a plain message.
@@ -316,35 +289,8 @@
       : "Slopculator Redline could not load. Reload the page to try again.");
   }
 
-  // Redline draws canvas text in "system-ui" and "monospace". Here those are the original app's typefaces, and the
-  // weight 501 asks for its math face. The system's fonts stay behind them for the glyphs they lack.
-  const text = document.createElement("canvas").getContext("2d", {willReadFrequently: true});
-  const fontOf = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "font");
-  const FACES = {
-    math: '"STIX Two Text", "Times New Roman", "Schibsted Grotesk", serif',
-    mono: 'Superscripts, "Geist Mono", ui-monospace, Consolas, monospace',
-    sans: 'Superscripts, "Schibsted Grotesk", system-ui, sans-serif',
-  };
-  Object.defineProperty(text, "font", {
-    get: () => fontOf.get.call(text),
-    set(value) {
-      const [, style, weight, size, face] = /^(italic )?(\d+) ([\d.e+-]+px) (.+)$/.exec(value);
-      const math = weight === "501";
-      const family = FACES[math ? "math" : face === "monospace" ? "mono" : "sans"];
-      fontOf.set.call(text, `${style ?? ""}${math ? 500 : weight} ${size} ${family}`);
-      // The original sets its answers a little tighter than the face does.
-      text.letterSpacing = !math && face === "monospace" && weight === "500" ? `${parseFloat(size) * -0.02}px` : "0px";
-    },
-  });
-  // Text is measured once and cached, so the app waits for the faces. One that does not load falls back to the next.
-  function loadFonts(module) {
-    module.addRunDependency("fonts");
-    Promise.allSettled([...document.fonts].map(face => face.load())).then(() => module.removeRunDependency("fonts"));
-  }
-
   globalThis.Module = {
-    rlTextContext: text,
-    preRun: [module => { module.ENV.SLOPCULATOR_WEB = "1"; }, loadFonts],
+    preRun: [module => { module.ENV.SLOPCULATOR_WEB = "1"; }],
     print(line) {
       const [, name, body] = /^slopculator:([a-z]+):?([^]*)$/.exec(line) ?? [];
       if (Object.hasOwn(commands, name ?? "")) commands[name](body);

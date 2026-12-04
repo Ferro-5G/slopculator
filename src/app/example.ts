@@ -1,4 +1,5 @@
-// The first run's example: a slider and the curve it moves, already on the graph. It's made of ordinary lines (flagged `example`), so it can be edited like any other; Clear example takes it away with an
+// The first run's example: a slider wired to a curve, wired to the graph, on the canvas beside the composer. It's made
+// of ordinary lines (flagged `example`), so it can be edited like any other; Clear example takes it away with an
 // Undo, and Help or Examples brings it back.
 import { EXAMPLE_CLEARED, EXAMPLE_LINES, isExampleRow } from '../ui/canvas';
 import { isBlankSheet, nextColor } from '../ui/document';
@@ -29,8 +30,6 @@ export function firstRunExample(): void {
   if (store.get(KEYS.firstRun) || !isBlankSheet(doc.rows)) return;
   store.set(KEYS.firstRun, 'example');
   putExample();
-  // A phone opens on the sheet with its tabs in sight; the keys come up with the first tap on the composer.
-  doc.ui.keypad = false;
   saveSoon();
 }
 

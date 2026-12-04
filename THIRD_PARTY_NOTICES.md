@@ -6,9 +6,9 @@ Slopculator's own code is under the MIT License (see [LICENSE](LICENSE)). The bu
 
 | Component | License | Notes |
 | --- | --- | --- |
-| Schibsted Grotesk (via @fontsource) | SIL Open Font License 1.1 | Latin subsets are embedded in the single-file build. Copyright 2023 The Schibsted-Grotesk Project Authors (`github.com/schibsted/schibsted-grotesk`). |
-| Geist Mono (via @fontsource) | SIL Open Font License 1.1 | Latin subsets are embedded in the single-file build. Copyright 2024 The Geist Project Authors (`github.com/vercel/geist-font`). Exponent glyphs drawn from Geist Mono are added to the fonts bundled in the apps and to `src/assets/Superscripts.woff2`. |
-| STIX Two Text (via @fontsource) | SIL Open Font License 1.1 | Latin and Greek subsets are embedded in the single-file build. Copyright 2001-2021 The STIX Fonts Project Authors (`github.com/stipub/stixfonts`). |
+| IBM Plex Sans, IBM Plex Sans Condensed, IBM Plex Mono (via @fontsource) | SIL Open Font License 1.1 | Latin and Greek subsets are embedded in the single-file build. Copyright IBM Corp. "Plex" is a reserved font name. |
+| Geist Sans, Geist Mono (via @fontsource) | SIL Open Font License 1.1 | Latin subsets are embedded in the single-file build. Copyright 2023 Vercel, made in collaboration with basement.studio. Exponent glyphs drawn from Geist Mono are added to the fonts bundled in the apps and to `src/assets/Superscripts.woff2`. |
+| Liquid Glass WebGL2 engine (`src/app/glass/engine.ts`, `src/app/glass/dom-snapshot.ts`) | MIT License | Copyright Bilal Gursen (`github.com/bilalgursen/liquid-glass`), with spring and optics constants attributed to Glass HQ (`liquid-glass`, MIT) and `liquid-glass-studio` (MIT). |
 
 ## HVAC data and equations
 

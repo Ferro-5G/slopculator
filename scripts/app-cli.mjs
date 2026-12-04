@@ -63,6 +63,7 @@ async function readState(page) {
       hidden: el.hidden,
       open: el.classList.contains('open'),
     }));
+    const list = document.querySelector('#list, .rows');
     const modals = [...document.querySelectorAll('dialog[open], [role=dialog][aria-modal=true]:not([hidden])')].map((el) => ({
       tag: el.tagName.toLowerCase(),
       class: el.className,
@@ -75,6 +76,7 @@ async function readState(page) {
       settings: api.settings(),
       graphView: api.graph.view(),
       graphNames: api.graph.names(),
+      scrollState: list?.getAttribute('data-scroll') ?? null,
       presence,
       modals,
       inertCount,

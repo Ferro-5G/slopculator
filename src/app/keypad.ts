@@ -1,10 +1,10 @@
-import { type Key, keyCall, capTone, keyCaption, legendText, LONG_LABEL, keyLegend, CLEAR_ARM_MS, CLEAR_MS, CARET_DELAY_MS, CARET_REPEAT_MS, CARET_SCRUB, LABEL_TWO, LABEL_MIN, deskPadRows, isWordKey } from '../ui/keypad';
+import { type Key, keyCall, capTone, keyCaption, legendText, LONG_LABEL, keyLegend, CLEAR_ARM_MS, CLEAR_MS, CARET_DELAY_MS, CARET_REPEAT_MS, CARET_SCRUB, LABEL_TWO, LABEL_MIN, padRows, isWordKey } from '../ui/keypad';
 import { caretStep } from '../ui/lineedit';
 import { backspaceEdit } from '../ui/slots';
 import { h } from './dom';
 import { pushStep, deleteRow, addTable, clearAll, withoutRecording } from './edits';
 import { buildMenu } from './file';
-import { keypadEl } from './layout';
+import { keypadEl, composerDock } from './layout';
 import { applyBackspace, editText, commitLine, commaSteps, insertText } from './lineeditor';
 import { openMatrixEditor } from './editors';
 import { kb } from './platform';
@@ -187,12 +187,24 @@ function backKey(b: HTMLButtonElement): () => boolean {
 }
 let keyHelp: HTMLElement | null = null;
 let keyHelpTimer = 0;
+export const keyHint = h('div', { class: 'key-hint', 'aria-live': 'polite' });
+export function cancelKeyHintTimer(): void {
+  clearTimeout(keyHelpTimer);
+}
+export function clearKeyHintSoon(): void {
+  keyHelpTimer = window.setTimeout(() => keyHint.replaceChildren(), 80);
+}
 function showKeyHelp(k: Key | null, key?: HTMLElement, now = false): void {
   const tip = keyHelp;
   if (!tip) return;
-  // Self-explanatory keys (digits, basic operators, ENTER, or keys without help text).
+  // Self-explanatory keys (digits, basic operators, ENTER, or keys without help text) stay quiet in the hover strip.
   if (k && (!k.title || k.quiet)) k = null;
-  clearTimeout(keyHelpTimer);
+  cancelKeyHintTimer();
+  if (keyHint.offsetParent) {
+    if (k) fillKeyHelp(keyHint, k);
+    else clearKeyHintSoon();
+    return;
+  }
   if (!k || !key) {
     keyHelpTimer = window.setTimeout(() => { tip.classList.remove('on'); }, 80);
     return;
@@ -222,7 +234,7 @@ function fillKeyHelp(keyHelp: HTMLElement, k: Key): void {
   keyHelp.replaceChildren(h('span', { class: 'kh-key' }, k.label), h('span', { class: 'kh-text' }, text));
 }
 /**
- * Measured rather than styled by length, because the key width follows the window.
+ * Measured rather than styled by length, because the two looks use different faces and the key width follows the window.
  * Reads happen in one pass and writes in another, so it costs two layouts per keypad build or resize.
  */
 let fitQueued = false;
@@ -282,19 +294,18 @@ export function fitKeyLabels(): void {
 }
 export function buildKeypad(): void {
   const numpad = h('div', { class: 'numpad', role: 'group', 'aria-label': 'Number pad' });
-  const stage = h('div', { class: 'pad-stage' }, numpad, tiPage);
-  const grid = h('div', { class: 'keys' }, tiRows, deckBar, stage);
+  const grid = h('div', { class: 'keys' }, tiRows, numpad);
   keyHelp = h('div', { class: 'key-help', role: 'tooltip', 'aria-live': 'polite' });
 
   const row = (r: Key[]) => h('div', { class: 'krow' }, ...r.map((k) => keyButton(k)));
-  const navRows = (): HTMLButtonElement[][] => [...tiRows.children, deckBar, ...numpad.querySelectorAll<HTMLElement>('.krow')].map((r) => [...r.querySelectorAll<HTMLButtonElement>('.key')]);
+  const navRows = (): HTMLButtonElement[][] => [...tiRows.children, ...numpad.querySelectorAll<HTMLElement>('.krow')].map((r) => [...r.querySelectorAll<HTMLButtonElement>('.key')]);
 
   const show = () => {
     redrawKeys = show;
     // A key with focus is about to be replaced; focus stays in the keys instead of falling to the page, where the next
     // digit typed would be lost.
     const keyFocused = grid.contains(document.activeElement);
-    numpad.replaceChildren(...deskPadRows(doc.ui.padLeft).map(row));
+    numpad.replaceChildren(...padRows(doc.ui.padLeft).map(row));
     buildThumbRows();
     grid.classList.toggle('pad-left', !!doc.ui.padLeft);
     grid.setAttribute('aria-label', 'Keys over the number pad. Arrow keys move; typing goes to the line.');
@@ -347,7 +358,13 @@ export function buildKeypad(): void {
     if (!t.classList.contains('key')) return;
     grid.querySelectorAll<HTMLButtonElement>('.key').forEach((k) => (k.tabIndex = k === t ? 0 : -1));
   });
-  keypadEl.append(h('div', { class: 'pad' }, h('div', { class: 'pad-main' }, grid)), keyHelp);
+  // One unified deck bar sits across the top of the keypad; below it, the pad and any open category page swap in-place.
+  keypadEl.append(
+    deckBar,
+    h('div', { class: 'pad-stage' }, h('div', { class: 'pad' }, h('div', { class: 'pad-main' }, grid, keyHelp)), tiPage),
+  );
+  // Mount the hover hint on the composer dock so it floats cleanly above the composer and still works when the keypad is folded.
+  composerDock.append(h('div', { class: 'key-foot' }, keyHint));
   show();
 }
 let lastKeyFocus: Element | null = null;

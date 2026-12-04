@@ -2,14 +2,12 @@
 
 Everything below works on desktop and phones except where noted. See [Functions](functions.md) for the full function list and [Guide](guide.md) for worked examples.
 
-## Typing and the sheet
+## Typing and the canvas
 
 Type an expression in the composer and press Enter.
 
-- Each line you send joins the sheet, with its answer at the right. Click a line to edit it in place.
-- On desktop, the sheet is on the left and the graph fills the rest of the window. Drag the edge between them to resize, or double-click it to reset.
-- **Graph | Nodes** in the top bar switches the large area between the graph and a node view of the same sheet, where each line is a card and wires show which lines use which.
-- On phones and narrow windows (`<= 760 px`), **Sheet**, **Graph**, and **Nodes** are tabs at the bottom.
+- On desktop, sent lines stack in the left sidebar and appear as connected blocks on the canvas. Click a line in either place to edit it; hover a sidebar line to highlight its block.
+- On phones and narrow windows (`<= 760 px`), blocks stack in a single column with connecting wires in the left gutter.
 - `a = 3` defines a variable with a slider. `f(x) = x^2` defines a reusable function and plots it.
 - `ans` refers to the line above. With **Line letters** on (Modes), line 1 is `A`, line 2 is `B`, and so on.
 - Anything with `x` plots automatically: `y = 2x + 1`, `x = 3`, `x^2 + y^2 = 16`, `y > x^2`.
@@ -65,32 +63,31 @@ Work saves automatically in your browser. Once you name a sheet (**File -> Save*
 
 Press `Ctrl+K` (`⌘K` on Mac) or click **Find** to search functions by name or what they do (like "percentile", "area between", or "miles to km"), run commands, or insert examples. Picking a function highlights the keypad tab where it lives.
 
-The keypad sits below the composer. Its second row holds five category tabs: **Math**, **Stats**, **Chance**, **Matrix**, and **HVAC**.
+The keypad sits below the composer with **123** and five category tabs: **Math**, **Stats**, **Chance**, **Matrix**, and **HVAC**.
 
-- Clicking a tab swaps the number pad for that category's functions and builders. Click **123**, the same tab, or a function, or press Esc, to get the number pad back.
+- Clicking a tab swaps the number pad for that category's tiles and builders without covering the canvas. Click **123**, the active tab, a tile, or press Esc to return.
 - On desktop, hovering a key or tile shows a short hint above the keypad.
 - Matrix tiles (`2 × 2`, `3 × 3`) insert empty cells; press comma or Enter to advance. Larger matrices, shapes, vectors, calculus, distributions, and HVAC tools also have builders at the top of their tabs.
 - Hold `←` or `→` to repeat caret movement; hold `⌫` to clear the line. **AC** clears the sheet.
-- Click the keyboard icon in the desktop top bar to hide or show the keypad. On phones, the same icon in the composer puts the keys away, and tapping the composer brings them back.
+- Click **Keypad** in the desktop top bar to hide or show the keypad.
 
 ## Graphing
 
-Anything you plot draws on the graph beside the sheet, or on the **Graph** tab on a phone, where your sliders and the graph tools float over the curve. In the node view, the graph is a card: drag its top bar to move it and its bottom-right corner to resize it.
+Any plotted expression creates a graph block on the canvas. On desktop, drag its top bar to move it and its bottom-right corner to resize it.
 
 - Drag to pan, scroll to zoom, Shift+drag to box-zoom, and hover to trace.
 - Zeros, extrema, y-intercepts, and intersections show dots; hover to snap and click to pin coordinates.
-- Dragging a slider updates curves and answers live. In the node view, the values show along the wires. Whole-number sliders step by 1 from 0 to twice their value.
+- Dragging a slider updates wired curves and blocks live, showing values along the wires. Whole-number sliders step by 1 from 0 to twice their value.
 - Graph toolbar buttons zoom, Fit, square axes (`1:1`), reset Home, and export PNG.
 - Keyboard controls when the graph has focus: arrows pan, `+`/`−` zoom, `F` fits, `S` squares axes, `0` resets, `P` saves PNG, `C` copies PNG, `[` and `]` step through marked points, Enter pins, Delete clears pins.
 
 ## Phone and narrow windows
 
-At `760 px` and below, the sheet, graph, and nodes become tabs, and the top bar floats over them. Nodes opens on your first cards at a size you can read. Tap **Fit** to see them all.
+Below `760 px`, the layout switches to a single column above the docked composer and keypad.
 
-- **ABC** in the composer switches to your phone's own keyboard. **AC** beside the sheet's name clears the sheet.
-- The top bar holds **Deg | Rad**, undo, **Find**, **History**, **Modes**, and **File**.
-- Turn the phone sideways to put the keypad, or the graph's sliders and tools, down the right side.
-- Long-press a line for its menu, including **Reorder lines** (adds `↑`/`↓` buttons until you tap **Done**).
+- The deck bar adds **ABC** (to toggle the phone keyboard) and **AC**.
+- The top bar holds **Deg | Rad**, **Modes** (which includes Appearance), **Find**, **File**, and **History**.
+- Long-press a block for its menu, including **Reorder lines** (adds `↑`/`↓` buttons until you tap **Done**).
 - Add the page to your phone's home screen to open it full screen.
 
 ## Keyboard shortcuts
@@ -115,10 +112,13 @@ Every area is one Tab stop (top bar, line tools, composer, keypad, graph), with 
 | Ctrl+Alt+Shift+N | New sheet |
 | Ctrl+Alt+Y | History |
 | Ctrl+Alt+D / E / M / P / L | Deg/Rad, Exact, Sample SD, Percent, Line letters |
+| Ctrl+Alt+T | Next theme |
 | Ctrl+Alt+H | Shortcuts list |
 
-## Modes and accessibility
+## Looks and accessibility
 
-**Modes** holds every setting. **Appearance** at the top of the panel goes to the theme: **System**, **Light** or **Dark**, with **High contrast** for any of them, and **Black background** for when it's dark. Below the theme are Motion (Full, Reduced, Off), the graph's frame rate, and which side the number pad is on.
+Open **Appearance** (sliders icon on desktop, or inside Modes on phones) to switch between **Modern** and **Retro**, pick System/Light/Dark, enable Pure black (OLED) or High contrast, choose an accent color, adjust Aurora/Keyboard Glow, or set Motion (Full, Reduced, Off).
+
+There is also a hidden color theme unlocked with the classic code on the number pad arrows followed by B A.
 
 Screen readers announce answers after a typing pause, label every line and graph, respect system Reduce Motion, and pair High contrast errors with symbols.

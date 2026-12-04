@@ -325,27 +325,6 @@ export function wideHomeView(rects: readonly Rect[], area: Rect, composer: Rect 
   return views.reduce((best, v) => (v.scale > best.scale ? v : best), views[0] ?? fitAll(rects, area));
 }
 
-/** The least a phone's first look at a sheet zooms out to: a card's smallest words stay readable. */
-export const READABLE_SCALE = 0.85;
-/** The room a phone's first look keeps round the first cards, and the least it keeps beside wide ones. */
-const OPENING_PAD = 16, OPENING_PAD_MIN = 8;
-/**
- * A phone's first look at a sheet: all of it while that's readable, else the first cards. Those start at the card
- * nearest the top left, at 100% or as much under it, down to READABLE_SCALE, as shows the widest card beside it whole.
- * @param cards every block and open tray; `whole` is the view that shows them all, `free` the part of the screen it has.
- */
-export function openingView(cards: readonly Rect[], whole: CanvasView, free: Rect): CanvasView {
-  if (!cards.length || whole.scale >= READABLE_SCALE) return whole;
-  const first = cards.reduce((a, b) => (b.x + b.y < a.x + a.y ? b : a));
-  // The cards that start in the first one's column and on the first screen.
-  const near = cards.filter((c) => c.x < first.x + first.w && c.x + c.w > first.x && c.y < first.y + free.h / READABLE_SCALE);
-  const x = Math.min(...near.map((c) => c.x)), y = Math.min(...near.map((c) => c.y));
-  const w = Math.max(...near.map((c) => c.x + c.w)) - x;
-  const scale = Math.max(READABLE_SCALE, Math.min(1, (free.w - 2 * OPENING_PAD) / w));
-  const left = Math.max(OPENING_PAD_MIN, Math.min(OPENING_PAD, (free.w - w * scale) / 2));
-  return { scale, dx: free.x + left - x * scale, dy: free.y + OPENING_PAD - y * scale };
-}
-
 /** Where the composer sits: centred in the room the keypad leaves, as wide as it may be. */
 export function composerSpan(width: number, keysShown: boolean): { x: number; w: number } {
   const room = width - (keysShown ? KEYS_ROOM : 0);

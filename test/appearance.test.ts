@@ -39,14 +39,20 @@ describe('Appearance: the old theme preference read as Mode, Pure black and High
     expect(interfaceStyle({ mode: 'light', pureBlack: false, contrast: false })).toBe('light');
   });
 
-  it('keeps OLED surfaces neutral and the operator caps uncolored', () => {
+  it('keeps one unified surface ladder per theme, neutral OLED surfaces, and uncolored operator caps', () => {
     const css = paletteCss('modern');
-    const oled = css.slice(css.indexOf("[data-theme='oled'] {"));
-    const body = oled.slice(0, oled.indexOf('}'));
-    expect(body).toContain('--bg: #000000;');
-    for (const [, name, r, g, b] of body.matchAll(/(--(?:bg|well|panel|key|key-fn|key-act|key-bed|graph-bg)): #(..)(..)(..);/g)) {
-      const [red, green, blue] = [r, g, b].map((x) => parseInt(x, 16));
-      expect(Math.max(red, green, blue) - Math.min(red, green, blue), `OLED ${name} should stay neutral, not blue-tinted`).toBeLessThanOrEqual(6);
+    const required = ['--surface-ground', '--surface-dot', '--surface-rail', '--surface-card', '--surface-composer', '--surface-menu', '--surface-glass', '--surface-glass-tint', '--surface-glass-search'];
+    for (const token of required) expect(css).toContain(`${token}:`);
+    const oledBlock = css.slice(css.indexOf("[data-theme='oled'] {"));
+    const oledBody = oledBlock.slice(0, oledBlock.indexOf('}'));
+    expect(oledBody).toContain('--surface-ground: #000000;');
+    for (const match of oledBody.matchAll(/--surface-(?:dot|rail|card|card-hover|composer|menu|glass|glass-tint|glass-search):\s*([^;]+);/g)) {
+      const val = match[1].trim();
+      const rgb = val.startsWith('#')
+        ? [parseInt(val.slice(1, 3), 16), parseInt(val.slice(3, 5), 16), parseInt(val.slice(5, 7), 16)]
+        : val.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)?.slice(1, 4).map(Number);
+      expect(rgb, `unparseable OLED surface ${val}`).toBeTruthy();
+      expect(Math.abs(rgb![0] - rgb![2]), `OLED surface ${match[0]} should stay neutral, not blue-tinted`).toBeLessThanOrEqual(6);
     }
     for (const theme of ['paper', 'ink', 'oled', 'contrast', 'contrastLight'] as const) {
       const p = paletteFor('modern', theme);

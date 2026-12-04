@@ -4,15 +4,14 @@ Every user-facing feature in Slopculator, how a user reaches it, and what proves
 
 ## Sheet and composer
 
-- **Composer** (`.composer .expr`). The active input under the sheet. Typing mirrors typeset math above or beside the field (`src/ui/composerline.ts`), and `Enter` commits the line and starts a new one. Proof: `window.slopculator.lines()` includes the expression and its evaluated result.
-- **Line editing and math fixes** (`.rows .row`, `button.fix`, `.warn-dot`). Clicking a line opens it for editing in place. Mistake warnings (`src/engine/diagnostics.ts`) show `!` chips with one-click `Use ...` fixes (`Ctrl+Enter` applies a single fix). Proof: clicking the fix rewrites the line and removes the warning.
+- **Composer** (`.composer .expr`). The active input at the bottom of the sheet. Typing mirrors typeset math above or beside the field (`src/ui/composerline.ts`), and `Enter` commits the line and starts a new one. Proof: `window.slopculator.lines()` includes the expression and its evaluated result.
+- **Line editing and math fixes** (`.rows .row`, `button.fix`, `.warn-dot`). Clicking a block re-opens it in the composer. Mistake warnings (`src/engine/diagnostics.ts`) show `!` chips with one-click `Use ...` fixes (`Ctrl+Enter` applies a single fix). Proof: clicking the fix rewrites the line and removes the warning.
 - **Steps / Unfold** (`src/app/unfold.ts`, `src/ui/unfold.ts`). Expands a line into intermediate sub-expression values via `parseSpanned` and `evaluateParts`. Proof: opening Steps renders each intermediate expression and its value without changing the line's answer.
 - **Tables and regressions** (`File -> Add a table` or `y1 ~ m x1 + b`). Multi-column tables feed regressions (`src/engine/regress.ts`, `src/engine/fit.ts`) and plot points. Proof: table columns evaluate and regression lines report fitted parameters and R^2.
 
-## Layout, nodes, and wires
+## Canvas, wires, and layout
 
-- **Sheet and stage** (`src/app/layout.ts`, `src/app/shell.ts`). The sheet is a column on the left, and the stage beside it shows the graph or the nodes (`Graph | Nodes` in the top bar). At `<= 760 px`, Sheet, Graph and Nodes are tabs (`.tab-bar`). Proof: switching view keeps every line and the graph's view.
-- **Nodes** (`src/app/canvas.ts`, `src/app/nodegraph.ts`, `src/ui/canvas.ts`, `src/ui/canvaswide.ts`). Each line is a card on a 2D canvas, with draggable positions, editable inputs and dependency wires. The view follows the sheet until the person pans or zooms: all of it, or on a phone the first cards at 85% or more (`openingView`) until Fit. Proof: `.cv-zoom` reads 85% or more when a phone opens Nodes, cards never overlap after settle and wires connect defining lines to the lines that use them.
+- **Wide 2D Canvas and narrow Cascade** (`src/app/canvas.ts`, `src/ui/canvas.ts`, `src/ui/canvaswide.ts`, `src/ui/cascade.ts`). Windows wider than 760 px lay blocks out on a 2D canvas with draggable positions and dependency wires; windows `<= 760 px` switch to a single-column Cascade stack with non-crossing gutter wire lanes. Proof: blocks never overlap after settle and wires connect defining lines to dependent lines.
 - **Wire tags** (`src/app/wiretags.ts`, `src/ui/wiretags.ts`). Hovering a line or dragging a slider shows live values and deltas along outgoing wires. Proof: `.wire-tag` updates synchronously during a slider drag.
 - **First-run welcome example** (`src/app/example.ts`). Fresh profiles open with an isolated example sheet (`slopculator:first-run` suppresses it once seen). Proof: clearing storage and loading shows the welcome frame without overwriting saved sheets.
 
@@ -26,7 +25,7 @@ Every user-facing feature in Slopculator, how a user reaches it, and what proves
 
 - **Keypad and Thumb Index** (`src/app/keypad.ts`, `src/app/thumb.ts`, `src/ui/keypad.ts`, `src/ui/thumbindex.ts`). Categorized function tabs (`data-key`, `data-action`) with keyboard toggle (`Ctrl+Alt+Shift+K`). Proof: pressing a key inserts its template at the caret and `test/keypad.test.ts` + `test/thumbindex.test.ts` pass.
 - **Find palette** (`.head-find`, `Ctrl+K`, `dialog.palette`). Searches built-in functions, commands, examples, and combine actions. Proof: typing a query filters results and `Enter` runs or inserts the selected item.
-- **Modes** (`src/app/settings.ts`, `src/app/theme.ts`, `src/app/motion.ts`). One panel: a sheet from the bottom on phones, a panel at the right elsewhere. It controls Degrees/Radians, Exact, Huge answers, Long numbers, Sample/Pop, Percent, Working, Complex, Line names, Rounding, the theme (`System` / `Light` / `Dark`, High contrast, Black background), Motion (`Full` / `Reduced` / `Off`), the graph's frame rate and the number pad's side. Presence transitions expose `data-presence` (`closed | opening | open | closing`) and hold the background `inert` until `closed`. Proof: toggling a mode updates `window.slopculator.settings()` and recomputes affected lines.
+- **Modes sheet and Appearance** (`src/app/settings.ts`, `src/app/theme.ts`, `src/app/motion.ts`). Controls Degrees/Radians, Exact, Complex, Sample/Pop, Percent, Decimal places, Line names, Theme, Look, Motion (`Full` / `Reduced` / `Off`), and Sound. Modal presence transitions expose `data-presence` (`closed | opening | open | closing`) and hold background `inert` until `closed`. Proof: toggling a mode updates `window.slopculator.settings()` and recomputes affected lines.
 
 ## Persistence, sharing, and multi-tab safety
 

@@ -4,20 +4,22 @@ import { initCommands } from './commands';
 import { buildMenu, initFile } from './file';
 import { initGraphpane, restoreLeft } from './graphpane';
 import { fitKeyLabels, buildKeypad, initKeypad } from './keypad';
-import { exampleGraph, graph } from './layout';
+import { graph } from './layout';
 import { initCanvas, layoutCanvas } from './canvas';
 import { composerRowId, initComposer } from './composer';
 import { firstRunExample } from './example';
 import { initLineoutput } from './lineoutput';
+import { initListscroll } from './listscroll';
 import { initListtools } from './listtools';
 import { rebuildRows, initRows } from './rows';
 import { focusRow, views } from './rowviews';
-import { initSettings } from './settings';
+import { fitBar, initSettings } from './settings';
 import { connectScreen, recompute } from './sheet';
 import { renderResults } from './render';
 import { applyUI, initShell } from './shell';
 import { applyTheme, initTheme } from './theme';
 import { initEdits } from './edits';
+import { initLiquidGlass } from './liquidglass';
 import { initThumb } from './thumb';
 
 /**
@@ -28,6 +30,7 @@ import { initThumb } from './thumb';
 export function boot(): void {
   connectScreen({ rebuildRows, renderResults, focusRow, inputOf: (id) => views.get(id)?.input });
   initOverlay();
+  initListscroll();
   initGraphpane();
   initFile();
   initEdits();
@@ -42,10 +45,11 @@ export function boot(): void {
   initCommands();
   initAgentapi();
   // Canvas text can't use a web font until it has loaded, so the plot redraws once they have.
-  void document.fonts.ready.then(() => { graph.refreshTheme(); exampleGraph.refreshTheme(); fitKeyLabels(); layoutCanvas(); });
-  // A face a line first uses (an italic, a weight) loads late too, and initLineoutput's listener, which runs before this one, has just
-  // re-measured the lines with it: lay them out in the same task, so no frame shows the old sizes.
-  document.fonts.addEventListener('loadingdone', () => layoutCanvas());
+  void document.fonts.ready.then(() => { graph.refreshTheme(); fitKeyLabels(); fitBar(); layoutCanvas(); });
+  // A look's faces load when it's first chosen, after its refit: fold the bar again once they're in. A face a line
+  // first uses (an italic, a weight) loads late too, and initLineoutput's listener, which runs before this one, has just
+  // re-measured the lines with it: lay the canvas out in the same task, so no frame shows wires to the old sizes.
+  document.fonts.addEventListener('loadingdone', () => { fitBar(); layoutCanvas(); });
   applyTheme();
   restoreLeft();
   buildMenu();
@@ -57,5 +61,6 @@ export function boot(): void {
   rebuildRows();
   recompute();
   linesFromUrl();
+  initLiquidGlass();
   requestAnimationFrame(() => focusRow(composerRowId()));
 }

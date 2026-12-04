@@ -1,5 +1,6 @@
-// The phone app's glass: the corners of its cards and of the composer island, and a card's frosted fill, lit edge and
-// lift, from the palette. The web has its own glass, for floating controls only (src/styles/tokens.css).
+// Modern's glass, as every front end draws it: the corners of its cards and of the composer island, and a card's
+// frosted fill, lit edge and lift, from the palette. The phone app sets these on its views; the web takes them as
+// stylesheet variables (webtokens.ts).
 import type { Palette } from './palettes.ts';
 
 /** A glass card's corner: blocks and the graph card. */

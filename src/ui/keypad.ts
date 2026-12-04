@@ -50,21 +50,13 @@ export function padRows(padLeft = false): Key[][] {
   return PAD.map((r) => [r[5], r[2], r[3], r[4], r[0], r[1]]);
 }
 
-/** The one accent-filled key: on the phone apps' composer, and at the foot of the web's pad. */
+/** The composer's send key: the one accent-filled key, drawn on the composer rather than on the pad. */
 export const ENTER: Key = { label: 'ENTER', action: 'enter', tone: 'hero' };
 
 export const ANS: Key = { label: 'ans', ins: 'ans', title: 'Answer from the line above', tone: 'fn' };
 export const AC: Key = { label: 'AC', action: 'clearall', title: 'Clear all (Ctrl+Alt+Backspace)', tone: 'red' };
-/** ÷, on the pad's top row; on the web, at the end of the function tabs. */
+/** ÷, on the pad's top row. */
 export const DIV: Key = PAD[0][5];
-/**
- * The web's pad. ÷ goes up beside the function tabs, × − + each move up a row, and enter takes the corner under them,
- * where a number pad has it.
- */
-export function deskPadRows(padLeft = false): Key[][] {
-  const ops = [...PAD.slice(1).map((r) => r[5]), ENTER];
-  return PAD.map((r, i) => (padLeft ? [ops[i], r[2], r[3], r[4], r[0], r[1]] : [...r.slice(0, 5), ops[i]]));
-}
 
 export const LONG_LABEL = 7;
 /** Every caption's size, in points (dp, px), on every platform and in both looks. One that can't fit is left off. */

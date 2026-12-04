@@ -16,7 +16,7 @@ import { syncGraphChips, syncGraphSliders } from './graphpane';
 import { graph, listEl, announcer } from './layout';
 import { updateHint, drawSlots, lineCalm, CLOSERS, complete, jumpToNextSlot, autoPair, rowKeys, applyBackspace } from './lineeditor';
 import { lineFixes, measureTex } from './lineoutput';
-import { revealRow } from './listscroll';
+import { syncListEdges, revealRow } from './listscroll';
 import { coarse, kb } from './platform';
 import { renderResults } from './render';
 import { type RowView, views, viewOfInput, focusRow, isHostedRow } from './rowviews';
@@ -58,7 +58,7 @@ export function rebuildRows(): void {
   const cid = composerRowId();
   const inComposer = views.get(cid)?.el;
   if (inComposer && inComposer.parentElement !== composerSlot) composerSlot.replaceChildren(inComposer);
-  let at = [...listEl.children].findIndex((el) => el.classList.contains('row') || el.classList.contains('blk-graph') || el.classList.contains('ln-editing'));
+  let at = [...listEl.children].findIndex((el) => el.classList.contains('row') || el.classList.contains('blk-graph'));
   if (at < 0) at = listEl.children.length;
   for (const row of doc.rows) {
     if (row.id === cid || isHostedRow(row.id)) continue;
@@ -67,6 +67,7 @@ export function rebuildRows(): void {
     at++;
   }
   if (had > 0 && fresh.length <= 3) for (const el of fresh) pulse(el, 'enter');
+  syncListEdges();
   if (reordering) syncReorder();
 }
 let closeLineMenu = () => {};
@@ -233,7 +234,7 @@ function makeExprView(row: Extract<Row, { kind: 'expr' }>): RowView {
   el.addEventListener('mouseenter', () => { if (!v.chip.hidden) graph.update({ hoverRowId: row.id }); });
   el.addEventListener('mouseleave', () => { if (graph.hoveredRow === row.id) graph.update({ hoverRowId: null }); });
   body.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || !el.classList.contains('in-composer')) return;
+    if (e.button !== 0 || el.classList.contains('blk')) return;
     const t = e.target as HTMLElement;
     if (t === body || t.classList.contains('line') || t.classList.contains('src') || t.classList.contains('out')) {
       e.preventDefault();
@@ -272,8 +273,6 @@ function makeExprView(row: Extract<Row, { kind: 'expr' }>): RowView {
   });
   let pointerFocus = false;
   input.addEventListener('mousedown', (e) => {
-    // A right press on a line opens its menu, not the line.
-    if (e.button === 2 && !el.classList.contains('active')) { e.preventDefault(); return; }
     pointerFocus = true;
     if (e.button !== 0 || !el.classList.contains('typeset') || el.classList.contains('active')) return;
     const at = caretAt(tex, e.clientX, e.clientY, input.value.length);

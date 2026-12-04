@@ -19,6 +19,7 @@ import { dragEnds, dragLine, applyFix, nextLine } from './edits';
 import { copy } from './feedback';
 import { listEl } from './layout';
 import { enclosingCall } from './lineeditor';
+import { syncListEdges } from './listscroll';
 import { kb } from './platform';
 import { setActive } from './rows';
 import { type RowView, views } from './rowviews';
@@ -31,12 +32,6 @@ export function renderTex(v: RowView, row: Extract<Row, { kind: 'expr' }>, r: Ro
   const key = r.error ? '' : `${namesKey}\n${row.text}`;
   if (key === v.texKey) return;
   v.texKey = key;
-  if (r.heading) {
-    v.el.classList.add('typeset');
-    v.tex.replaceChildren(r.heading);
-    measureTex(v);
-    return;
-  }
   const boxes = key ? typeset(row.text, { stack: true, names, listMax: BLOCK_LIST_MAX }) : null;
   v.el.classList.toggle('typeset', !!boxes);
   if (!boxes) {
@@ -67,10 +62,6 @@ export function batchLayout(fn: () => void): void {
 export function measureTex(v: RowView): void {
   if (queued) queued.tex.add(v);
   else measureAll([v], []);
-}
-/** Its line and its answer measured again, after it moved to a place of another width. */
-export function refit(v: RowView): void {
-  batchLayout(() => { measureTex(v); fitMatrices(v.out); });
 }
 function fitMatrices(scope: ParentNode): void {
   if (queued) queued.scopes.add(scope);
@@ -155,7 +146,7 @@ export function renderOut(v: RowView, r: RowResult, o: DisplayOpts): void {
     dot.addEventListener('pointerdown', (e) => e.stopPropagation());
     dot.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (!v.el.classList.contains('in-composer')) {
+      if (v.el.classList.contains('blk')) {
         const opened = v.el.classList.toggle('warn-open');
         if (opened) v.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       } else if (rowOf?.kind === 'expr') {
@@ -470,5 +461,5 @@ export function initLineoutput(): void {
     matrixFitWidth = listEl.clientWidth;
     fitMatrices(listEl);
   }).observe(listEl);
-  document.fonts?.addEventListener('loadingdone', () => { batchLayout(() => { for (const v of views.values()) measureTex(v); }); });
+  document.fonts?.addEventListener('loadingdone', () => { batchLayout(() => { for (const v of views.values()) measureTex(v); }); syncListEdges(); });
 }

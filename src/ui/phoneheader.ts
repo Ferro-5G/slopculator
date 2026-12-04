@@ -1,5 +1,5 @@
-// The portrait phone header's measurements, the same on iOS (CanvasHeader.ios.tsx) and Android (CanvasHeader.tsx). The
-// web has its own bar (shell.css). Words sit in capsules padded for their round ends (capsule.ts).
+// The portrait phone header's measurements, the same on iOS (CanvasHeader.ios.tsx), Android (CanvasHeader.tsx) and
+// the phone web (canvas.css, which writes them as px). Words sit in capsules padded for their round ends (capsule.ts).
 import { capsulePadding } from './capsule.ts';
 import { FIND_WORD_MIN_W } from './breakpoints.ts';
 

@@ -14,14 +14,11 @@ export const UNDO_DEPTH = 50;
 export class UndoStack {
   private done: Step[] = [];
   private undone: Step[] = [];
-  /** Told after every change to what can be undone or redone. */
-  onChange: () => void = () => {};
 
   push(step: Step): Step {
     this.done.push(step);
     if (this.done.length > UNDO_DEPTH) this.done.shift();
     this.undone = [];
-    this.onChange();
     return step;
   }
 
@@ -31,7 +28,6 @@ export class UndoStack {
     s.undo();
     this.done.pop();
     this.undone.push(s);
-    this.onChange();
     return s;
   }
 
@@ -45,7 +41,6 @@ export class UndoStack {
     step.undo();
     this.done.splice(i, 1);
     this.undone.push(step);
-    this.onChange();
     return step;
   }
 
@@ -57,7 +52,6 @@ export class UndoStack {
   clear(): void {
     this.done = [];
     this.undone = [];
-    this.onChange();
   }
 
   newestChange(): Step | undefined {
@@ -72,7 +66,6 @@ export class UndoStack {
     s.redo();
     this.undone.pop();
     this.done.push(s);
-    this.onChange();
     return s;
   }
 

@@ -1,20 +1,21 @@
-// The lines, laid out. In the sheet they are rows in the order they were written, each answer on its line; in Nodes every
-// line but the one in the composer is a card on a pannable, zoomable world, wired to what it uses. src/ui/canvas.ts and
-// src/ui/canvaswide.ts decide the wires and placement; this puts the elements there and takes the gestures.
+// The canvas: every line but the one in the composer is a block. On a wide window blocks sit where they were put on a
+// pannable, zoomable world, wired to what they use; on a narrow one they stack in the sheet's order as Cascade lays
+// them out: pills as wide as their lines, dependents stepped right, wires straight down beside them.
+// src/ui/canvas.ts and src/ui/cascade.ts decide the wires, placement and lanes; this draws them and takes the gestures.
 import {
-  BELOW_GAP, CLEAR_EXAMPLE, EXAMPLE_GRAPH, EXAMPLE_TITLE, exampleFrameRect, GRAPH_BLOCK, isExampleRow,
+  BELOW_GAP, CLEAR_EXAMPLE, columnOrder, EXAMPLE_GRAPH, EXAMPLE_TITLE, exampleFrameRect, GRAPH_BLOCK, isExampleRow,
   PULSE_HOP_MS, pulseOrder, roundedPath, sheetWires, toWorld, wireKey, zoomAbout, type CanvasRow, type CanvasView, type Point, type Rect,
   type Size, type Wire,
 } from '../ui/canvas';
 import {
-  DOT_PITCH, dragGraph, dragTo, DRAG_SLOP, FRAME_PAD, FRAME_TOP, GRAPH_MIN, GRAPH_SIZE, needsFreshFlow, openingView, viewRects, wideHomeView, wideScreen,
+  DOT_PITCH, dragGraph, dragTo, DRAG_SLOP, FRAME_PAD, FRAME_TOP, GRAPH_MIN, GRAPH_SIZE, needsFreshFlow, viewRects, wideHomeView, wideScreen,
   wideLayout, wideWireRoute, ZOOM_STEP, type WideBlock, type WideScreen,
 } from '../ui/canvaswide';
-import { heldLitNow, heldTraces } from '../ui/cascade';
+import { CASCADE_PHONE, cascadeColumn, cascadeGaps, cascadeWires, heldLitNow, heldTraces, type CascadeBlock, type CascadeOptions } from '../ui/cascade';
 import { lineDefines, type RowResult } from '../engine/document';
 import { portExpr, rowPorts } from '../ui/ports';
 import { sheetNames, typeset } from '../ui/typeset';
-import { beginDrag, dragHeld, focusedWire, focusWire, initTags, keepTags, placeTags, releaseDrag, stateOf, syncTags, tagArrived, tagDrag, tagLayer, tagRun } from './wiretags';
+import { beginDrag, dragHeld, focusedWire, focusWire, hasTag, initTags, keepTags, placeTags, releaseDrag, stateOf, syncTags, tagArrived, tagDrag, tagLayer, tagRun } from './wiretags';
 import { drawNarrowTree, initUnfold, openLines, stepRect, syncUnfold, type OpenLine } from './unfold';
 import { figurePorts, initFigures, syncFigures } from './figures';
 import { initPsych, psychBlock, psychPorts, syncPsych } from './psych';
@@ -26,34 +27,31 @@ import { composerBox, composerRowId, editingId, editLine, finishEdit } from './c
 import { h, icon } from './dom';
 import { caretAt, mathNode } from './mathdom';
 import { slotForEnd } from '../ui/slots';
-import { copyableValue, lineLabel, selectedBlockActions, slotInfo } from '../ui/linestate';
+import { copyableValue, selectedBlockActions, slotInfo } from '../ui/linestate';
 import { deleteRow, pushStep, setDragListener } from './edits';
 import { copy, motionNow } from './feedback';
-import { composerDock, exampleGraph, exampleGraphPane, graph, graphGrip, graphPane, graphResize, graphUnpin, leftPane, listEl, main, modeBar, railList, sheetHead, stage, tabBar, tape } from './layout';
+import { app, composerDock, deskRail, exampleGraph, exampleGraphPane, graph, graphGrip, graphPane, graphResize, graphUnpin, listEl, tape, modeBar } from './layout';
 import { insertText } from './lineeditor';
+import { registerEmptyGlass, repaintGlassBackdrop } from './liquidglass';
 import { setRailReveal, syncRail } from './rail';
 import { narrow, kb } from './platform';
 import { focusRow, setHostedCheck, views } from './rowviews';
-import { refit } from './lineoutput';
 import { openLineMenu } from './rows';
 import { doc, opts, results, rowIndex, saveSoon, sheetChanged } from './sheet';
-import { CURVES, DURATIONS } from '../ui/motiontokens';
+import { CURVES, DURATIONS, STAGGER } from '../ui/motiontokens';
 import { EMPTY_STARTERS, STARTERS } from '../ui/starters';
-import { isEmptyLine } from '../ui/document';
-import { composerAnswer } from '../ui/composerline';
 import { loadStarter } from './listtools';
 import { cancelNodeDrag, initNodeGraph, nodeDragLayer, openNodeMenu, refreshNodeDrag, syncNodeSockets, unwireNodePin } from './nodegraph';
+import { setNodesMode } from './shell';
 import { nodeSheetWires } from '../ui/nodegraph';
 
 const NS = 'http://www.w3.org/2000/svg';
 
 let view: CanvasView = { scale: 1, dx: 0, dy: 0 };
-/** True until the person pans or zooms: the view follows the sheet (homeView). Fit all turns it back on. */
+/** True until the person pans or zooms: the view follows the sheet so all of it stays in sight. Fit all turns it back on. */
 let autoView = true;
-/** Whether Fit asked for the whole sheet, which a phone otherwise shows only while its cards stay readable. */
-let wholeSheet = false;
 let wires: Wire[] = [];
-/** Where each card was laid out last in Nodes, in world units; each row's place in the list in the sheet. */
+/** Where each block was laid out last, in world units (wide) or in the column (narrow). */
 let rects = new Map<string, Rect>();
 let drawnWires = new Set<string>();
 let wideTagRoutes: [string, Point[]][] = [];
@@ -71,7 +69,7 @@ const trayRects = new Map<string, Rect>();
 /** The rows drawn inside the psychrometric chart's block, and the block each is in. */
 let hostedIds = new Set<string>();
 let hosts = new Map<string, string>();
-/** Each readout port's height, in world units, by `row.port`. */
+/** Each readout port's height, in world units (wide) or in the column (narrow), by `row.port`. */
 let portYs = new Map<string, number>();
 const outPortYs = new Map<string, number>();
 const inPortYs = new Map<string, number>();
@@ -79,7 +77,7 @@ const inPortYs = new Map<string, number>();
 let pinnedWire: string | null = null;
 /** The canvas block currently hovered on desktop, for highlighting its connected wires and peers. */
 let hoveredBlock: string | null = null;
-/** The line tapped once on a phone, showing its quick actions before it's edited. */
+/** The canvas block tapped once on mobile, showing quick actions and highlighting its wires before editing. */
 let selectedBlock: string | null = null;
 let selectedCaret: number | undefined;
 
@@ -90,22 +88,21 @@ const svg = document.createElementNS(NS, 'svg');
 svg.classList.add('cv-wires');
 svg.setAttribute('aria-hidden', 'true');
 const ghost = h('div', { class: 'blk-ghost', hidden: true, 'aria-hidden': 'true' });
-/** Keeps a line's place in the sheet, live, while its field sits in the composer. */
-const editPin = h('div', { class: 'ln ln-editing', hidden: true, 'aria-hidden': 'true' });
+/** On mobile, keeps the edited block anchored in the Cascade column while its field sits in the composer. */
+const editPin = h('div', { class: 'blk blk-editing-pin', hidden: true, 'aria-hidden': 'true' });
 const mobileActions = h('div', { class: 'mobile-actions', role: 'toolbar', 'aria-label': 'Selected line actions', hidden: true });
 const clearBtn = h('button', { type: 'button', class: 'example-clear' }, CLEAR_EXAMPLE);
 const exampleFrame = h('div', { class: 'example-frame', hidden: true, role: 'group', 'aria-label': EXAMPLE_TITLE }, clearBtn);
 
-/** Whether the lines are cards on the canvas (Nodes) rather than rows in the sheet, at any window size. */
-export const wide = (): boolean => doc.ui.nodes === true;
+export const wide = (): boolean => !narrow.matches || doc.ui.nodes === true;
 export function resetCanvasView(): void {
   autoView = true;
-  wholeSheet = false;
   cancelNodeDrag();
 }
+export const canvasWires = (): Wire[] => wires;
+export const canvasView = (): CanvasView => view;
 const motion = () => motionNow() === 'full';
 
-/** The graph's card on the canvas. In the sheet the graph has the stage to itself (placePanes). */
 function graphShown(): boolean {
   return doc.ui.graph !== false && (wires.some((w) => w.to === GRAPH_BLOCK) || !!doc.ui.graphPinned);
 }
@@ -113,23 +110,29 @@ function blockEl(id: string): HTMLElement | undefined {
   if (!wide() && id === editingId && !hostedIds.has(id)) return editPin;
   return id === GRAPH_BLOCK ? graphPane : id === EXAMPLE_GRAPH ? exampleGraphPane : id === PSYCH_BLOCK ? psychBlock : views.get(id)?.el;
 }
-/** The part of the canvas nothing floats over, in viewport pixels: clear of the tools, and of a phone's bars and composer. */
+/** How much of the canvas's left edge the floating desktop sidebar takes, in viewport px. */
+function railRoom(): number {
+  if (!wide() || !deskRail.offsetParent) return 0;
+  const r = deskRail.getBoundingClientRect(), t = tape.getBoundingClientRect();
+  return Math.max(0, Math.round(r.right - t.left));
+}
+/**
+ * How much of the canvas's top the top bar covers, with a little room under it, in viewport px: it floats over the
+ * world on the desktop and over the column and node canvas on a phone.
+ */
+function barRoom(): number {
+  const b = modeBar.getBoundingClientRect(), t = tape.getBoundingClientRect();
+  return b.height > 0 && b.bottom > t.top ? Math.round(b.bottom - t.top) + 8 : 0;
+}
+/** The part of the viewport the floating sidebar and top bar leave free, in viewport pixels. */
 function freeArea(): Rect {
-  const t = tape.getBoundingClientRect();
-  let top = 0, bottom = t.height;
-  for (const el of [modeBar, canvasTools]) {
-    const r = el.getBoundingClientRect();
-    if (r.height > 0 && r.bottom > t.top + top && r.top < t.top + t.height / 2) top = r.bottom - t.top;
-  }
-  for (const el of [tabBar, composerDock]) {
-    const r = el.getBoundingClientRect();
-    if (r.height > 0 && r.right > t.left && r.left < t.right && r.top > t.top + t.height / 2) bottom = Math.min(bottom, r.top - t.top);
-  }
-  top = Math.round(top);
-  return { x: 0, y: top, w: Math.max(200, t.width), h: Math.max(120, Math.round(bottom) - top) };
+  const left = railRoom() ? railRoom() + 14 : 0;
+  const top = barRoom();
+  return { x: left, y: top, w: Math.max(200, tape.clientWidth - left), h: Math.max(160, tape.clientHeight - top - 16) };
 }
 function applyView(): void {
   listEl.style.transform = wide() ? `translate(${view.dx}px, ${view.dy}px) scale(${view.scale})` : '';
+  tape.style.setProperty('--cv-scale', String(view.scale));
   tape.style.backgroundPosition = wide() ? `${view.dx}px ${view.dy}px` : '';
   tape.style.backgroundSize = wide() ? `${DOT_PITCH * view.scale}px ${DOT_PITCH * view.scale}px` : '';
   graph.setZoom(wide() ? view.scale : 1);
@@ -196,87 +199,97 @@ function holdLook(): void {
   }
 }
 
-/** Which pane the lines are in, and what has the stage: the graph, or in Nodes the canvas. */
-function placePanes(): void {
-  const nodes = wide();
-  main.classList.toggle('nodes', nodes);
-  tape.classList.toggle('cv-wide', nodes);
-  tape.classList.toggle('sheet', !nodes);
-  railList.hidden = !nodes;
-  graphPane.classList.toggle('blk', nodes);
-  graphPane.classList.toggle('blk-graph', nodes);
-  if (nodes) {
-    if (tape.parentElement !== stage) stage.prepend(tape);
-  } else if (tape.parentElement !== leftPane) leftPane.insertBefore(tape, railList);
-  const host = nodes ? (graphShown() ? listEl : null) : doc.ui.graph !== false || narrow.matches ? stage : null;
-  if (host && graphPane.parentElement !== host) {
-    if (host === stage) Object.assign(graphPane.style, { left: '', top: '', width: '', height: '' });
-    host.append(graphPane);
-    // The plot reads its colors from the page; it couldn't while it was off it.
-    graph.refreshTheme();
-  }
-  if (!host && graphPane.isConnected) graphPane.remove();
-  main.classList.toggle('no-stage', !nodes && !host);
-  // The example's own graph sits with its lines: in Nodes, and on a phone, where the sheet's graph is another tab.
-  const showExample = doc.ui.graph !== false && wires.some((w) => w.to === EXAMPLE_GRAPH) && (nodes || narrow.matches);
-  if (showExample && exampleGraphPane.parentElement !== listEl) {
-    listEl.append(exampleGraphPane);
-    exampleGraph.refreshTheme();
-  }
-  if (!showExample && exampleGraphPane.isConnected) exampleGraphPane.remove();
-}
-
-/** Marks each line as a row, a card in Nodes, or the one in the composer. Its answer is measured as the kind it is. */
-export function markLines(): void {
-  const nodes = wide(), cid = composerRowId();
-  doc.rows.forEach((row, k) => {
-    const v = views.get(row.id);
-    if (!v) return;
-    const inComposer = row.id === cid;
-    if (v.el.classList.contains('in-composer') !== inComposer) refit(v);
-    v.el.classList.toggle('blk', nodes && !inComposer);
-    v.el.classList.toggle('ln', !nodes && !inComposer);
-    v.el.classList.toggle('in-composer', inComposer);
-    v.el.classList.toggle('blk-blank', row.kind === 'expr' && !row.text.trim() && !inComposer);
-    blockKind(v.el, row, results[k], !inComposer);
-    if (inComposer || !nodes) v.el.style.left = v.el.style.top = '';
-  });
-}
-
-/** Lays the lines out, and in Nodes draws their wires. Runs after every render. */
+/** Lays the blocks out and draws the wires. Runs after every render. */
 export function layoutCanvas(): void {
-  const nodes = wide();
-  wires = nodes
+  wires = wide()
     ? nodeSheetWires(doc.rows, results, { lineNames: doc.settings.lineNames })
     : sheetWires(doc.rows, results, { lineNames: doc.settings.lineNames });
   const cid = composerRowId();
-  markLines();
-  placePanes();
+  doc.rows.forEach((row, k) => {
+    const v = views.get(row.id);
+    if (!v) return;
+    const r = results[k];
+    const inComposer = row.id === cid;
+    const blank = row.kind === 'expr' && !row.text.trim() && !inComposer;
+    v.el.classList.toggle('blk', !inComposer);
+    v.el.classList.toggle('in-composer', inComposer);
+    v.el.classList.toggle('blk-blank', blank);
+    blockKind(v.el, row, r, !inComposer);
+    v.el.classList.toggle('blk-editing', false);
+    // A row moving into the composer drops the column's Cascade width, indent and gap with it.
+    if (inComposer) { v.el.style.left = v.el.style.top = ''; Object.assign(v.el.style, { width: '', marginLeft: '', marginTop: '' }); }
+  });
+  const showGraph = graphShown();
+  if (showGraph && graphPane.parentElement !== listEl) {
+    listEl.append(graphPane);
+    // The plot reads its colors from the page; it couldn't while the block was off it.
+    graph.refreshTheme();
+  }
+  if (!showGraph && graphPane.isConnected) graphPane.remove();
+  const showExampleGraph = doc.ui.graph !== false && wires.some((w) => w.to === EXAMPLE_GRAPH);
+  if (showExampleGraph && exampleGraphPane.parentElement !== listEl) {
+    listEl.append(exampleGraphPane);
+    exampleGraph.refreshTheme();
+  }
+  if (!showExampleGraph && exampleGraphPane.isConnected) exampleGraphPane.remove();
   for (const el of [exampleFrame, ghost]) if (el.parentElement !== listEl) listEl.prepend(el);
   if (svg.parentNode !== listEl) listEl.prepend(svg);
-  // On a phone the sheet's head scrolls away with its lines.
-  const headIn = narrow.matches && !nodes ? listEl : leftPane;
-  if (sheetHead.parentElement !== headIn) headIn.prepend(sheetHead);
-  if (nodes) syncRail(cid);
+  // The empty canvas centres in the open space right of the floating desktop sidebar.
+  app.style.setProperty('--cv-rail-w', wide() ? `${railRoom()}px` : '0px');
+  syncRail(cid, wide());
   for (const v of views.values()) if (!watched.has(v.el)) { watched.add(v.el); blockSizes?.observe(v.el); }
   if (tagLayer.parentElement !== listEl) listEl.append(tagLayer);
-  // Tags and steps first: a line needs room for its steps. The sheet draws no wires, so nothing carries a tag there.
-  syncTags(nodes ? wires : [], motion());
+  // Tags and steps first: a narrow column keeps room above a block a tag rides into, and a wide line for its steps.
+  syncTags(wires, motion(), !wide());
   holdLook();
-  hostedIds = new Set(syncPsych(cid, nodes));
+  hostedIds = new Set(syncPsych(cid, wide()));
   hosts = psychHosts([...hostedIds].map((id) => ({ id })));
   if (psychBlock.isConnected && !watched.has(psychBlock)) { watched.add(psychBlock); blockSizes?.observe(psychBlock); }
-  figureIds = syncFigures(cid, nodes, hostedIds);
-  syncNodeSockets(nodes, hostedIds, figureIds);
-  trayRoom = syncUnfold(listEl, cid, nodes, tagDrag(), sheetNames(doc.rows, results, doc.settings.lineNames), hostedIds);
-  if (nodes) layoutWide(cid); else layoutSheet(cid);
+  figureIds = syncFigures(cid, wide(), hostedIds);
+  syncNodeSockets(wide(), hostedIds, figureIds);
+  trayRoom = syncUnfold(listEl, cid, wide(), tagDrag(), sheetNames(doc.rows, results, doc.settings.lineNames), hostedIds);
+  if (wide()) layoutWide(cid); else layoutNarrow(cid);
   measurePorts();
   drawWires();
   settleLift();
   syncEmpty();
 }
 
+/** On desktop the composer and keypad live inside the left sidebar, so nothing floats over the open canvas. */
+function overlays(): Rect[] {
+  return [];
+}
+
+function syncNarrowScrollEdges(): void {
+  if (wide()) {
+    listEl.classList.remove('fade-top', 'fade-bottom');
+    return;
+  }
+  const top = listEl.scrollTop > 4;
+  let bottom = false;
+  if (listEl.clientHeight > 0 && listEl.scrollHeight - listEl.clientHeight > 4) {
+    // Only show the bottom fade when a real block extends below the visible canvas, not just empty padding or overlays.
+    const viewBottom = listEl.getBoundingClientRect().bottom;
+    for (let i = listEl.children.length - 1; i >= 0; i--) {
+      const el = listEl.children[i];
+      if (el instanceof HTMLElement && !el.hidden && el.offsetHeight > 0 && getComputedStyle(el).position !== 'absolute') {
+        bottom = el.getBoundingClientRect().bottom > viewBottom + 4;
+        break;
+      }
+    }
+  }
+  listEl.classList.toggle('fade-top', top);
+  listEl.classList.toggle('fade-bottom', bottom);
+}
+
 function layoutWide(cid: string): void {
+  app.classList.toggle('narrow-nodes', narrow.matches);
+  tape.classList.add('cv-wide');
+  tape.classList.remove('cv-narrow');
+  listEl.classList.remove('fade-top', 'fade-bottom');
+  // The column's widths, steps and gaps (cascadeColumnLayout) don't carry over to the world.
+  for (const el of [...[...views.values()].map((v) => v.el), psychBlock, exampleGraphPane, graphPane]) Object.assign(el.style, { marginLeft: '', marginTop: '' });
+  for (const el of [...[...views.values()].map((v) => v.el), psychBlock, exampleGraphPane]) el.style.width = '';
   // Sheets from builds that stored every block's place are laid out afresh: only a dragged position is kept now.
   if (needsFreshFlow(doc.ui)) {
     for (const r of doc.rows) delete r.at;
@@ -306,12 +319,13 @@ function layoutWide(cid: string): void {
     blocks.push({ id: row.id, size, example: isExampleRow(row), slider: !!results[rowIndex(row.id)]?.slider, figure: figureIds.has(row.id), feeds: paired.has(row.id), at: row.at, below: trayRoom.get(row.id) });
   }
   if (chart && !blocks.includes(chart)) blocks.push(chart);
+  const covers = overlays();
   const laid = wideLayout({
     blocks,
     wires,
     graph: graphPane.isConnected ? { size: doc.ui.graphBlock ? { w: doc.ui.graphBlock.w, h: doc.ui.graphBlock.h } : GRAPH_SIZE, pinned: doc.ui.graphBlock ? { x: doc.ui.graphBlock.x, y: doc.ui.graphBlock.y } : undefined } : null,
     exampleGraph: exampleGraphPane.isConnected,
-    bottom: () => tape.clientHeight - 20,
+    bottom: (x, w) => Math.min(tape.clientHeight - 20, ...covers.filter((c) => x < c.x + c.w && c.x < x + w).map((c) => c.y - 20)),
     editingId,
     dropped,
     screen: homeScreen(),
@@ -347,19 +361,17 @@ function layoutWide(cid: string): void {
   ghost.hidden = !er;
   if (er) Object.assign(ghost.style, { left: `${er.x}px`, top: `${er.y}px`, width: `${er.w}px`, height: `${er.h}px` });
   frameExample(FRAME_PAD, FRAME_TOP);
-  editPin.remove();
+  editPin.hidden = true;
+  if (editPin.parentElement === listEl) editPin.remove();
   syncNodeControls();
   syncMobileSelection();
-  // Until the person pans or zooms, the view follows the sheet (homeView).
+  // Until the person pans or zooms, the view keeps the whole sheet in sight: at 100% while it fits, else zoomed out.
   // Never while the pointer is down (a slider held, a point dragged on the graph): the view would move what it holds.
   if (autoView && rects.size && !dragHeld() && !pointerDown && !holdView) setView(homeView());
   else if (holdView) {
-    // If opening steps or a figure would change the zoom or where the sheet sits, what was pressed stays put, now and on
-    // the next unrelated click. Fit brings the automatic view back.
-    if (autoView && rects.size) {
-      const home = homeView();
-      if (Math.abs(home.scale - view.scale) > 0.01 || Math.abs(home.dx - view.dx) > 1 || Math.abs(home.dy - view.dy) > 1) autoView = false;
-    }
+    // If opening Steps/figure would have shrunk the canvas zoom, keep the user's current zoom rather than jolting on
+    // the next unrelated click; Fit all brings auto-fit back.
+    if (autoView && rects.size && homeView().scale < view.scale - 0.01) autoView = false;
     showTrays();
   } else {
     if (pointerDown) layoutDeferred = true;
@@ -386,71 +398,131 @@ function showTrays(): void {
   else applyView();
 }
 
-/** Where the home view fits the sheet: the canvas clear of what floats over it. */
+/** Where the home view fits the sheet: the unobstructed canvas right of the floating sidebar and under the top bar. */
 function homeScreen(): WideScreen {
-  const a = freeArea();
-  return wideScreen({ w: a.w, h: a.y + a.h }, a.y, null, null, 0);
+  const t = tape.getBoundingClientRect();
+  const top = barRoom();
+  const left = railRoom() ? railRoom() + 14 : 0;
+  return wideScreen({ w: t.width, h: t.height }, top, null, null, left);
 }
-/**
- * The view that shows the whole sheet (wideHomeView), clear of what floats over the canvas: at 100% while it fits, else
- * zoomed out. A phone opens on the first cards (openingView) when the whole sheet would be too small to read.
- */
+/** The view that shows the whole sheet (wideHomeView), with the composer and keys where they sit over the canvas. */
 function homeView(): CanvasView {
   const s = homeScreen();
-  const whole = wideHomeView(viewRects({ rects, frame: frameRect, trays: trayRects }), s.area, s.composer, s.keys, s.free);
-  return narrow.matches && !wholeSheet ? openingView([...rects.values(), ...trayRects.values()], whole, freeArea()) : whole;
+  return wideHomeView(viewRects({ rects, frame: frameRect, trays: trayRects }), s.area, s.composer, s.keys, s.free);
 }
 
-/** The live copy of the line being edited, in the sheet where the line was. */
-function drawEditPin(id: string): void {
-  const k = rowIndex(id);
-  const row = doc.rows[k], r = results[k];
-  const expr = h('span', { class: 'edit-pin-expr' });
-  if (row.kind === 'expr') {
-    const boxes = typeset(row.text, { names: sheetNames(doc.rows, results, doc.settings.lineNames), stack: true, listMax: 8 });
-    if (boxes) expr.append(mathNode(boxes));
-    else expr.textContent = row.text || '…';
-  } else expr.textContent = 'Table';
-  const answer = row.kind === 'expr' ? composerAnswer(row.text, r, opts()) : null;
-  const { label } = lineLabel(r, k, doc.settings.lineNames);
-  editPin.replaceChildren(h('span', { class: 'edit-pin-idx' }, label), expr, h('span', { class: 'edit-pin-out' }, answer ?? ''));
-}
-
-/** The sheet: every line in its order, each open line's steps under it, the chart where its first state goes. */
-function layoutSheet(cid: string): void {
+function layoutNarrow(cid: string): void {
+  app.classList.remove('narrow-nodes');
+  tape.classList.add('cv-narrow');
+  tape.classList.remove('cv-wide');
+  // The example's title takes room above the column; set it before anything is measured.
+  listEl.classList.toggle('has-example', doc.rows.some((r) => isExampleRow(r) && r.id !== cid));
+  // Only the example on the sheet: no wire of its own takes the margin, so the column sits on the composer's rails.
+  const placed = doc.rows.filter((r) => r.id !== cid && (r.kind !== 'expr' || r.text.trim()));
+  listEl.classList.toggle('example-only', placed.length > 0 && placed.every(isExampleRow));
+  for (const row of doc.rows) {
+    const el = views.get(row.id)?.el;
+    if (el) el.style.left = el.style.top = '';
+  }
+  Object.assign(graphPane.style, { left: '', top: '', width: '', height: '' });
   Object.assign(exampleGraphPane.style, { left: '', top: '', width: '', height: '' });
   Object.assign(psychBlock.style, { left: '', top: '' });
   ghost.hidden = true;
-  const editing = !!editingId && !hostedIds.has(editingId) && rowIndex(editingId) >= 0 ? editingId : null;
-  if (editing) drawEditPin(editing);
-  editPin.hidden = !editing;
-  if (!editing) editPin.remove();
-  let order = doc.rows.filter((r) => r.id !== cid || r.id === editing).map((r) => r.id);
-  // The example's graph closes the example's lines.
-  if (exampleGraphPane.isConnected) {
-    const last = doc.rows.reduce((at, r) => (isExampleRow(r) ? Math.max(at, order.indexOf(r.id)) : at), -1);
-    order.splice(last + 1, 0, EXAMPLE_GRAPH);
+  const keepEditing = !!editingId && !hostedIds.has(editingId) && rowIndex(editingId) >= 0;
+  if (keepEditing && editingId) {
+    const k = rowIndex(editingId);
+    const row = doc.rows[k];
+    const names = sheetNames(doc.rows, results, doc.settings.lineNames);
+    const expr = h('span', { class: 'edit-pin-expr' });
+    if (row.kind === 'expr') {
+      const boxes = typeset(row.text, { names, stack: false, listMax: 4 });
+      if (boxes) expr.append(mathNode(boxes));
+      else expr.textContent = row.text || '…';
+    } else expr.textContent = 'Table';
+    editPin.replaceChildren(expr, h('span', { class: 'edit-pin-tag' }, 'Editing'));
+    editPin.hidden = false;
+  } else {
+    editPin.hidden = true;
+    if (editPin.parentElement === listEl) editPin.remove();
   }
+  let order = columnOrder(doc.rows.filter((r) => r.id !== cid || (keepEditing && r.id === editingId)), wires).filter((id) => (id !== GRAPH_BLOCK || graphPane.isConnected) && (id !== EXAMPLE_GRAPH || exampleGraphPane.isConnected));
+  // The chart where its first state goes, its states (drawn inside it) after it.
   if (psychBlock.isConnected) {
     order = psychColumn(order, [...hostedIds]);
     if (!order.includes(PSYCH_BLOCK)) order.push(PSYCH_BLOCK);
   }
-  const shown = order.filter((id) => !hostedIds.has(id));
-  const seq = shown.flatMap((id) => [blockEl(id), openLines().get(id)?.tray].filter((el): el is HTMLElement => !!el));
-  const extras = sheetHead.parentElement === listEl ? 4 : 3; // the sheet's head, the wires' svg, the ghost and the example's head lead the list
+  const extras = 3; // svg, ghost and the example frame lead the list
+  // Each open line's steps follow its block.
+  const seq = order.filter((id) => !hostedIds.has(id)).flatMap((id) => [blockEl(id), openLines().get(id)?.tray].filter((el): el is HTMLElement => !!el));
   seq.forEach((el, i) => {
     if (listEl.children[i + extras] !== el) listEl.insertBefore(el, listEl.children[i + extras] ?? null);
   });
   trayRects.clear();
-  rects = new Map(shown.flatMap((id) => {
+  cascadeColumnLayout(order.filter((id) => !hostedIds.has(id)));
+  const lr = listEl.getBoundingClientRect();
+  const chartBox = psychBlock.isConnected ? { x: psychBlock.offsetLeft, w: psychBlock.offsetWidth } : null;
+  rects = new Map(order.flatMap((id) => {
     const el = blockEl(id);
-    return el ? [[id, { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }] as const] : [];
+    if (!el) return [];
+    // A state inside the chart: its own height, at the chart's edges.
+    if (hostedIds.has(id) && chartBox) {
+      const r = el.getBoundingClientRect();
+      return [[id, { x: chartBox.x, y: r.top - lr.top + listEl.scrollTop, w: chartBox.w, h: r.height }] as const];
+    }
+    return [[id, { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }] as const];
   }));
-  exampleFrame.hidden = !doc.rows.some((r) => isExampleRow(r) && rects.has(r.id));
-  Object.assign(exampleFrame.style, { left: '', top: '', width: '', height: '' });
+  // Above the example's first block: Clear example (26 px, at the frame's top) and the clear room under it.
+  frameExample(8, tape.clientHeight > 0 && tape.clientHeight < 340 ? 34 : 40);
   syncNodeControls();
   syncMobileSelection();
   applyView();
+  syncNarrowScrollEdges();
+}
+
+/** The column's Cascade options: its margin (the list's left padding) and the width between it and the right padding. */
+function columnOptions(): CascadeOptions {
+  const cs = getComputedStyle(listEl);
+  const left = parseFloat(cs.paddingLeft) || CASCADE_PHONE.margin, right = parseFloat(cs.paddingRight) || 0;
+  return { ...CASCADE_PHONE, margin: left, width: Math.max(CASCADE_PHONE.minW, listEl.clientWidth - left - right) };
+}
+/** The shortest a slider's track gets in the column, so it can still be dragged with a finger. */
+const SLIDER_TRACK_MIN = 72;
+/** Each block's left edge in the column as last laid out, kept while the pointer holds something. */
+let keptX = new Map<string, number>();
+/** What spans the column rather than sitting in it as a pill: the graphs, the chart, figures and tables. */
+function spans(id: string): boolean {
+  return id === GRAPH_BLOCK || id === EXAMPLE_GRAPH || id === PSYCH_BLOCK || figureIds.has(id) || doc.rows[rowIndex(id)]?.kind === 'table';
+}
+/**
+ * Cascade's column (src/ui/cascade.ts): each block as wide as its line and stepped right by its depth, with room above
+ * a block a tagged wire feeds. Blocks stay in the list's flow; this sets their widths, steps and gaps.
+ */
+function cascadeColumnLayout(ids: readonly string[]): void {
+  const opts = columnOptions();
+  const els = ids.map((id) => [id, blockEl(id)] as const).filter((e): e is readonly [string, HTMLElement] => !!e[1]);
+  // Each line's own width first, unset. Its gap above stays: clearing it would shorten the list for a moment, and the
+  // browser would pull a scroll at the end back by the gaps, with nothing to put it back.
+  const atEnd = listEl.scrollTop >= listEl.scrollHeight - listEl.clientHeight - 1;
+  for (const [, el] of els) Object.assign(el.style, { width: '', marginLeft: '' });
+  // Rounded up: a pill a fraction of a pixel narrower than its line wraps it.
+  const blocks: CascadeBlock[] = els.map(([id, el]) => {
+    const w = Math.ceil(el.getBoundingClientRect().width);
+    // A slider gives way by its track, down to SLIDER_TRACK_MIN, never by its label.
+    const track = el.classList.contains('blk-slider') ? el.querySelector<HTMLElement>('input.slider') : null;
+    return track ? { id, w, slider: true, least: w - track.offsetWidth + SLIDER_TRACK_MIN } : { id, w, span: spans(id) };
+  });
+  // While the pointer holds a slider or a point, nothing moves sideways under it.
+  const holding = pointerDown || dragHeld();
+  const across = cascadeColumn(blocks, wires, opts, holding ? keptX : null);
+  keptX = new Map([...across].map(([id, c]) => [id, c.x]));
+  const gaps = cascadeGaps(ids, wires, opts, (w) => hasTag(wireKey(w)));
+  for (const [id, el] of els) {
+    const c = across.get(id)!;
+    Object.assign(el.style, { width: `${c.w}px`, marginLeft: `${c.x - opts.margin}px`, marginTop: `${gaps.get(id) ?? 0}px` });
+  }
+  // A line that wrapped while unset can have shortened it all the same: a list read to its end (or one that didn't
+  // scroll yet) stays at its end. Not while a slider is held, so its track never moves under the finger.
+  if (atEnd && !holding) listEl.scrollTop = listEl.scrollHeight - listEl.clientHeight;
 }
 
 /** Each readout port's height, from where its readout row sits now. */
@@ -458,9 +530,9 @@ function measurePorts(): void {
   portYs = new Map();
   outPortYs.clear();
   inPortYs.clear();
-  if (!wide()) return;
   const lr = listEl.getBoundingClientRect();
-  const transform = svg.getScreenCTM();
+  const scale = wide() ? view.scale : 1, scroll = wide() ? 0 : listEl.scrollTop;
+  const transform = wide() ? svg.getScreenCTM() : null;
   if (transform) {
     for (const [id, v] of views) {
       const rect = rects.get(id);
@@ -483,7 +555,7 @@ function measurePorts(): void {
     if (!rects.has(id) || id === editingId) continue;
     for (const [port, el] of ports) {
       const r = el.getBoundingClientRect();
-      if (r.height) portYs.set(`${id}.${port}`, Math.round((r.top + r.height / 2 - lr.top) / view.scale));
+      if (r.height) portYs.set(`${id}.${port}`, Math.round((r.top + r.height / 2 - lr.top) / scale + scroll));
     }
   }
 }
@@ -496,6 +568,8 @@ function frameExample(pad: number, top: number): void {
   exampleFrame.hidden = !f;
   listEl.classList.toggle('has-example', !!f);
   if (!f) return;
+  // In the phone's column the frame stays inside it: from the gutter to just short of the right edge.
+  if (!wide()) f.w = Math.min(f.w, tape.getBoundingClientRect().right - 6 - listEl.getBoundingClientRect().left - f.x);
   Object.assign(exampleFrame.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.w}px`, height: `${f.h}px` });
 }
 
@@ -578,14 +652,15 @@ function setSelectedBlock(id: string | null): void {
 }
 
 function syncMobileSelection(): void {
-  if (wide() || editingId || !narrow.matches) selectedBlock = null;
+  if (wide() || editingId) selectedBlock = null;
   const k = selectedBlock ? rowIndex(selectedBlock) : -1;
   if (selectedBlock && k < 0) selectedBlock = null;
-  for (const [id, v] of views) v.el.classList.toggle('cv-selected', id === selectedBlock);
+  for (const [id, v] of views) v.el.classList.toggle('cv-selected', !wide() && id === selectedBlock);
   syncPeerGlow();
   if (wide() || !selectedBlock || k < 0) {
     mobileActions.hidden = true;
     mobileActions.replaceChildren();
+    nodesPillBtn.hidden = !narrow.matches || wide();
     return;
   }
   const row = doc.rows[k];
@@ -620,6 +695,7 @@ function syncMobileSelection(): void {
   });
   mobileActions.replaceChildren(...btns);
   mobileActions.hidden = false;
+  nodesPillBtn.hidden = true;
 }
 
 /** A wire's path and its two ports. `state` is lit, dim, focus or plain; err dashes it coral (after a failing step). */
@@ -707,41 +783,38 @@ function clearTagRuns(entries: [string, Point[]][]): [string, Point[]][] {
 }
 
 function drawWires(): void {
-  if (!wide()) {
-    // The sheet's lines need no wires; only an open line's steps hang from it.
-    if (svg.childElementCount) svg.replaceChildren(nodeDragLayer);
-    paths.clear();
-    drawnWires = new Set();
-    wideTagRoutes = [];
-    keepTags(drawnWires);
-    for (const o of openLines().values()) drawNarrowTree(o);
-    syncPeerGlow();
-    return;
-  }
+  const isWide = wide();
+  // A narrow column's wires: straight down through open lanes, the margin only when none is open (cascadeWires).
+  const trays = isWide ? [] : [...openLines().values()].map((o) => ({ x: o.tray.offsetLeft, y: o.tray.offsetTop, w: o.tray.offsetWidth, h: o.tray.offsetHeight })).filter((r) => r.w > 0);
+  const routes = isWide ? null : cascadeWires(rects, wires, {
+    ...columnOptions(), side: hostedIds, obstacles: trays, outY: (w) => (w.fromPort ? portYs.get(`${w.from}.${w.fromPort}`) : undefined),
+  });
   const kids: SVGElement[] = [];
   const hits: SVGElement[] = [];
   const now = new Set<string>();
   const tagged: [string, Point[]][] = [];
   paths.clear();
   const animate = motion() && drawnWires.size + (lift ? 0 : 1) > 0;
-  const open = openLines();
+  const open = isWide ? openLines() : new Map<string, OpenLine>();
   // Count incoming wires per open step so several wires into one step spread cleanly along its edge.
   const stepIncoming = new Map<string, Wire[]>();
-  for (const w of wires) {
-    if (w.from === editingId || w.to === editingId || !w.name) continue;
-    const o = open.get(w.to);
-    if (!o || !trayRects.has(w.to)) continue;
-    for (const sid of openLineEnds(o.u, w.name).steps) {
-      const sk = `${w.to}/${sid}`;
-      const list = stepIncoming.get(sk) ?? [];
-      list.push(w);
-      stepIncoming.set(sk, list);
+  if (isWide) {
+    for (const w of wires) {
+      if (w.from === editingId || w.to === editingId || !w.name) continue;
+      const o = open.get(w.to);
+      if (!o || !trayRects.has(w.to)) continue;
+      for (const sid of openLineEnds(o.u, w.name).steps) {
+        const sk = `${w.to}/${sid}`;
+        const list = stepIncoming.get(sk) ?? [];
+        list.push(w);
+        stepIncoming.set(sk, list);
+      }
     }
+    for (const list of stepIncoming.values()) list.sort((p, q) => (rects.get(p.from)?.y ?? 0) - (rects.get(q.from)?.y ?? 0));
   }
-  for (const list of stepIncoming.values()) list.sort((p, q) => (rects.get(p.from)?.y ?? 0) - (rects.get(q.from)?.y ?? 0));
   for (const w of wires) {
     const a = rects.get(w.from), b = rects.get(w.to);
-    if (!a || !b || w.from === editingId || w.to === editingId) continue;
+    if (!a || !b || (isWide && (w.from === editingId || w.to === editingId))) continue;
     const key = wireKey(w);
     const state = stateOf(key);
     const o = open.get(w.to), tray = trayRects.get(w.to);
@@ -772,10 +845,18 @@ function drawWires(): void {
       }
       if (!ends.line && inY === undefined) continue;
     }
-    const pts = routed(w, { minRun: tagRun(key), outY, inY });
-    if (!pts) continue;
-    const d = roundedPath(pts), from = pts[0], to = pts[pts.length - 1];
-    tagged.push([key, pts]);
+    let d: string, from: Point, to: Point;
+    if (routes) {
+      const r = routes.get(key);
+      if (!r) continue;
+      d = roundedPath(r.points, 6); from = r.points[0]; to = r.points[r.points.length - 1];
+      tagged.push([key, r.points]);
+    } else {
+      const pts = routed(w, { minRun: tagRun(key), outY, inY });
+      if (!pts) continue;
+      d = roundedPath(pts); from = pts[0]; to = pts[pts.length - 1];
+      tagged.push([key, pts]);
+    }
     const els = wireEls(d, from, to, [state]);
     const p = els[0] as SVGPathElement;
     if (!w.fromPort && outY !== undefined) els[1].classList.add('ng-routed');
@@ -799,7 +880,7 @@ function drawWires(): void {
     const r = rects.get(rowId);
     if (!r) continue;
     const dot = document.createElementNS(NS, 'circle');
-    dot.setAttribute('cx', String(r.x + r.w));
+    dot.setAttribute('cx', String(isWide ? r.x + r.w : r.x));
     dot.setAttribute('cy', String(y));
     dot.setAttribute('r', '2.8');
     dot.classList.add('port-free');
@@ -823,8 +904,10 @@ function drawWires(): void {
   }
   drawnWires = now;
   keepTags(now);
-  wideTagRoutes = tagged;
-  placeTags(clearTagRuns(wideTagRoutes));
+  wideTagRoutes = isWide ? tagged : [];
+  if (isWide) placeTags(clearTagRuns(wideTagRoutes));
+  else placeTags(tagged, { blocks: [...rects.values(), ...trays], bounds: { x: 2, y: 0, w: listEl.clientWidth - 4, h: Math.max(listEl.scrollHeight, listEl.clientHeight) } });
+  if (!isWide) for (const o of openLines().values()) drawNarrowTree(o);
 }
 
 /** A sent line glides from where it was in the composer to its block; a block placed out of view brings the canvas to it. */
@@ -839,16 +922,16 @@ function settleLift(): void {
   const r = rects.get(l.id);
   if (!el || !r || !el.isConnected) return;
   if (!wide()) {
-    // It lands clear of the list's foot, and of what floats over it on a phone (the foot's padding).
-    const target = el.offsetTop + el.offsetHeight - listEl.clientHeight + (parseFloat(getComputedStyle(listEl).paddingBottom) || 0);
-    if (target > listEl.scrollTop) listEl.scrollTop = target;
+    // It lands clear of the list's foot: 18 px, or the foot's padding where that's more (the phone column's 32).
+    const target = el.offsetTop + el.offsetHeight - listEl.clientHeight + Math.max(18, parseFloat(getComputedStyle(listEl).paddingBottom) || 0);
+    if (target > listEl.scrollTop) listEl.scrollTo({ top: target, behavior: motion() ? 'smooth' : 'auto' });
+    syncNarrowScrollEdges();
   }
-  if (wide() && !(autoView && (wholeSheet || !narrow.matches))) {
+  if (wide() && !autoView) {
     const a = freeArea();
     const sx = r.x * view.scale + view.dx, sy = r.y * view.scale + view.dy;
     const sw = r.w * view.scale, sh = r.h * view.scale;
     if (sx < a.x + 16 || sy < a.y + 16 || sx + sw > a.x + a.w - 16 || sy + sh > a.y + a.h - 16) {
-      autoView = false;
       setView({ ...view, dx: view.dx + Math.min(0, a.x + a.w - 40 - (sx + sw)) + Math.max(0, a.x + 40 - sx), dy: view.dy + Math.min(0, a.y + a.h - 40 - (sy + sh)) + Math.max(0, a.y + 40 - sy) });
     }
   }
@@ -856,7 +939,7 @@ function settleLift(): void {
   if (m === 'off') return;
   // The live answer was the accent while it was typed; once sent it cools into the block's own ink.
   const ans = el.querySelector<HTMLElement>('.out .result');
-  if (ans) ans.animate([{ color: 'var(--accent)' }, { color: getComputedStyle(ans).color }], { duration: DURATIONS.answerCool, easing: CURVES.cool });
+  if (ans) ans.animate([{ color: 'var(--cv-accent)' }, { color: getComputedStyle(ans).color }], { duration: DURATIONS.answerCool, easing: CURVES.cool });
   if (m !== 'full') return;
   const to = el.getBoundingClientRect();
   const s = wide() ? view.scale : 1;
@@ -868,41 +951,70 @@ function settleLift(): void {
   anim.finished.then(() => { el.style.willChange = ''; }, () => { el.style.willChange = ''; });
 }
 
+/** A gentle bell curve over its baseline, in a 64-unit square: the empty canvas's mark. */
+function bellPath(): { line: string; fill: string } {
+  const at = (x: number) => 52 - 38 * Math.exp(-(((x - 32) / 9.5) ** 2) / 2);
+  const pts: string[] = [];
+  for (let x = 6; x <= 58; x += 2) pts.push(`${x} ${at(x).toFixed(2)}`);
+  const under: string[] = [];
+  for (let x = 24; x <= 40; x += 2) under.push(`${x} ${at(x).toFixed(2)}`);
+  return { line: `M${pts.join(' L')}`, fill: `M24 52 L${under.join(' L')} L40 52 Z` };
+}
 let emptyEl: HTMLElement | null = null;
-/** Before anything is on the sheet: where to type, and a few sheets to start from. It gives way as soon as a line exists. */
-function emptySheet(): HTMLElement {
+/**
+ * The open canvas before anything is on it: a bell curve that draws itself once, and a few starters to begin from.
+ * It sits beside the list of lines, never in it, and gives way as soon as a line exists or anything is typed.
+ */
+function emptyCanvas(): HTMLElement {
   if (emptyEl) return emptyEl;
-  const chips = EMPTY_STARTERS.flatMap((id) => STARTERS.filter((x) => x.id === id)).map((ex) => {
-    const b = h('button', { type: 'button', class: 'cv-empty-chip' },
-      h('span', { class: 'cv-empty-name' }, ex.title),
-      h('span', { class: 'cv-empty-line' }, ex.lines[0]));
+  const { line, fill } = bellPath();
+  const mark = document.createElementNS(NS, 'svg');
+  mark.setAttribute('class', 'cv-empty-mark');
+  mark.setAttribute('viewBox', '0 0 64 64');
+  mark.setAttribute('width', '64');
+  mark.setAttribute('height', '64');
+  mark.setAttribute('aria-hidden', 'true');
+  for (const [cls, d] of [['area', fill], ['base', 'M4 52 H60'], ['curve', line]] as const) {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('class', cls);
+    p.setAttribute('d', d);
+    if (cls !== 'area') p.setAttribute('pathLength', '1');
+    mark.append(p);
+  }
+  const chips = EMPTY_STARTERS.flatMap((id) => STARTERS.filter((x) => x.id === id)).map((ex, i) => {
+    const b = h('button', { type: 'button', class: 'cv-empty-chip', title: ex.subtitle ?? ex.title }, ex.title);
+    b.style.setProperty('--i', String(i));
+    b.style.setProperty('--stagger', `${STAGGER.starterMs}ms`);
     b.addEventListener('mousedown', (e) => e.preventDefault());
     b.addEventListener('click', () => loadStarter(ex));
     return b;
   });
   emptyEl = h('div', { class: 'cv-empty', hidden: true },
-    h('p', { class: 'cv-empty-title' }, 'Type a line below. Its answer shows beside it.'),
-    h('div', { class: 'cv-empty-starters', role: 'group', 'aria-label': 'Start with an example' }, h('span', { class: 'cv-empty-label' }, 'Or start with'), ...chips));
+    h('div', { class: 'cv-empty-badge', 'aria-hidden': 'true' }, mark),
+    h('div', { class: 'cv-empty-starters', role: 'group', 'aria-label': 'Start with an example' }, ...chips));
+  registerEmptyGlass(emptyEl);
   return emptyEl;
 }
-/** Shows the empty sheet while it has no lines and none is being edited. */
+/** Shows the empty canvas while the sheet has no blocks, graphs, or active edit; fades it out otherwise. */
 function syncEmpty(): void {
-  const empty = !editingId && !psychBlock.isConnected && doc.rows.every((r) => r.kind === 'expr' && !r.text.trim() || r.id === composerRowId() && isEmptyLine(r));
+  const empty = !editingId
+    && !graphPane.isConnected
+    && !exampleGraphPane.isConnected
+    && !psychBlock.isConnected
+    && doc.rows.every((r) => r.kind === 'expr' && !r.text.trim());
   if (!empty && !emptyEl) return;
-  const el = emptySheet();
+  const el = emptyCanvas();
   if (el.parentElement !== tape) tape.append(el);
-  el.hidden = !empty;
+  if (empty) el.hidden = false;
+  el.classList.toggle('gone', !empty);
+  repaintGlassBackdrop();
 }
 
 /** A ring that comes and goes on a block: where an edit or an update landed. */
 export function flashBlock(id: string): void {
   const el = blockEl(id);
   if (!el || !motion()) return;
-  if (!wide()) {
-    el.animate([{ backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }], { duration: 500, easing: 'ease-out' });
-    return;
-  }
-  el.animate([{ boxShadow: '0 0 0 2px var(--accent), 0 0 0 8px var(--accent-soft)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 650, easing: 'ease-out' });
+  el.animate([{ boxShadow: '0 0 0 2px var(--cv-accent), 0 0 0 8px var(--cv-accent-soft)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 650, easing: 'ease-out' });
 }
 
 let lastPulse = 0;
@@ -910,7 +1022,7 @@ let lastPulse = 0;
 function sendPulse(fromId: string): void {
   // A value dragged with nothing held (a point on the graph): its tags show while it moves, and linger after.
   if (!dragHeld()) steady(fromId, () => { beginDrag(fromId, wires); releaseDrag(); });
-  if (!motion() || !wide()) return;
+  if (!motion()) return;
   const now = performance.now();
   if (now - lastPulse < 260) return;
   lastPulse = now;
@@ -939,16 +1051,21 @@ function sendPulse(fromId: string): void {
   }
   for (const { id, hop } of order) {
     const el = blockEl(id);
-    el?.animate([{ boxShadow: '0 0 0 1.5px var(--accent)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 420, delay: hop * PULSE_HOP_MS * 1.6, easing: 'ease-out' });
+    el?.animate([{ boxShadow: '0 0 0 1.5px var(--cv-accent)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 420, delay: hop * PULSE_HOP_MS * 1.6, easing: 'ease-out' });
   }
 }
 
-// The canvas's tools, floating over its corner where the graph's are in the sheet.
+// Zoom and fit, in the top bar on a wide window.
 const zoomBtn = (label: string, title: string, run: () => void, cls = 'cv-btn') => h('button', { type: 'button', class: cls, ...(title ? { title: kb(title) } : {}), onclick: run }, label);
 const zoomOut = h('output', { class: 'cv-zoom', 'aria-live': 'off' }, '100%');
 const addNodeBtn = zoomBtn('+ Node', 'Add math node', () => addMathNode(addNodeBtn));
 addNodeBtn.setAttribute('aria-haspopup', 'dialog');
-const tidyBtn = zoomBtn('', 'Put every card back where the canvas lays it out', () => resetAllLayout(), 'cv-btn cv-reset');
+const nodesBackBtn = zoomBtn('← List', 'Back to list view', () => setNodesMode(false), 'cv-btn cv-nodes-back');
+nodesBackBtn.hidden = true;
+const nodesPillBtn = h('button', { type: 'button', class: 'cv-nodes-pill', 'aria-label': 'Switch to node canvas', title: 'Switch to node canvas', hidden: true, onclick: () => setNodesMode(true) });
+// The iOS app's symbol for it (point.3.connected.trianglepath.dotted): three rings joined by a dotted triangle.
+nodesPillBtn.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M5.6 4.2H10.4M4.4 6.1 6.9 10.4M11.6 6.1 9.1 10.4" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="0 2.1"/><circle cx="3.4" cy="4.2" r="1.75" stroke-width="1.3"/><circle cx="12.6" cy="4.2" r="1.75" stroke-width="1.3"/><circle cx="8" cy="12.2" r="1.75" stroke-width="1.3"/></svg>';
+const tidyBtn = zoomBtn('Reset layout', '', () => resetAllLayout(), 'cv-btn cv-reset');
 tidyBtn.setAttribute('aria-label', 'Reset layout');
 tidyBtn.replaceChildren(icon('home'), h('span', { class: 'cv-reset-label' }, 'Reset layout'));
 tidyBtn.hidden = true;
@@ -957,9 +1074,12 @@ function hasPinnedNodes(): boolean {
 }
 function syncNodeControls(): void {
   const wideNow = wide();
+  const compactWide = narrow.matches && wideNow;
   graphUnpin.hidden = !wideNow || !doc.ui.graphBlock;
   tidyBtn.hidden = !wideNow || !hasPinnedNodes();
-  canvasTools.hidden = !wideNow;
+  addNodeBtn.hidden = !wideNow;
+  nodesBackBtn.hidden = !compactWide;
+  nodesPillBtn.hidden = !narrow.matches || wideNow || !mobileActions.hidden;
 }
 function glideBlocks(): void {
   if (!motion()) return;
@@ -1038,7 +1158,6 @@ export function zoomBy(factor: number): void {
 export function fitCanvas(): void {
   if (!rects.size) return;
   autoView = true;
-  wholeSheet = true;
   setView(homeView(), true);
 }
 /** Smoothly pans the wide canvas so a block (or its host psychrometric card) sits inside the unobstructed viewport. */
@@ -1084,12 +1203,13 @@ export function addMathNode(trigger?: HTMLElement): void {
   openNodeMenu(r ? { x: r.left, y: r.bottom + 6 } : { x: frame.left + at.x, y: frame.top + at.y }, toWorld(view, at), trigger);
 }
 
-export const canvasTools = h('div', { class: 'cv-tools capsule', role: 'toolbar', 'aria-label': 'Canvas', hidden: true },
-  addNodeBtn,
+export const canvasTools = h('div', { class: 'cv-tools', role: 'group', 'aria-label': 'Canvas' },
+  nodesBackBtn,
   zoomBtn('−', 'Zoom out (Ctrl+Alt+−)', () => zoomBy(1 / ZOOM_STEP), 'cv-btn cv-zoom-btn'),
   zoomOut,
   zoomBtn('+', 'Zoom in (Ctrl+Alt+=)', () => zoomBy(ZOOM_STEP), 'cv-btn cv-zoom-btn'),
-  zoomBtn('Fit', 'Fit all (Ctrl+Alt+0)', () => fitCanvas(), 'cv-btn cv-fit'),
+  zoomBtn('Fit all', 'Fit all (Ctrl+Alt+0)', () => fitCanvas(), 'cv-btn cv-sep'),
+  addNodeBtn,
   tidyBtn,
 );
 
@@ -1097,7 +1217,7 @@ export const canvasTools = h('div', { class: 'cv-tools capsule', role: 'toolbar'
  * (.result) still lets a drag move the block, while a plain click on it copies as always. */
 const ownsPointer = (t: Element) => !!t.closest('.ng-sock, .ng-pin-val, .ng-pin-unwire, .ng-menu, input:not(.expr), button:not(.result), select, textarea, a, label, .extra, .tbl, .graph-host, .graph-dock, .blk-resize, .example-frame, .blk-example-graph, .fh:not(.fixed), .cv-seg');
 
-/** The line a drag holds, kept still in the sheet while lines above it change height. */
+/** The block a drag holds, kept still on a narrow canvas while tags come and go above it. */
 let held: string | null = null;
 function steady(id: string | null, fn: () => void): void {
   const el = !wide() && id ? views.get(id)?.el : undefined;
@@ -1117,7 +1237,7 @@ export function initCanvas(): void {
   setHostedCheck((id) => hostedIds.has(id));
   // A slider held (by the pointer or the keys): its drag shows the values on the wires until it's let go.
   const sliderRow = (t: EventTarget | null) => {
-    const el = t instanceof HTMLInputElement && t.classList.contains('slider') ? t.closest<HTMLElement>('.row.blk, .row.ln, .row.blk-pstate') : null;
+    const el = t instanceof HTMLInputElement && t.classList.contains('slider') ? t.closest<HTMLElement>('.row.blk') : null;
     return el ? [...views].find(([, v]) => v.el === el)?.[0] ?? null : null;
   };
   // While held, the slider's label keeps its width (a longer value runs into the gap after it), so a value gaining
@@ -1156,7 +1276,11 @@ export function initCanvas(): void {
     if (id && !dragHeld() && /^(Arrow|Page|Home|End)/.test(e.key)) press(id);
   });
   listEl.addEventListener('keyup', (e) => { if (sliderRow(e.target)) release(); });
-  stage.append(canvasTools);
+  const head = modeBar.querySelector('.head-pill');
+  const brand = modeBar.querySelector('.brand');
+  modeBar.insertBefore(canvasTools, head);
+  if (brand?.nextSibling) modeBar.insertBefore(nodesPillBtn, brand.nextSibling);
+  else modeBar.insertBefore(nodesPillBtn, head);
   initNodeGraph({ isWide: wide, insert: insertPortRef, flash: flashBlock, pulse: sendPulse, keepView: () => { autoView = false; } });
   composerDock.insertBefore(mobileActions, composerBox);
   composerBox.addEventListener('pointerdown', () => { if (selectedBlock) setSelectedBlock(null); }, true);
@@ -1168,8 +1292,16 @@ export function initCanvas(): void {
     if (pending) return;
     pending = requestAnimationFrame(() => { pending = 0; layoutCanvas(); });
   });
-  new ResizeObserver(() => layoutCanvas()).observe(tape);
-  narrow.addEventListener('change', () => { autoView = true; wholeSheet = false; layoutCanvas(); });
+  // So does the phone's floating header: a home-screen app learns the status bar's inset after its first layout, the
+  // header's border box grows by it (its padding takes the inset, so its content box doesn't), the column's padding with
+  // it, and the example's frame (placed in pixels) must follow.
+  blockSizes.observe(modeBar, { box: 'border-box' });
+  new ResizeObserver(() => {
+    if (wide()) layoutCanvas();
+    else syncNarrowScrollEdges();
+  }).observe(tape);
+  listEl.addEventListener('scroll', syncNarrowScrollEdges, { passive: true });
+  narrow.addEventListener('change', () => { autoView = true; layoutCanvas(); });
 
   // Wheel: pan; with Ctrl or ⌘ (and a trackpad's pinch), zoom about the pointer. The graph takes its own wheel.
   tape.addEventListener('wheel', (e) => {
@@ -1193,14 +1325,13 @@ export function initCanvas(): void {
   listEl.addEventListener('pointerdown', (e) => {
     dropClick = false;
     const t = e.target as Element;
-    const block = t.closest<HTMLElement>('.row.blk, .row.ln, .row.blk-pstate');
+    const block = t.closest<HTMLElement>('.row.blk, .row.blk-pstate');
     if (!block || e.button !== 0 || ownsPointer(t)) return;
     const id = [...views].find(([, v]) => v.el === block)?.[0];
     if (!id) return;
-    const phoneSheet = narrow.matches && !wide();
-    const onResult = !phoneSheet && !!t.closest('.result');
-    // A plain click on an answer copies it. On a phone's sheet, a tap anywhere on the line selects it, so Copy, Edit,
-    // Hide and Delete sit together in the quick-action bar.
+    const onResult = wide() && !!t.closest('.result');
+    // On desktop, let a plain click on a value block's answer button reach its copy handler; on mobile, tapping anywhere
+    // on the block selects it so Copy, Edit, Hide and Delete sit together in the quick-action bar.
     if (!onResult) {
       e.preventDefault();
       e.stopPropagation();
@@ -1269,9 +1400,9 @@ export function initCanvas(): void {
       let caret = v?.tex && v.el.classList.contains('typeset') && v.tex.offsetParent ? caretAt(v.tex, start.x, start.y, row.text.length) : undefined;
       // A click at the end of an unfinished call goes inside it, to its next slot.
       if (caret === undefined || caret === row.text.length) caret = slotForEnd(row.text, slotInfo) ?? caret;
-      if (phoneSheet) {
+      if (!wide()) {
         if (t.closest('.result')) dropClick = true;
-        // The first tap selects the line and shows its quick actions; tapping again opens it to edit.
+        // First tap on mobile selects the block and shows quick actions; tapping again opens it to edit.
         if (selectedBlock === id) {
           setSelectedBlock(null);
           editLine(id, caret);
@@ -1289,17 +1420,16 @@ export function initCanvas(): void {
   }, true);
 
   editPin.addEventListener('click', () => {
-    // The tap that opened the line clicks here too, and its caret is already where it was tapped.
-    if (editingId && document.activeElement !== views.get(editingId)?.input) focusRow(editingId);
+    if (editingId) focusRow(editingId);
   });
 
   // A right-click on a block opens its line's menu: copy, duplicate, show or hide on the graph, move, delete.
   listEl.addEventListener('contextmenu', (e) => {
     const t = e.target as Element;
-    const block = t.closest<HTMLElement>('.row.blk, .row.ln');
+    const block = t.closest<HTMLElement>('.row.blk');
     const id = block
       ? [...views].find(([, v]) => v.el === block)?.[0]
-      : t.closest('.ln-editing') && editingId ? editingId : undefined;
+      : t.closest('.blk-editing-pin') && editingId ? editingId : undefined;
     const row = id ? doc.rows[rowIndex(id)] : undefined;
     if (!row || t.closest('input:not(.expr), select, textarea')) return;
     e.preventDefault();
@@ -1367,49 +1497,20 @@ export function initCanvas(): void {
     if (hoveredBlock) { hoveredBlock = null; syncPeerGlow(); }
   });
 
-  let clearBgClick: (() => void) | null = null;
   tape.addEventListener('pointerdown', (e) => {
-    clearBgClick?.();
     const t = e.target as Element;
     if (e.button !== 0 || (t !== tape && t !== listEl && t !== svg && !t.closest('svg.cv-wires'))) return;
     if (pinnedWire) { pinnedWire = null; focusWire(null); }
     if (selectedBlock) setSelectedBlock(null);
-    if (!rects.size || !wide()) {
-      // A press past the sheet's lines finishes an edit, unless it turns into a scroll.
-      if (editingId) {
-        const pid = e.pointerId;
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const cleanup = () => {
-          tape.removeEventListener('click', onClick);
-          tape.removeEventListener('pointermove', onMove);
-          tape.removeEventListener('pointercancel', onCancel);
-          tape.removeEventListener('scroll', cleanup);
-          if (clearBgClick === cleanup) clearBgClick = null;
-        };
-        const onClick = (ce: MouseEvent) => {
-          cleanup();
-          const ct = ce.target as Element | null;
-          if (ct && (ct === tape || ct === listEl || ct === svg || ct.closest('svg.cv-wires'))) finishEdit();
-        };
-        const onMove = (m: PointerEvent) => {
-          if (m.pointerId === pid && Math.hypot(m.clientX - startX, m.clientY - startY) >= DRAG_SLOP) cleanup();
-        };
-        const onCancel = (c: PointerEvent) => {
-          if (c.pointerId === pid) cleanup();
-        };
-        clearBgClick = cleanup;
-        tape.addEventListener('click', onClick);
-        tape.addEventListener('pointermove', onMove);
-        tape.addEventListener('pointercancel', onCancel);
-        tape.addEventListener('scroll', cleanup, { passive: true });
-      }
+    if (!rects.size) {
+      if (editingId) finishEdit();
       return;
     }
     const start = { x: e.clientX, y: e.clientY, dx: view.dx, dy: view.dy };
     let moved = false;
     try { tape.setPointerCapture(e.pointerId); } catch { /* a pointer the browser doesn't track */ }
     const move = (m: PointerEvent) => {
+      if (!wide()) return;
       if (!moved && Math.hypot(m.clientX - start.x, m.clientY - start.y) < DRAG_SLOP) return;
       moved = true;
       autoView = false;

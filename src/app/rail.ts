@@ -1,12 +1,13 @@
-// In Nodes the lines are cards on the canvas, so the sheet's column lists them in order: what each says, its answer, and
-// its curve's color. A click opens the line in the composer and brings its card into view.
+// Desktop sidebar outliner: shows the sheet's sent lines directly above the composer inside the floating Liquid Glass
+// sidebar, so hitting Enter sends each line straight up into the list while its interactive block appears on the
+// spatial canvas beside it. Clicking a line loads it into the composer; hovering highlights its block on the canvas.
 import { isHeading } from '../engine/parser';
 import { composerAnswer } from '../ui/composerline';
 import { sheetNames, typeset } from '../ui/typeset';
 import { editLine, editingId } from './composer';
 import { h } from './dom';
 import { deleteRow } from './edits';
-import { railList } from './layout';
+import { railCount, railList } from './layout';
 import { mathNode } from './mathdom';
 import { openLineMenu } from './rows';
 import { views } from './rowviews';
@@ -20,7 +21,9 @@ export function setRailReveal(fn: (id: string) => void): void {
   onReveal = fn;
 }
 
-export function syncRail(composerRowId: string): void {
+/** Syncs the desktop sidebar's ordered sheet list from the current document and results. */
+export function syncRail(composerRowId: string, isWide: boolean): void {
+  if (!isWide) return;
   const names = sheetNames(doc.rows, results, doc.settings.lineNames);
   const displayOpts = opts();
   const items: HTMLElement[] = [];
@@ -105,6 +108,8 @@ export function syncRail(composerRowId: string): void {
     items.push(item);
   });
 
+  railCount.textContent = String(items.length);
+  railCount.hidden = items.length === 0;
   railList.replaceChildren(...items);
 
   if (items.length > lastCount) {

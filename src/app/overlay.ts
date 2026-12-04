@@ -1,5 +1,18 @@
 import { h } from './dom';
+import { narrow } from './platform';
 
+/**
+ * On the desktop File and Appearance drop from the top bar into the window's own layer, as Modes does, so the bar's
+ * overflow (it folds modes rather than wrap) never clips them: fixed under their button, right edges aligned.
+ */
+export function placePopover(pop: HTMLElement, anchor: HTMLElement): void {
+  if (narrow.matches || pop.hidden) {
+    for (const k of ['position', 'top', 'right', 'left', 'maxHeight'] as const) pop.style[k] = '';
+    return;
+  }
+  const r = anchor.getBoundingClientRect();
+  Object.assign(pop.style, { position: 'fixed', left: 'auto', top: `${r.bottom + 6}px`, right: `${Math.max(8, window.innerWidth - r.right)}px`, maxHeight: `${window.innerHeight - r.bottom - 14}px` });
+}
 export function dialogShell(title: string, ...body: Node[]): HTMLDialogElement {
   const closeBtn = h('button', { type: 'button', class: 'dialog-close', 'aria-label': `Close ${title}` }, '×');
   const head = h('div', { class: 'dialog-head' }, h('h2', {}, title), closeBtn);

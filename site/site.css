@@ -8,10 +8,10 @@
   --ink-3: #767882;
   --rule: rgb(255 255 255 / 0.1);
   --rule-2: rgb(255 255 255 / 0.18);
-  --accent: #2563eb;
-  --on-accent: #fff;
+  --accent: #5080ff;
+  --on-accent: #091124;
   --link: #8aadff;
-  --sans: 'Schibsted Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sans: 'Geist Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'Geist Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
   --gutter: 20px;
   --page: 1080px;
@@ -150,10 +150,11 @@ code {
   border-color: transparent;
   color: var(--on-accent);
   font-weight: 600;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28);
 }
 
 .btn.primary:hover {
-  background: #3b74f0;
+  background: linear-gradient(180deg, #6c95ff, #5886ff);
   border-color: transparent;
 }
 
@@ -210,43 +211,29 @@ code {
 
 /* Footer */
 .redline {
-  padding: 28px 0;
+  padding: 24px 0;
   border-top: 1px solid var(--rule);
 }
 
 .redline .wrap {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px 28px;
-}
-
-.redline-copy {
-  max-width: 42rem;
+  align-items: baseline;
+  gap: 8px 24px;
 }
 
 .redline h2 {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 16px;
 }
 
 .redline p {
   margin: 0;
-  font-size: 14.5px;
   color: var(--ink-2);
 }
 
-.redline-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.redline-actions p {
-  font-size: 13.5px;
-  color: var(--ink-3);
+.redline a {
+  color: var(--link);
 }
 
 footer {

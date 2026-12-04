@@ -48,12 +48,8 @@ function boxes(list: MathBox[], into: HTMLElement): void {
 
 function box(b: MathBox): Node {
   switch (b.t) {
-    case 'run': {
-      const run = el('span', `m-run m-${b.role}`, b.s);
-      // A long name wraps after an underscore rather than inside a word.
-      if (b.s.length > 12 && b.s.includes('_')) run.replaceChildren(...(b.s.match(/[^_]*_+|[^_]+/g) ?? []).flatMap((part) => [part, document.createElement('wbr')]));
-      return run;
-    }
+    case 'run':
+      return el('span', `m-run m-${b.role}`, b.s);
     case 'sup': {
       const s = el('span', b.base.some(tallBox) ? 'm-sup tall' : 'm-sup');
       boxes(b.base, s);

@@ -1,35 +1,27 @@
+import { COMBINE_OPS } from '../ui/combine';
 import { EXAMPLE_LINES, WELCOME_EXAMPLE } from '../ui/canvas';
 import { STARTERS, starterRows, type Starter, type StarterId } from '../ui/starters';
 import { hasExample, showExample } from './example';
 import { roving, h, icon, iconLabel, ICONS } from './dom';
-import { clearAll, addRow, addTable, addNormalCurve, appendLine } from './edits';
-import { composerRowId, finishEdit } from './composer';
-import { linesLabel } from '../ui/document';
-import { listTools, sheetCount } from './layout';
+import { combineAll, clearAll, addRow, addTable, addNormalCurve, appendLine } from './edits';
+import { listTools } from './layout';
 import { cancelButton, dialogShell } from './overlay';
-import { kb, narrow } from './platform';
-import { focusRow } from './rowviews';
-import { doc } from './sheet';
+import { kb } from './platform';
+import { activeId, doc } from './sheet';
 import { setKeypad, keypadOn } from './shell';
 
 const refreshListTools = roving(listTools, 'button');
-const tool = (cls: string, label: string, title: string, run: () => void, ...face: (Node | string)[]) => {
-  const b = h('button', { type: 'button', class: `head-btn ${cls}`, 'aria-label': label, title: kb(title), onclick: run }, ...face);
-  b.addEventListener('mousedown', (e) => e.preventDefault());
-  return b;
-};
-/** AC, in red ink by the sheet's name: it clears the sheet, so it stays clear of the keys. Undo brings the lines back. */
-const acBtn = tool('clear-all', 'AC: Clear all', 'Clear all (Ctrl+Alt+Backspace)', () => clearAll(), 'AC');
-export function syncListTools(empty: boolean, lines: number): void {
-  sheetCount.textContent = lines ? linesLabel(lines) : '';
-  acBtn.disabled = empty;
+const combineGroup = h('span', { class: 'combine', role: 'group', 'aria-label': 'Combine every line with a number into a new line' },
+  h('span', { class: 'combine-label', 'aria-hidden': 'true' }, icon('sigma'), h('span', { class: 'gl' }, 'All:')),
+  ...COMBINE_OPS.map(([op, label, word]) => h('button', { type: 'button', title: `${word} all lines`, 'aria-label': `${word} all lines`, onclick: () => combineAll(op) }, label)),
+);
+const clearAllBtn = h('button', { type: 'button', class: 'clear-all', 'aria-label': 'Clear all', title: kb('Clear all (Ctrl+Alt+Backspace)'), onclick: () => clearAll() }, icon('clear'), h('span', { class: 'gl' }, 'Clear all'));
+export const keysToggle = h('button', { type: 'button', class: 'keys-toggle', 'aria-controls': 'keypad', title: kb('Keypad (Ctrl+Alt+Shift+K)'), onclick: () => setKeypad(!keypadOn()) }, ...iconLabel('keys', 'Keys'));
+export function syncListTools(empty: boolean): void {
+  if (clearAllBtn.hidden === empty) return;
+  combineGroup.hidden = empty;
+  clearAllBtn.hidden = empty;
   refreshListTools();
-}
-/** A new line starts in the composer, whatever was being edited there. */
-function startLine(): void {
-  finishEdit();
-  if (narrow.matches && !keypadOn()) setKeypad(true);
-  focusRow(composerRowId());
 }
 const STARTER_ICONS: Partial<Record<StarterId, keyof typeof ICONS>> = { normal: 'curve', zscore: 'func', binomial: 'bars', sliders: 'sliders', moistAir: 'curve', charge: 'func', coil: 'sliders' };
 /** Puts a starter's lines on the sheet, ready to edit, with a fresh line after them. */
@@ -72,10 +64,13 @@ export function initListtools(): void {
   listTools.setAttribute('role', 'toolbar');
   listTools.setAttribute('aria-label', 'Add or clear lines');
   listTools.append(
-    tool('add-line', 'Add a line', 'Add a line', startLine, ...iconLabel('plus', 'Line')),
-    tool('add-table', 'Add a table', 'Add a table', () => addTable(), icon('table')),
-    tool('add-normal', 'Add a normal curve', 'Add a normal curve (Ctrl+Alt+N)', () => addNormalCurve(), icon('bell')),
-    acBtn,
+    h('button', { type: 'button', class: 'add-line', 'aria-label': 'Add a line', onclick: () => addRow(activeId, { kind: 'expr', text: '' }) }, ...iconLabel('plus', 'Line')),
+    h('button', { type: 'button', class: 'add-table', 'aria-label': 'Add a table', onclick: () => addTable() }, ...iconLabel('table', 'Table')),
+    h('button', { type: 'button', class: 'add-normal', 'aria-label': 'Add a normal curve', onclick: () => addNormalCurve() }, ...iconLabel('bell', 'Normal curve')),
+    combineGroup,
+    h('span', { class: 'spacer' }),
+    keysToggle,
+    clearAllBtn,
   );
   roving(starter, '.starter-card');
 }

@@ -68,7 +68,7 @@ export function showHelp(): void {
       ['Ctrl+Alt+Y', 'History'],
       ['Ctrl+Alt+H', 'Keyboard shortcuts'],
     ]],
-    ['In Nodes', [
+    ['On the wide canvas', [
       ['+ Node / right-click empty canvas', 'Add a math node'],
       ['Drag an output', 'Connect to an input or drop on empty canvas to add a node'],
       ['Drag a connected input', 'Rewire it to an output or drop on empty canvas to disconnect'],
@@ -86,6 +86,7 @@ export function showHelp(): void {
     ['Modes', [
       ['Ctrl+Alt+D / E / M / P', 'Deg–Rad, Exact, Sample SD, Percent'],
       ['Ctrl+Alt+L', 'Line letters (line 1 is A)'],
+      ['Ctrl+Alt+T', 'Next theme'],
       ['Ctrl+Alt+S / O', 'Save / open sheet'],
       ['Ctrl+Alt+Shift+N', 'New sheet'],
     ]],

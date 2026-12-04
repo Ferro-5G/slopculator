@@ -2,14 +2,14 @@ import { COMMANDS } from './commands';
 import { addMathNode, wide } from './canvas';
 import { closePopovers, mountDialog } from './overlay';
 import { KEYS, store } from './persistence';
-import { appearanceOf, GRAPH_RATE_NAMES, MODE_NAMES, MOTION_NAMES } from '../ui/appearance';
+import { GRAPH_RATE_NAMES, MOTION_NAMES } from '../ui/appearance';
 import { USAGE, PRIORITY } from '../ui/complete';
 import { ROUND_CHOICES } from '../ui/rounding';
 import { type FnEntry, pushRecent, functionCatalog, findInsert, searchScore, SHOW_FROM, findDefaults } from '../ui/search';
 import { homeOf, TABS } from '../ui/thumbindex';
 import { setSetting, MODES, flipMode } from './controls';
 import { escapeRegExp } from '../ui/text';
-import { h, icon } from './dom';
+import { h } from './dom';
 import { combineAll, runUndo, runRedo, addTable, appendLine } from './edits';
 import { copy } from './feedback';
 import { duplicateSheet, renameSheet, sheetAsText, exportJSON, importJSON } from './file';
@@ -19,13 +19,14 @@ import { graph } from './layout';
 import { insertFromSearch } from './lineeditor';
 import { COMBINE_HELP, COMBINE_OPS } from '../ui/combine';
 import { openBuilder, openMatrixEditor, openShapeEditor, openVectorEditor } from './editors';
+import { phoneGlassActive } from './liquidglass';
 import { coarse, kb, narrow } from './platform';
 import { showPrivacy } from './privacydialog';
 import { focusLine } from './rowviews';
 import { setReorder } from './rows';
 import { doc } from './sheet';
 import { setKeypad, keypadOn, setNodesMode, nodesOn } from './shell';
-import { setAppearance, setGraphRate, setMotion } from './theme';
+import { setGraphRate, setMotion } from './theme';
 import { ti, toggleTab, flashTab } from './thumb';
 
 interface Command {
@@ -60,7 +61,7 @@ function paletteCommands(): Command[] {
   action('Redo', '', runRedo, 'Ctrl+Shift+Z');
   action('Add a normal curve', 'normaldist with a Cumulative probability box', COMMANDS.normalCurve.run, COMMANDS.normalCurve.keys);
   if (wide()) action('Add math node…', '', () => addMathNode());
-  action(nodesOn() ? 'Show the graph' : 'Show the nodes', nodesOn() ? 'The plot, beside the lines' : 'Every line as a card, wired to what it uses', () => setNodesMode(!nodesOn()));
+  if (narrow.matches) action(nodesOn() ? 'Back to list view' : 'Switch to node canvas', 'Toggle the 2D node canvas on a narrow screen', () => setNodesMode(!nodesOn()));
   action('Add a table', 'Outcomes and probabilities, or data columns', addTable);
   action('Matrix builder…', 'Fill in a matrix up to 6×6', openMatrixEditor);
   action('Shape builder…', 'Plot a triangle or polygon from its corners', openShapeEditor);
@@ -78,8 +79,6 @@ function paletteCommands(): Command[] {
   action('Toggle line letters', 'Line 1 is A, line 2 is B, …', () => flipMode(MODES.letters), 'Ctrl+Alt+L');
   action('Toggle complex numbers', '√(−1) = i', () => flipMode(MODES.complex));
   for (const pl of ROUND_CHOICES) action(pl === null ? 'Round: automatic' : `Round to ${pl} decimal place${pl === 1 ? '' : 's'}`, '', () => setSetting(() => { doc.display.places = pl; }));
-  for (const [mode, name] of MODE_NAMES) action(`Theme: ${name}`, mode === 'system' ? "Follows your device's setting" : '', () => setAppearance({ mode }));
-  action('Toggle high contrast', 'Solid fills and thick outlines', () => setAppearance({ contrast: !appearanceOf(doc.ui).contrast }));
   for (const [m, name] of MOTION_NAMES) action(`Motion: ${name}`, m === 'reduced' ? 'Quick fades without bounce or slide' : '', () => setMotion(m));
   for (const [r, name] of GRAPH_RATE_NAMES) action(`Graph frame rate: ${name}`, r === '60' ? 'A little less battery while the graph moves' : "The display's full rate while the graph moves", () => setGraphRate(r));
   action('Fit the graph', 'Zoom to what is plotted', () => fitGraph(), 'Ctrl+Alt+F');
@@ -148,48 +147,90 @@ function fuzzy(q: string, text: string): number {
   return -1;
 }
 type LayerGroup = Command['group'];
-const LAYERS: readonly { id: LayerGroup; label: string }[] = [
-  { id: 'Function', label: 'Functions' },
-  { id: 'Action', label: 'Actions' },
-  { id: 'Example', label: 'Examples' },
+const LAYERS: readonly { id: LayerGroup; short: string; label: string }[] = [
+  { id: 'Function', short: 'f(x)', label: 'Functions' },
+  { id: 'Action', short: 'do', label: 'Actions' },
+  { id: 'Example', short: 'try', label: 'Examples' },
 ];
-
+const SEARCH_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
 
 export function openPalette(): void {
   if (document.querySelector('dialog.palette[open]')) return;
   closePopovers();
   const all = paletteCommands();
-  const input = h('input', { class: 'pal-input', type: 'text', placeholder: narrow.matches ? 'Functions, actions, examples' : 'Search functions, actions and examples', spellcheck: 'false', autocomplete: 'off',
+  const glassMode = phoneGlassActive();
+  const input = h('input', { class: 'pal-input', type: 'text', placeholder: glassMode ? 'Search' : 'Search functions, actions, and examples', spellcheck: 'false', autocomplete: 'off',
     role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'pal-list', 'aria-autocomplete': 'list', 'aria-label': 'Command palette' });
   const list = h('div', { class: 'pal-list', id: 'pal-list', role: 'listbox' });
   let activeLayer: LayerGroup | null = null;
-  const closeBtn = h('button', { type: 'button', class: 'pal-close', 'aria-label': 'Close Find' }, icon('close'));
-  closeBtn.addEventListener('click', () => dialog.close());
-  const filters = LAYERS.map((layer) => {
-    const btn = h('button', { type: 'button', class: 'pal-filter', 'aria-pressed': 'false' }, layer.label);
-    btn.addEventListener('mousedown', (e) => e.preventDefault());
-    btn.addEventListener('click', () => {
-      setLayer(activeLayer === layer.id ? null : layer.id);
-      input.focus();
-    });
-    return btn;
-  });
-  const dialog = h('dialog', { class: 'palette', 'aria-label': 'Command palette' },
-    h('div', { class: 'pal-bar' }, icon('search'), input, closeBtn),
-    h('div', { class: 'pal-filters', role: 'group', 'aria-label': 'Show only' }, ...filters),
-    list);
+  let ghostEl: HTMLElement | null = null;
+  let scopeBadge: HTMLButtonElement | null = null;
+  let barEl: HTMLElement | null = null;
+  let dialog: HTMLDialogElement;
+
   const setLayer = (next: LayerGroup | null) => {
-    activeLayer = next;
-    filters.forEach((b, i) => b.setAttribute('aria-pressed', String(LAYERS[i].id === next)));
+    activeLayer = activeLayer === next ? null : next;
     sel = input.value.trim() || activeLayer || recentFns.length ? 0 : -1;
     draw();
+    input.focus();
   };
+
+  if (glassMode) {
+    const iconWrap = h('span', { class: 'pal-lens', 'aria-hidden': 'true' });
+    iconWrap.innerHTML = SEARCH_SVG;
+    ghostEl = h('span', { class: 'pal-ghost', 'aria-hidden': 'true' });
+    scopeBadge = h('button', { type: 'button', class: 'pal-scope', hidden: true, 'aria-label': 'Clear filter' });
+    scopeBadge.addEventListener('mousedown', (e) => e.preventDefault());
+    scopeBadge.addEventListener('click', () => setLayer(null));
+    const fieldWrap = h('div', { class: 'pal-field-wrap' }, scopeBadge, input, ghostEl);
+    const barRow = h('div', { class: 'pal-bar-row' }, iconWrap, fieldWrap);
+    const drops = LAYERS.map((layer, idx) => {
+      const btn = h('button', {
+        type: 'button',
+        class: `pal-drop d${idx}`,
+        'data-glass-drop': '',
+        'aria-label': `Filter by ${layer.label}`,
+      }, layer.short);
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+      btn.addEventListener('click', () => setLayer(layer.id));
+      return btn;
+    });
+    const closeBtn = h('button', { type: 'button', class: 'pal-close', 'aria-label': 'Close Find' }, '×');
+    closeBtn.addEventListener('click', () => dialog.close());
+    barEl = h('div', { class: 'pal-bar' }, barRow, ...drops, closeBtn);
+    const sheetEl = h('div', { class: 'pal-glass-sheet' }, list);
+    dialog = h('dialog', { class: 'palette pal-glass', 'aria-label': 'Command palette' }, barEl, sheetEl);
+  } else {
+    dialog = h('dialog', { class: 'palette', 'aria-label': 'Command palette' }, input, list);
+  }
 
   if (coarse.matches) input.inputMode = 'search';
   let shown: Command[] = [];
   // Nothing chosen yet and nothing typed: nothing is selected, so Enter on a fresh palette does nothing (it once inserted
   // ln()). With recent functions the newest is selected, ready to insert again.
   let sel = recentFns.length ? 0 : -1;
+  const syncGlassUi = (q: string) => {
+    if (!glassMode || !barEl) return;
+    const apart = !q && !activeLayer;
+    barEl.classList.toggle('budding', apart);
+    if (scopeBadge) {
+      const layer = LAYERS.find((l) => l.id === activeLayer);
+      scopeBadge.hidden = !layer;
+      scopeBadge.textContent = layer ? `${layer.label} ×` : '';
+    }
+    if (ghostEl) {
+      const top = q && shown[0] ? shown[0] : null;
+      const raw = input.value;
+      if (top && raw && top.label.toLowerCase().startsWith(raw.toLowerCase()) && top.label.length > raw.length) {
+        ghostEl.replaceChildren(
+          h('span', { class: 'pal-ghost-pad' }, raw),
+          h('span', { class: 'pal-ghost-tail' }, top.label.slice(raw.length)),
+        );
+      } else {
+        ghostEl.replaceChildren();
+      }
+    }
+  };
   const draw = () => {
     const q = input.value.trim().toLowerCase();
     const pool = activeLayer ? all.filter((c) => c.group === activeLayer) : all;
@@ -222,6 +263,7 @@ export function openPalette(): void {
     }));
     if (!shown.length) list.append(h('div', { class: 'pal-empty' }, 'No matches.'));
     input.setAttribute('aria-activedescendant', shown.length && sel >= 0 ? `pal-${sel}` : '');
+    syncGlassUi(q);
   };
   const mark = () => {
     list.querySelectorAll('.pal-item').forEach((el, i) => { el.classList.toggle('sel', i === sel); el.setAttribute('aria-selected', String(i === sel)); });
@@ -239,7 +281,9 @@ export function openPalette(): void {
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Backspace' && !input.value && activeLayer) {
       e.preventDefault();
-      setLayer(null);
+      activeLayer = null;
+      sel = recentFns.length ? 0 : -1;
+      draw();
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

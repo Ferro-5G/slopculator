@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { EXAMPLE_GRAPH, FLOW, GRAPH_BLOCK, type Rect, type Wire } from '../src/ui/canvas';
 import {
   COMPOSER_MAX_W, composerSpan, dragGraph, dragTo, FRAME_PAD, FRAME_TOP, GRAPH_MIN, GRAPH_SIZE, isSidewaysPhone, isWideCanvas, KEYS_ROOM, NARROW_QUERY, needsFreshFlow,
-  openingView, READABLE_SCALE, viewRects, wideFreeArea, wideFreeAreas, wideHomeView, wideLayout, wideWireRoute, wideWireRoutes, WIRE_IN_STEP, WIRE_MARGIN, type WideBlock,
+  viewRects, wideFreeArea, wideFreeAreas, wideHomeView, wideLayout, wideWireRoute, wideWireRoutes, WIRE_IN_STEP, WIRE_MARGIN, type WideBlock,
 } from '../src/ui/canvaswide';
 
 const overlap = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -90,28 +90,6 @@ describe('the wide view', () => {
     const rects = [{ x: 56, y: 104, w: 1300, h: 440 }];
     const v = wideHomeView(rects, { x: 0, y: 78, w: 834, h: 1132 }, composer, keys, free);
     expect(v.scale).toBeCloseTo((834 - 96) / 1300, 5);
-  });
-
-  it('opens a phone on the first cards when the whole sheet is too small to read, and on all of it when it is not', () => {
-    const free = { x: 0, y: 100, w: 390, h: 600 };
-    const whole = { scale: 0.36, dx: 40, dy: 200 };
-    const card = (x: number, y: number, w: number, h = 60): Rect => ({ x, y, w, h });
-    // The heading's column is farther along: the first card is the one at the top left.
-    const cards = [card(600, 100, 200), card(56, 104, 320), card(56, 190, 340), card(90, 280, 300)];
-    const v = openingView(cards, whole, free);
-    expect(v.scale).toBe(1);
-    expect([56 * v.scale + v.dx, 104 * v.scale + v.dy]).toEqual([16, 116]);
-    // A wide card beside them brings it down, never under what can be read.
-    const some = openingView([...cards, card(56, 360, 400)], whole, free);
-    expect(some.scale).toBeCloseTo(358 / 400, 5);
-    const least = openingView([...cards, card(56, 360, 900)], whole, free);
-    expect(least.scale).toBe(READABLE_SCALE);
-    expect(56 * least.scale + least.dx).toBeCloseTo(8, 5);
-    // One far down the sheet doesn't.
-    expect(openingView([...cards, card(56, 3000, 900)], whole, free).scale).toBe(1);
-    const readable = { scale: 0.9, dx: 3, dy: 4 };
-    expect(openingView(cards, readable, free)).toBe(readable);
-    expect(openingView([], whole, free)).toBe(whole);
   });
 
   it('centres the composer in the room the keys leave', () => {

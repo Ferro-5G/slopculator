@@ -1,22 +1,22 @@
 import { syncers } from './controls';
-import { h, icon } from './dom';
+import { h, iconLabel } from './dom';
 import { motionNow } from './feedback';
 import { buildMenu } from './file';
-import { app, keypadEl, graphHost, tabBar } from './layout';
+import { keypadEl, main, leftPane, graphPane, splitter, mobileNav, graphHost } from './layout';
+import { keysToggle } from './listtools';
 import { narrow, coarse } from './platform';
 import { lineInputMode } from './rows';
 import { views, focusLine, isLineField } from './rowviews';
-import { barKeypad, refreshModeBar } from './settings';
-import { doc, renderNow, saveSoon } from './sheet';
+import { barKeypad, barGraph, refreshModeBar } from './settings';
+import { doc, saveSoon } from './sheet';
 import { closeThumb, syncTabs } from './thumb';
 import { replaceToast } from './toast';
 import { finishPresence, initialPresence, presenceOpen, requestPresence } from '../ui/presence';
 import { registerMotionSettler } from './motion';
 import { layoutCanvas, resetCanvasView } from './canvas';
-import { composerBox, composerKeys } from './composer';
-import { DURATIONS } from '../ui/motiontokens';
+import { composerHead } from './composer';
 
-/** Whether the graph has the stage beside the sheet. On a narrow window it's a tab, always there. */
+/** The graph is always up beside the notebook, so the window never has a blank half; Hide graph in File is the only way off. */
 export function graphOn(): boolean {
   return doc.ui.graph !== false;
 }
@@ -33,36 +33,18 @@ export function keypadOn(): boolean {
 export function setKeypad(show: boolean): void {
   if (narrow.matches) doc.ui.keypad = show;
   else doc.ui.deskKeypad = show;
-  // The keys type into the sheet, so on a phone they bring it up.
-  if (show && narrow.matches && tabNow() === 'graph') doc.ui.view = 'calc';
   applyUI({ glide: true });
   saveSoon();
 }
-/** Whether the stage shows the node canvas. */
 export function nodesOn(): boolean {
   return doc.ui.nodes === true;
 }
 export function setNodesMode(show: boolean): void {
-  if (show === nodesOn()) return;
   if (show) doc.ui.nodes = true;
   else delete doc.ui.nodes;
   resetCanvasView();
   applyUI();
-  // Where each curve draws, and how each line is measured, depends on which of the two is up.
-  renderNow();
   saveSoon();
-}
-/** A narrow window's tabs. */
-export type Tab = 'sheet' | 'graph' | 'nodes';
-export const tabNow = (): Tab => (nodesOn() ? 'nodes' : doc.ui.view === 'graph' ? 'graph' : 'sheet');
-export function setTab(tab: Tab): void {
-  const was = tabNow();
-  if (tab === was) return;
-  doc.ui.view = tab === 'graph' ? 'graph' : 'calc';
-  if ((tab === 'nodes') !== nodesOn()) setNodesMode(tab === 'nodes');
-  else applyUI();
-  saveSoon();
-  if (tab === 'graph') graphHost.focus({ preventScroll: true });
 }
 let keypadFold: Animation | null = null;
 let keypadPresence = initialPresence(true);
@@ -88,7 +70,7 @@ function foldKeypad(open: boolean, glide: boolean): void {
   keypadEl.style.overflow = 'hidden';
   const anim = keypadEl.animate(
     [{ height: `${start.height}px`, opacity: start.opacity }, { height: `${end.height}px`, opacity: end.opacity }],
-    { duration: full > 0 ? Math.max(60, (DURATIONS.keypad * Math.abs(end.height - start.height)) / full) : DURATIONS.keypad, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
+    { duration: full > 0 ? Math.max(60, (200 * Math.abs(end.height - start.height)) / full) : 200, easing: open ? 'cubic-bezier(0.2, 0.8, 0.2, 1)' : 'cubic-bezier(0.4, 0, 1, 1)' },
   );
   keypadFold = anim;
   anim.onfinish = () => {
@@ -103,50 +85,68 @@ function foldKeypad(open: boolean, glide: boolean): void {
   };
   anim.oncancel = () => { if (keypadPresence.generation === next.generation) keypadEl.style.overflow = ''; };
 }
-registerMotionSettler(() => foldKeypad(presenceOpen(keypadPresence), false));
+let graphPresence = initialPresence(true);
+let graphEntry: Animation[] = [];
+function cancelGraphEntry(): void {
+  for (const animation of graphEntry) animation.cancel();
+  graphEntry = [];
+  main.style.overflow = '';
+}
+function settleGraphEntry(show: boolean): void {
+  graphPresence = requestPresence(graphPresence, show, false);
+  cancelGraphEntry();
+  graphPane.dataset.presence = graphPresence.phase;
+}
+registerMotionSettler(() => {
+  foldKeypad(presenceOpen(keypadPresence), false);
+  settleGraphEntry(!graphPane.hidden);
+});
 export function applyUI({ glide = false } = {}): void {
-  const tab = narrow.matches ? tabNow() : null;
-  const sysKeyboard = coarse.matches && !!doc.ui.sysKeyboard;
-  const showPad = keypadOn() && !sysKeyboard && tab !== 'graph';
-  app.dataset.tab = tab ?? 'wide';
-  app.classList.toggle('keys-up', showPad);
-  foldKeypad(showPad, glide);
+  // The graph is a block on the canvas (src/app/canvas.ts shows it when something draws); nothing here slides it in.
+  graphPane.hidden = false;
+  splitter.hidden = true;
+  main.classList.remove('no-graph', 'view-graph');
+  settleGraphEntry(true);
+  void leftPane;
+  const show = graphOn();
+  const onGraph = false;
+  const sysKeyboard = !!doc.ui.sysKeyboard;
+  const showPad = keypadOn() && !(coarse.matches && sysKeyboard);
+  // On a narrow window without the number pad (hardware or system keyboard), keep the deck bar docked at the same height.
+  const barOnly = narrow.matches && !showPad;
+  keypadEl.classList.toggle('bar-only', barOnly);
+  foldKeypad(showPad || barOnly, glide);
+  keysToggle.setAttribute('aria-expanded', String(keypadOn()));
   barKeypad.setAttribute('aria-pressed', String(keypadOn()));
+  barGraph.setAttribute('aria-pressed', String(show));
   for (const v of views.values()) if (v.input) v.input.inputMode = lineInputMode();
   syncers.forEach((s) => s());
-  if (!showPad) closeThumb();
+  if (onGraph || (!showPad && !barOnly)) closeThumb();
   syncTabs();
   refreshModeBar();
-  syncTabBar();
-  syncComposerKeys(showPad, sysKeyboard);
+  syncMobileNav();
   buildMenu();
   if (views.size) layoutCanvas();
   replaceToast();
 }
-const TABS: [Tab, string, string][] = [['sheet', 'Sheet', 'sheet'], ['graph', 'Graph', 'plot'], ['nodes', 'Nodes', 'nodes']];
-const tabBtns = TABS.map(([id, name, ic]) => {
-  const b = h('button', { type: 'button', class: 'tab', 'data-tab': id }, icon(ic), h('span', { class: 'tab-name' }, name));
-  b.addEventListener('click', () => setTab(id));
-  return b;
-});
-const tabLens = h('span', { class: 'tab-lens', 'aria-hidden': 'true' });
-function syncTabBar(): void {
-  const now = tabNow();
-  tabBtns.forEach((b, i) => {
-    const on = TABS[i][0] === now;
-    b.setAttribute('aria-current', on ? 'page' : 'false');
-    if (on) tabBar.style.setProperty('--at', String(i));
-  });
+const navCalc = h('button', { type: 'button', class: 'nav-view', 'aria-pressed': 'true' }, 'Calculate');
+const navGraph = h('button', { type: 'button', class: 'nav-view' }, 'Graph');
+const navKeys = h('button', { type: 'button', class: 'nav-keys', title: 'System keyboard' }, ...iconLabel('keys', 'ABC'));
+export function setView(view: 'calc' | 'graph'): void {
+  doc.ui.view = view;
+  saveSoon();
+  applyUI();
+  if (view === 'graph') graphHost.focus({ preventScroll: true });
+  else focusLine();
 }
-/** On a touch screen the composer's end switches between the app's keys and the system's, and puts the keys away. */
-const keysSwap = h('button', { type: 'button', class: 'composer-key keys-swap' });
-const keysDown = h('button', { type: 'button', class: 'composer-key keys-down', 'aria-label': 'Hide the keypad', title: 'Hide the keypad' }, icon('keysDown'));
-function syncComposerKeys(showPad: boolean, sysKeyboard: boolean): void {
-  keysSwap.hidden = !coarse.matches || (!showPad && !sysKeyboard);
-  keysSwap.textContent = sysKeyboard ? '123' : 'ABC';
-  keysSwap.setAttribute('aria-label', sysKeyboard ? 'Use the keypad' : 'Use the system keyboard');
-  keysDown.hidden = !narrow.matches || !showPad;
-  composerBox.classList.toggle('with-keys', showPad);
+function syncMobileNav(): void {
+  const chose = doc.ui.view === 'graph';
+  navCalc.setAttribute('aria-pressed', String(!chose));
+  navGraph.setAttribute('aria-pressed', String(chose));
+  navKeys.querySelector('.gl')!.textContent = doc.ui.sysKeyboard ? 'Keys' : 'ABC';
+  navKeys.setAttribute('aria-label', doc.ui.sysKeyboard ? 'Use the keypad' : 'Use the system keyboard');
+  navKeys.setAttribute('aria-pressed', String(!!doc.ui.sysKeyboard));
+  navKeys.hidden = !coarse.matches || chose;
 }
 
 /** The tallest the window has been at its current width with no keyboard up. */
@@ -183,15 +183,16 @@ function syncVisualViewport(): void {
 }
 
 export function initShell(): void {
-  tabBar.append(tabLens, ...tabBtns);
-  composerKeys.append(keysSwap, keysDown);
-  for (const b of [keysSwap, keysDown]) b.addEventListener('mousedown', (e) => e.preventDefault());
-  keysSwap.addEventListener('click', () => toggleSysKeyboard());
-  keysDown.addEventListener('click', () => {
-    if (isLineField(document.activeElement)) document.activeElement.blur();
-    setKeypad(false);
+  mobileNav.append(h('div', { class: 'nav-seg', role: 'group', 'aria-label': 'Pane' }, navCalc, navGraph));
+  // On a touch screen, the switch between the keypad and the system keyboard sits on the composer's top edge.
+  composerHead.append(navKeys);
+  navCalc.addEventListener('click', () => setView('calc'));
+  navGraph.addEventListener('click', () => setView('graph'));
+  navKeys.addEventListener('click', () => toggleSysKeyboard());
+  narrow.addEventListener('change', () => {
+    if (!narrow.matches) doc.ui.view = 'calc';
+    applyUI();
   });
-  narrow.addEventListener('change', () => applyUI());
   coarse.addEventListener('change', () => {
     syncVisualViewport();
     applyUI();
@@ -204,12 +205,13 @@ export function initShell(): void {
 }
 /** Between the app's keypad and the system keyboard, on a touch screen. */
 export function toggleSysKeyboard(): void {
-  doc.ui.sysKeyboard = !doc.ui.sysKeyboard;
-  if (!doc.ui.sysKeyboard && narrow.matches) doc.ui.keypad = true;
-  saveSoon();
-  applyUI();
-  // Refocus so the keyboard appears or goes away right now.
-  const active = document.activeElement as HTMLElement | null;
-  if (isLineField(active)) { active.blur(); active.focus(); }
-  else focusLine();
+  {
+    doc.ui.sysKeyboard = !doc.ui.sysKeyboard;
+    saveSoon();
+    applyUI();
+    // Refocus so the keyboard appears or goes away right now.
+    const active = document.activeElement as HTMLElement | null;
+    if (isLineField(active)) { active.blur(); active.focus(); }
+    else focusLine();
+  }
 }
