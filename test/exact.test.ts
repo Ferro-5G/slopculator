@@ -8,9 +8,14 @@ import { tokenize } from '../src/engine/lexer';
 import { parse } from '../src/engine/parser';
 import * as X from '../src/engine/exact';
 import * as R from '../src/engine/real';
+import { setExactBudget } from '../src/engine/precise';
+import { TEST_EXACT_BUDGET_MS } from './setup';
 import { fullAnswer } from '../src/ui/history';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  setExactBudget(TEST_EXACT_BUDGET_MS);
+});
 
 const DEG: Settings = { deg: true, complex: false, sample: false };
 const RAD: Settings = { ...DEG, deg: false };
@@ -278,6 +283,8 @@ describe('falling back to doubles', () => {
   });
 
   it('gives up when an expression runs out of time, and keeps the double', () => {
+    // The suite runs with a wide budget (test/setup.ts); this is the one the app ships with.
+    setExactBudget(40);
     let now = 0;
     vi.spyOn(Date, 'now').mockImplementation(() => (now += 20));
     const r = last(['sum(1/n, n, 1, 20000)']);

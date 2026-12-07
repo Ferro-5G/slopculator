@@ -1,105 +1,74 @@
 # Statecharts
 
-Interactive state machines in Slopculator, their writers, and the bad paths they guard against.
+The interactive state machines in the web app, who writes to them, and the bad paths they guard against.
 
-## 1. Notebook scroll and edge covers
+## 1. Slider range lock during a drag
 
-Lives in [src/app/listscroll.ts](../src/app/listscroll.ts). Exposed on the list container as `data-scroll`.
-
-```mermaid
-stateDiagram-v2
-  [*] --> rest
-  rest --> touch: touchstart
-  rest --> user: scroll (userIntends)
-  rest --> code: scroll (!userIntends)
-  touch --> drag: scroll (userIntends)
-  touch --> rest: lift (touchend / touchcancel / touch pointerup / touch pointercancel)
-  drag --> user: lift (if quiet timer active)
-  drag --> settling: lift (if quiet timer elapsed and settleTarget exists)
-  drag --> rest: lift (if quiet timer elapsed and no settleTarget)
-  user --> settling: quiet (settleTarget exists)
-  user --> rest: quiet (no settleTarget)
-  code --> user: scroll (userIntends)
-  code --> rest: quiet
-  settling --> rest: settled (or motion policy off)
-  settling --> user: intent (wheel / touchmove / key / scrollbar)
-  settling --> touch: touchstart
-```
-
-Writers and side variables:
-- `listState`: mutated only inside `listEvent`.
-- `intentUntil`: set to `now + 250` on wheel, touchmove, or navigation keys; set to `Infinity` on scrollbar `pointerdown` and released on `window` `pointerup` or `pointercancel`; reset to `0` on `quiet` when finite.
-- `settleTimer`: `QUIET_MS` (`600` ms when `scrollend` exists, `160` ms otherwise) fallback in case `scrollend` does not fire.
-- `settleFrame` and `settleDestination`: owned by `settleTop`, cleared by `endSettle`, and jumped to completion by `registerMotionSettler` when motion changes to Reduced or Off.
-
-Guarded bad paths:
-- A cancelled scrollbar or touch drag on `pointercancel` must release `intentUntil` and `touch`, otherwise `intentUntil` stays `Infinity` and programmatic scrolls falsely trigger settling.
-- Edge covers (`coverTop`, `coverBottom`) only paint in `rest` so bands never pop in mid-fling.
-- `revealRow` scrolls without user intent, landing in `code`, which returns to `rest` without snapping away from the revealed line.
-
-## 2. Slider range lock during drag
-
-Lives in [src/ui/slider.ts](../src/ui/slider.ts), [src/app/lineoutput.ts](../src/app/lineoutput.ts), and [src/app/graphpane.ts](../src/app/graphpane.ts).
+Lives in [src/ui/slider.ts](../src/ui/slider.ts), [src/app/RowCard.tsx](../src/app/RowCard.tsx) (a line's slider) and [src/app/GraphPane.tsx](../src/app/GraphPane.tsx) (the quick sliders beside a full-screen graph).
 
 ```mermaid
 stateDiagram-v2
   [*] --> idle
-  idle --> dragging: focus / pointerdown on range input
-  dragging --> dragging: input (value rewrites line; min, max, step stay locked)
-  dragging --> idle: change / blur (endDragOnRelease finishes undo drag, next render refits wholeAwareRange)
+  idle --> held: pointer down or key down on the slider (range taken from the value now)
+  held --> held: value changes (the line is rewritten; min, max and step stay as taken)
+  held --> idle: value committed, or blur (the next render refits the range)
 ```
 
 Writers:
-- `wholeAwareRange(value, row.slider)` computes automatic bounds from the current number.
-- `syncSlider` ([src/app/lineoutput.ts](../src/app/lineoutput.ts)) and `syncGraphSliders` ([src/app/graphpane.ts](../src/app/graphpane.ts)) both skip `fitRange` while `document.activeElement === range`, updating only `--p` track fill and value readout until release. During playback (`src/app/sliderplay.ts`) they fit to the range Play captured instead, focused or not.
-- `endDragOnRelease` batches drag edits into one `UndoStack` entry via `valueDrag` ([src/ui/undo.ts](../src/ui/undo.ts)).
+- `wholeAwareRange(value, row.slider)` computes the automatic bounds from the current number.
+- Each slider keeps the range it took in a ref and draws with it while held. Only the slider itself takes the lock: Play and the Min/Max/Step fields don't, and leaving one of those fields releases a stale lock so its edit shows.
+- During Play the range is the one captured when Play was pressed (`playMetaRef` in [src/app/App.tsx](../src/app/App.tsx)).
 
 Guarded bad paths:
-- Updating `range.min` or `range.max` during an active drag makes the thumb jump under the pointer whenever the value crosses a `niceCeil` threshold (for example dragging `a = 1` past `5`).
+- Refitting `min` or `max` during a drag moves the track under the pointer whenever the value crosses a `niceCeil` threshold (dragging `a = 1` past `5`).
 
-## 3. Two-tab storage sync, debounced saves, and undo
+## 2. Saving, other tabs, and undo
 
-Lives in [src/app/sheet.ts](../src/app/sheet.ts), [src/app/file.ts](../src/app/file.ts), [src/app/edits.ts](../src/app/edits.ts), and [src/ui/undo.ts](../src/ui/undo.ts).
+Lives in [src/app/App.tsx](../src/app/App.tsx), `useAutosave` in [src/app/hooks.ts](../src/app/hooks.ts), [src/app/store.ts](../src/app/store.ts) and [src/ui/undo.ts](../src/ui/undo.ts).
 
 ```mermaid
 stateDiagram-v2
-  [*] --> synced
-  synced --> dirty: local edit (saveSoon armed)
-  dirty --> synced: SAVE_DELAY_MS / pagehide / visibilitychange hidden (writes KEYS.document + named sheet)
-  synced --> adopting: storage event or window focus with newer storedText / storedName
-  adopting --> synced: close open dialogs, dragEnds, hideToast, undos.clear, rebuildRows, recompute
-  dirty --> dirty: storage event ignored while saveSoon.pending (local edit wins)
+  [*] --> saved
+  saved --> waiting: any change to the sheet (timer armed for SAVE_DELAY_MS)
+  waiting --> waiting: another change (timer restarts)
+  waiting --> saved: timer fires, pagehide, tab hidden, or the sheet's name is about to change (flush)
+  saved --> adopting: storage event with another tab's sheet
+  adopting --> saved: stop Play, leave the edit, clear undo, close the open dialog, take their sheet and its name
+  waiting --> waiting: storage event ignored (this tab's change wins and overwrites theirs when it saves)
 ```
 
 Writers:
-- `saveSoon` debounces writes to `localStorage` and flushes immediately on `pagehide` and `visibilitychange` (hidden) so mobile browsers cannot drop the last edit on backgrounding.
-- `followOtherTab` runs on `storage` and `focus`, taking the newer sheet only when `saveSoon.pending()` is false.
-- `UndoStack` (`UNDO_DEPTH = 50`) coalesces typing bursts within 1,000 ms on the same row and clears completely when another tab replaces the sheet.
+- `useAutosave` writes the working sheet (`STORAGE_KEYS.document`) and, when the sheet has a name and has changed since it was opened or saved, the named sheet too. A slider drag or Play changes the sheet every frame, which is why the write waits for a pause.
+- `change()` in `App.tsx` is the one way lines change: it pushes one `UndoStack` step holding the document before and after. Undo and redo restore only the parts the step changed (`withParts`), so undoing a line leaves a later switch of mode alone. New, Open, Import and loading an example go through it too, with the sheet's name restored on undo.
+- `slide()` writes a slider's line from a drag or from Play, or both sliders of a point dragged on the graph. Every frame of one drag lands in a single step; pointer up closes the step, and `stopPlay` closes Play's.
+- A figure drag keeps the document from before its first move (`figureDragBeforeRef`) and pushes one step when the figure reports the release.
 
 Guarded bad paths:
-- An open `<dialog>` (Rename, History, Save) references the pre-sync sheet; `followOtherTab` closes every `dialog[open]` with `'cancel'` before replacing `doc`.
-- `applyingUndo` guards `recordTyping` so programmatic undo/redo writes never push recursive typing steps.
+- A sheet taken from another tab is not written back (`adoptedRef`), or the two tabs would trade it forever and clear each other's undo on every edit.
+- The other tab's sheet name comes with its sheet. Without it this tab's next edit would be saved into the named sheet it had open before.
+- A pending save is flushed before the sheet's name changes, so the last edit to sheet A is not written into sheet B.
+- A toast's Undo is offered only while its step is the newest: steps restore whole parts of the document, so undoing an older one would discard what came after.
 
-## 4. Presence and motion policy
+## 3. The phone's bottom sheet
 
-Lives in [src/ui/presence.ts](../src/ui/presence.ts) and [src/app/motion.ts](../src/app/motion.ts). Exposed as `data-presence` on managed surfaces.
+Lives in [src/app/BottomSheet.tsx](../src/app/BottomSheet.tsx); `App.tsx` holds the stop it rests at.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> closed
-  closed --> opening: show (animate)
-  closed --> open: show (instant)
-  opening --> open: animations finish (matching generation)
-  opening --> closing: hide (animate, increments generation)
-  opening --> closed: hide (instant)
-  open --> closing: hide (animate)
-  open --> closed: hide (instant)
-  closing --> closed: animations finish (matching generation)
-  closing --> opening: show (animate, increments generation)
-  closing --> open: show (instant)
+  [*] --> half
+  peek --> dragging: pointer down on the sheet's top
+  half --> dragging: pointer down on the sheet's top
+  full --> dragging: pointer down on the sheet's top
+  dragging --> peek: released nearest peek, or flicked down from half
+  dragging --> half: released nearest half, or flicked one stop toward it
+  dragging --> full: released nearest full, or flicked up from half
+  peek --> half: a line is opened for editing, the Sheet button, or a tap on the handle
+  full --> peek: a tap on the handle
+  half --> peek: the Map button
+  half --> full: the keypad opens, or a tap on the handle
 ```
 
 Guarded bad paths:
-- Every transition increments `generation`. Stale `requestAnimationFrame` callbacks and resolved Web Animation promises from older generations are ignored.
-- Modal sheets keep background `inert` until `phase === 'closed'`, never releasing background interaction mid-close.
-- Changing motion policy to Reduced or Off calls `settleMotions()`, which settles active presence transitions, scroll glides, and graph coasts immediately.
+- A flick counts only if the finger was still moving at release. A fast move followed by a pause is a drag to where the finger stopped.
+- At peek the sheet shows the composer alone, so reaching peek closes the keypad instead of leaving it cut off.
+- The graph is told how much of the window the sheet covers (`SHEET_COVER`), from the window's current height, so curves stay clear of it after a rotation.

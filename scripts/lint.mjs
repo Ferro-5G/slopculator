@@ -9,9 +9,9 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 // Caps per file. The mobile app keeps its own list, so a checkout without mobile/ has nothing stale to lower.
 const BASELINES = [
   { path: 'mobile/lint-baseline.json', covers: (file) => file.startsWith('mobile/'), sections: ['timers', 'raf', 'useEffect'] },
-  { path: 'scripts/lint-baseline.json', covers: () => true, sections: ['timers', 'raf'] },
+  { path: 'scripts/lint-baseline.json', covers: () => true, sections: ['timers', 'raf', 'useEffect'] },
 ];
-const SKIP_DIRS = new Set(['node_modules', 'build', 'dist', 'dist-node', 'dist-site', 'Pods', '.expo', '.gradle', '.git', '.shots', '.claude']);
+const SKIP_DIRS = new Set(['node_modules', 'build', 'dist', 'dist-site', 'Pods', '.expo', '.gradle', '.git', '.shots', '.claude']);
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 
 const MESSAGE_DIRS = ['src', 'mobile/src'];
@@ -19,7 +19,7 @@ const MESSAGE_HOME = 'src/engine/errors.ts';
 const CONSOLE_LOG_DIRS = ['src', 'mobile/src'];
 const TIMER_DIRS = ['src', 'mobile/src', 'mobile/modules', 'mobile/scripts', 'mobile/test', 'scripts', 'test'];
 const RAF_DIRS = ['src', 'mobile/src', 'mobile/modules', 'scripts', 'test'];
-const EFFECT_DIRS = ['mobile/src'];
+const EFFECT_DIRS = ['src/app', 'mobile/src'];
 const PRIVATE_DIRS = ['mobile', 'src-tauri'];
 const PUBLIC_CODE_DIRS = ['src', 'test', 'site'];
 const LAYERS = [

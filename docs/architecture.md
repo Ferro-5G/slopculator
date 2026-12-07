@@ -4,9 +4,9 @@ Slopculator is one zero-dependency TypeScript engine shared across front ends. `
 
 ```
 src/engine/        lexer -> parser -> compiled closures -> values, plus exact math
-src/ui/            shared UI logic with no DOM: keypad, typesetting, search, layout, plots, palettes
-src/app/           web app UI (vanilla TypeScript, no framework)
-src/main.ts        loads fonts/styles and boots src/app
+src/ui/            shared UI logic with no DOM: keypad, typesetting, search, figures, undo, storage formats
+src/app/           the web app: React components over the two layers above
+src/main.tsx       loads the fonts and the stylesheet and mounts src/app/App.tsx
 test/              vitest unit tests; scripts/e2e.mjs runs the built app in Chrome
 ```
 
@@ -28,10 +28,10 @@ Graphs and built-ins run on IEEE doubles, then exact math upgrades displayed res
 
 1. **`real.ts`** implements BigInt ball arithmetic (`m*2^e` with an error radius `r*2^e`) for basic ops, roots, integer powers, exp, ln, trig, `atan`, `π`, and `ln 2`.
 2. **`exact.ts`** represents numbers as exact BigInt rationals, rational multiples of `π`, or balls, keeping arithmetic exact (`0.1 + 0.2 = 3/10`, `sin(30°) = 1/2`) and printing only proven decimal digits.
-3. **`precise.ts`** evaluates supported AST nodes using the same name resolution as `compile()`. If a ball is too wide, it retries at 128, 320, 800, and 2000 bits.
+3. **`precise.ts`** evaluates supported AST nodes using the same name resolution as `compile()`. If a ball is too wide, it retries at 128, 320, 800, 2000, and 4096 bits.
 4. **`document.ts`** runs exact math after float evaluation succeeds (or on large factorials/`nCr`), stores the exact value on `RowResult.precise`, and updates the float `value` to the nearest double.
 
-Guardrails keep typing responsive: rationals stop at 65,472 bits (staying under Hermes's 65,536-bit mobile limit), loops stop at 20,000 terms, and exact evaluation times out at 40 ms. Results are memoized by expression and dependency fingerprint.
+Guardrails keep typing responsive: rationals stop at 65,472 bits (staying under Hermes's 65,536-bit mobile limit), loops stop at 20,000 terms, and exact evaluation times out at 40 ms (the unit tests widen that, so a busy machine can't change their answers: `test/setup.ts`). Results are memoized by expression and dependency fingerprint.
 
 ## Adding a function
 
@@ -42,13 +42,27 @@ Guardrails keep typing responsive: rationals stop at 65,472 bits (staying under 
 
 ## Web app and shared UI
 
-- **Canvas layout (`src/ui/canvas.ts`, `canvaswide.ts`, `cascade.ts`, `src/app/canvas.ts`).** Computes dependency wires (`sheetWires`), places blocks on the wide 2D canvas (`flowLayout` / `wideLayout` with collision settling and saved drag positions), and lays out the single-column Cascade stack on narrow windows (`<= 760 px`) with non-crossing wire lanes (`gutterLanes`). Also defines the first-run welcome example and its isolated mini-graph.
-- **Wire tags and Steps (`src/ui/wiretags.ts`, `wireplace.ts`, `unfold.ts`, `src/app/wiretags.ts`, `unfold.ts`).** Shows live values and deltas on wires during slider drags or hover, and breaks a line into intermediate sub-expression steps (`parseSpanned` + `evaluateParts`) when you open Steps.
-- **Figure and psychrometric blocks (`src/ui/figures.ts`, `readouts.ts`, `ports.ts`, `psych.ts`, `blockcontrols.ts`, `src/app/figures.ts`, `psych.ts`).** Renders interactive SVG blocks for `unitcircle`, `tangent`, `riemann`, `normalcdf`, 2x2 matrices, histograms/scatter plots, and combined psychrometric charts. Dragging handles rewrites the line or drives its sliders. Named record results expose wire ports (like `A.h`).
-- **Composer and rows (`src/app/composer.ts`, `composermirror.ts`, `rows.ts`, `rowviews.ts`, `sheet.ts`).** One `doc` holds lines and settings. Line views are created once and updated in place so typing never drops focus; the composer mirrors typed text as typeset math (`src/ui/composerline.ts`).
+The web app is one React tree. `src/app/App.tsx` owns the sheet (its lines, modes and look), evaluates it with the engine on every change, and hands the results down. Nothing below it keeps a copy of the sheet.
+
+| File | What it is |
+| --- | --- |
+| `App.tsx` | The shell: state, undo, saving, keyboard shortcuts, and which of the three layouts is showing |
+| `SheetRows.tsx`, `RowCard.tsx` | The sheet's contents: one card per line, with its answer, slider, steps, table or figure |
+| `ComposerDock.tsx`, `MathView.tsx` | The input line with its typeset mirror, completions and keypad |
+| `GraphPane.tsx`, `graph.ts` | The plot: a React wrapper over the canvas renderer |
+| `Figures.tsx` | Interactive SVG figures and the psychrometric chart |
+| `Overlays.tsx` | The dialogs: Find, Modes, History, Sheets, Save, Privacy |
+| `BottomSheet.tsx` | The phone's sheet over the graph |
+| `store.ts` | Reading and writing `localStorage`, and the document's shape (`WebDoc`) |
+| `pageapi.ts` | `window.slopculator`, for scripts ([page-api.md](page-api.md)) |
+| `ui.tsx`, `app.css` | The small component kit (button, menu, modal, slider) and the stylesheet |
+
+- **Layouts.** A window at least 761 px wide shows the sheet centered until a line plots, then floating over a full-window graph; a button in the top bar cycles sheet, both and graph. Narrower, the graph fills the window and the sheet rides in a bottom sheet with three stops.
+- **Evaluation.** `App.tsx` drops empty lines (`filledRows`), calls `evaluateDocument`, and derives everything else from the results in `useMemo`s: line names, which lines read which (`sheetWires`), completions, and what the graph draws.
+- **Figures and psychrometrics (`src/ui/figures.ts`, `readouts.ts`, `psych.ts`, `blockcontrols.ts`, `src/app/Figures.tsx`).** `unitcircle`, `tangent`, `riemann`, `normalcdf`, 2x2 matrices, histograms, scatter plots and the psychrometric chart are drawn as SVG from scenes the shared code builds. Dragging a handle rewrites the line, or the lines its values come from.
 - **Graph (`src/app/graph.ts`).** Samples curves per pixel, uses marching squares for implicit curves, uses coarser cells while panning/zooming (sharpening 150 ms after rest), and caches markers per view.
-- **Motion and notifications (`src/ui/presence.ts`, `feedback.ts`, `src/app/motion.ts`).** Shared presence state machines and notification lifetimes across platforms. Web keys expose `data-key` and `data-action` attributes for styling independently of accessibility labels.
-- **Keyboard and scripting.** Each UI region is one Tab stop with roving arrow-key navigation; Esc returns to the composer. `window.slopculator` exposes the same operations to scripts.
+- **Undo, saving and other tabs.** See [statecharts.md](statecharts.md).
+- **Shared with the phone app.** Much of `src/ui` is used only by the phone app, which isn't in the public repository yet: the node canvas, wire tags, the keypad's builders and the motion smoother among them. The web app reaches about 35 of its modules.
 
 ### Performance
 
@@ -67,9 +81,9 @@ npx vite build --ssr test/perf.bench.ts --outDir node_modules/.perf --logLevel e
 
 ## Stack and checks
 
-Vanilla TypeScript, Vite 8 (single-file bundle), [tsc-rs](https://github.com/pingdotgg/ts-rust), and vitest.
+TypeScript throughout. The engine and `src/ui` have no dependencies. The web app is React 19 with [Base UI](https://base-ui.com) for menus, dialogs, sliders and switches, Tailwind 4 for styling and lucide for icons. Vite 8 builds it into one self-contained `dist/index.html`; [tsc-rs](https://github.com/pingdotgg/ts-rust) typechecks and vitest runs the tests.
 
 ```sh
 npm test            # unit tests
-npm run verify      # lint, typecheck, test, build, Chrome e2e
+npm run verify      # lint, test, build (which typechecks), then the browser checks
 ```

@@ -5,48 +5,18 @@ import { actions, extract, registerCustomAction, weighted } from '@antithesishq/
 import { clicks, inputs, scroll, waitOnce } from '@antithesishq/bombadil/browser/defaults/actions';
 export { noConsoleErrors, noUncaughtExceptions, noUnhandledPromiseRejections } from '@antithesishq/bombadil/browser/defaults/properties';
 
-const VALID_PRESENCE = new Set(['closed', 'opening', 'open', 'closing']);
-const VALID_SCROLL = new Set(['rest', 'touch', 'drag', 'user', 'code', 'settling']);
+const COMPOSER = 'input[aria-label="Math expression"]';
 
 const uiState = extract((state) => {
-  const doc = state.document;
   const win = state.window as unknown as { slopculator?: { lines?: () => unknown[] } };
-  const booted = typeof win.slopculator?.lines === 'function';
-  const composer = doc.querySelector('.composer .expr');
-  const openModal = !!doc.querySelector('dialog[open], [role=dialog][aria-modal=true]:not([hidden])');
-  const transitionModal = [...doc.querySelectorAll('[role=dialog][aria-modal=true][data-presence]')]
-    .some((el) => el.getAttribute('data-presence') !== 'closed');
-  const composerInert = !!composer?.closest('[inert]');
-  const badPresence = [...doc.querySelectorAll('[data-presence]')].some((el) => {
-    const p = el.getAttribute('data-presence') ?? '';
-    if (!VALID_PRESENCE.has(p)) return true;
-    const htmlEl = el as HTMLElement;
-    return p === 'closed' && (!htmlEl.hidden || htmlEl.classList.contains('open'));
-  });
-  const list = doc.querySelector('#list, .rows');
-  const scrollAttr = list?.getAttribute('data-scroll') ?? null;
-  const badScroll = scrollAttr !== null && !VALID_SCROLL.has(scrollAttr);
   return {
-    booted,
-    hasComposer: !!composer,
-    stuckInert: !openModal && !transitionModal && composerInert,
-    badPresence,
-    badScroll,
+    booted: typeof win.slopculator?.lines === 'function',
+    crashed: !!state.document.querySelector('[data-app-crashed]'),
   };
 });
 
-/** Once the app boots, window.slopculator and the composer remain present. */
-export const composer_stays_alive = eventually(() => uiState.current.booted)
-  .and(always(() => !uiState.current.booted || uiState.current.hasComposer));
-
-/** Closing every dialog/modal sheet must never leave the main composer inert. */
-export const no_stuck_inert = always(() => !uiState.current.stuckInert);
-
-/** Every [data-presence] surface stays in a valid phase, and closed surfaces stay hidden without .open. */
-export const valid_presence_phases = always(() => !uiState.current.badPresence);
-
-/** The notebook scroll machine stays in one of its six declared states. */
-export const valid_scroll_state = always(() => !uiState.current.badScroll);
+/** The app boots, and nothing the fuzzer does afterward takes it down to its crash screen. */
+export const app_keeps_running = eventually(() => uiState.current.booted).and(always(() => !uiState.current.crashed));
 
 const SAMPLE_EXPRS = [
   '0.1 + 0.2',
@@ -61,11 +31,13 @@ const SAMPLE_EXPRS = [
   'mean(L)',
 ];
 
-const enterMath = registerCustomAction('enterMath', async (doc, _win, expr: string) => {
-  const field = doc.querySelector<HTMLInputElement>('.composer .expr');
+const enterMath = registerCustomAction('enterMath', async (doc, win, expr: string) => {
+  const field = doc.querySelector<HTMLInputElement>(COMPOSER);
   if (!field || field.closest('[inert]')) return;
   field.focus();
-  field.value = expr;
+  // React keeps the field's value itself, so the text goes in through the element's own setter, as typing does.
+  const setValue = Object.getOwnPropertyDescriptor((win as unknown as { HTMLInputElement: typeof HTMLInputElement }).HTMLInputElement.prototype, 'value')?.set;
+  setValue?.call(field, expr);
   field.dispatchEvent(new Event('input', { bubbles: true }));
   field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
 });

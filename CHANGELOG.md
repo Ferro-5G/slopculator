@@ -4,6 +4,56 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.5.2-alpha] - 2026-12-07
+
+Rebuilt the web front end in React with a cleaner single-shell layout across desktop and phone, keeping the same math engine, saved sheets, and offline single-file build.
+
+### Web interface
+
+- On desktop, the sheet floats at the left over a full-window graph, with a top-bar layout button to cycle between sheet over graph, graph alone, and sheet alone.
+- On phones, the graph fills the screen behind a three-stop bottom sheet for the lines, sliders, and composer, with `Copy PNG` and `Download PNG` in the sheet menu.
+- Restored draggable graph points built from two sliders (`(h, k)`), the shared `Ctrl+Alt` mode shortcuts (matched by key position so Option chords work on Mac), and the Adding a Percent mode.
+- Added an error boundary screen, visible focus rings and keyboard access on line card buttons, reduced-motion handling, and 16 px phone inputs to prevent zoom jumps.
+
+### Fixes
+
+- Slider drags and point drags now record as one undo step, and undo restores only what a step changed.
+- Sheet saves are debounced, warn when browser storage is full or blocked, and no longer overwrite unsaved edits across two open tabs.
+- Formula columns in data tables evaluate cleanly, hidden lines stay hidden on the graph, and deleting the currently open sheet resets cleanly.
+- Updated the user guide, feature map, statecharts, and landing page screenshots to match the new web app.
+
+## [0.5.1-alpha] - 2026-12-03
+
+- Updated the hosted Redline pre-alpha at `/app-redline/` to match the 0.5 design across desktop and phone: new palette tokens, Modes Appearance picker, colored graph-row badges, redesigned keypad with in-place function decks, and readable phone Nodes framing.
+- Added a plain-English Redline overview on the landing page with a link to [ferro-5g.github.io/redline](https://ferro-5g.github.io/redline/).
+
+## [0.5.0-alpha] - 2026-12-03
+
+The web app has a new design. It has the same math, sheets, shortcuts, and settings, in a new layout for desktop, tablet, and phone. Your saved sheets open as before.
+
+### New design
+
+- On desktop, your sheet is on the left with its answers lined up at the right, and the graph fills the rest of the window. A line on the graph has its number in the curve's color.
+- **Graph | Nodes** in the top bar switches the large area between the graph and the wired node view. Both show the same sheet.
+- On phones, **Sheet**, **Graph**, and **Nodes** are tabs at the bottom. The graph fills the screen, with your sliders and the graph tools in a panel over it. The keypad goes away when you want more room, and a sideways phone puts it down the right.
+- The keypad is easier to scan. Digits are the brightest keys and Enter is the only filled one. Function categories take the number pad's place, so they never cover the sheet or the graph.
+- **Modes** now holds every setting in one panel, including motion, graph frame rate, and number pad side.
+- Pick a theme in Modes under **Appearance**: **System**, **Light**, or **Dark**, with **High contrast** for any of them. Dark with a black background is still the default, and you can turn the black background off. Find has the themes too.
+- On phones, Nodes opens on your first cards at a size you can read. It used to shrink a long sheet to fit the screen. Tap **Fit** to see every card.
+- File, Find, History, Help, the builders, and empty sheets all match the new look.
+- Undo is now a button in the phone's top bar.
+
+### Faster and smaller
+
+- In our tests, dragging a slider updates the screen about three times as fast as 0.4.0, and typing and resizing the window are also faster.
+- The offline file is about 40% smaller, at 1.2 MB.
+
+### Fixed
+
+- The graph keeps your curves in view while it zooms to fit. It used to pass through an empty grid on the way to some curves.
+- Long names wrap after an underscore instead of in the middle of a word.
+- On phones, tapping the empty input box types nothing. Before, the keypad came up under your finger and the same tap could press one of its keys.
+
 ## [0.4.1-alpha] - 2026-12-03
 
 - You can now try Redline, an early rebuild of Slopculator, at `/app-redline/` on the site. It's a pre-alpha, so expect rough edges. The first time you open it, it starts from a copy of your current sheet and saves its own version, so nothing you do there changes your sheets in the main app. The main app and the offline download work the same as in 0.4.0.
@@ -160,7 +210,12 @@ The first public version.
 - A line that takes more than 2 seconds, or a sheet that takes more than 6 in all, stops with an error instead of freezing the page.
 - iOS and Android apps are in development and not part of this release.
 
-[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.3.1-alpha...HEAD
+[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.5.2-alpha...HEAD
+[0.5.2-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.1-alpha...v0.5.2-alpha
+[0.5.1-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.0-alpha...v0.5.1-alpha
+[0.5.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.4.1-alpha...v0.5.0-alpha
+[0.4.1-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.4.0-alpha...v0.4.1-alpha
+[0.4.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.3.1-alpha...v0.4.0-alpha
 [0.3.1-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.3.0-alpha...v0.3.1-alpha
 [0.3.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.2.6-alpha...v0.3.0-alpha
 [0.2.6-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.2.5-alpha...v0.2.6-alpha

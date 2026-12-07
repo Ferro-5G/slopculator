@@ -32,7 +32,14 @@ const give = (why: string): never => {
 const PRECISIONS = [128, 320, 800, 2000, 4096];
 const MAX_STEPS = 200000;
 const MAX_LOOP = 20000;
-const BUDGET_MS = 40;
+/**
+ * How long one exact evaluation may run before the double stands as the answer. It is wall-clock time, so a machine
+ * busy with something else can use it up waiting its turn: the test suite, which runs a worker per file, widens it.
+ */
+let budgetMs = 40;
+export function setExactBudget(ms: number): void {
+  budgetMs = ms;
+}
 let deadline = Infinity;
 let ticks = 0;
 
@@ -105,7 +112,7 @@ export class PreciseState {
 
   private compute(node: Node, row: number): Precise | null {
     const outer = deadline;
-    if (outer === Infinity) deadline = Date.now() + BUDGET_MS;
+    if (outer === Infinity) deadline = Date.now() + budgetMs;
     try {
       return this.refine(node, row);
     } finally {

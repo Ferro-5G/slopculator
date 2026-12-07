@@ -27,8 +27,9 @@ const tempDir = traceArg ? null : mkdtempSync(join(tmpdir(), 'slopculator-bombad
 const tracePath = traceArg ? resolve(traceArg) : join(tempDir, 'trace.bin');
 const url = pathToFileURL(distPath).href;
 
-const bin = resolve('node_modules/.bin/bombadil');
+const bin = resolve('node_modules/@antithesishq/bombadil/bin/bombadil.js');
 const cmdArgs = [
+  bin,
   'browser', 'test',
   '--headless',
   '--exit-on-violation',
@@ -40,7 +41,7 @@ const cmdArgs = [
 ];
 
 try {
-  const res = spawnSync(bin, cmdArgs, { stdio: 'inherit' });
+  const res = spawnSync(process.execPath, cmdArgs, { stdio: 'inherit' });
   process.exitCode = res.status ?? 1;
 } finally {
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });

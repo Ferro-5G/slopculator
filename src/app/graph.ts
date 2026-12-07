@@ -8,7 +8,7 @@ import { findMarks, findTraceTarget, markText, type Mark, type TraceCurve, type 
 import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, contourCrossings, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, NO_COVER, normalPdf, type PlotCover, type PiStep, piStep, type PlotView as View, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow } from '../ui/plotmodel';
 
 /** The face of the graph's numbers and labels: a fixed stack on purpose, because canvas text doesn't follow the look. */
-const LABEL_FONT = '"Superscripts", "Geist Mono", "IBM Plex Mono", "IBM Plex Sans", ui-monospace, monospace';
+const LABEL_FONT = '"Superscripts", "Geist Mono", ui-monospace, monospace';
 /** How near a pointer must come to a draggable point, in CSS pixels, to grab it. */
 const GRAB_RADIUS = 12;
 /** A press must hit the stroke itself to scrub. Hover has a wider snap radius. */
@@ -219,8 +219,26 @@ export class Graph {
     this.scene = document.createElement('canvas');
     this.sceneCtx = this.scene.getContext('2d')!;
     this.theme = readTheme(host);
-    new ResizeObserver(() => this.resize()).observe(host);
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(host);
     this.bindPointer();
+  }
+
+  private resizeObserver: ResizeObserver;
+  private redrawFrame = 0;
+  private destroyed = false;
+
+  /** Stops everything the graph started: the observer, its timers and its pending frames. The canvas listeners go with the canvas. */
+  destroy(): void {
+    this.destroyed = true;
+    this.resizeObserver.disconnect();
+    clearTimeout(this.poiTimer);
+    clearTimeout(this.refineTimer);
+    this.cancelViewMotion();
+    cancelAnimationFrame(this.redrawFrame);
+    this.redrawFrame = 0;
+    this.pending = false;
+    this.canvas.remove();
   }
 
   private viewPlaced(): boolean {
@@ -351,10 +369,10 @@ export class Graph {
     const from = this.view;
     const t0 = performance.now();
     const ms = 260;
-    const fcx = (from.xmin + from.xmax) / 2, fcy = (from.ymin + from.ymax) / 2;
-    const tcx = (v.xmin + v.xmax) / 2, tcy = (v.ymin + v.ymax) / 2;
-    const fw = from.xmax - from.xmin, fh = from.ymax - from.ymin;
-    const rw = (v.xmax - v.xmin) / fw, rh = (v.ymax - v.ymin) / fh;
+    const rw = (v.xmax - v.xmin) / (from.xmax - from.xmin), rh = (v.ymax - v.ymin) / (from.ymax - from.ymin);
+    // Scale changes at an even rate, and both edges go the same share of their way, so what's in both views stays in sight.
+    const share = (r: number, e: number) => (Math.abs(r - 1) < 1e-6 ? e : (Math.pow(r, e) - 1) / (r - 1));
+    const between = (a: number, b: number, s: number) => a + (b - a) * s;
     this.squareAxes = square;
     this.glideTarget = v;
     let shown = from;
@@ -366,9 +384,8 @@ export class Graph {
       }
       const u = Math.min(1, (now - t0) / ms);
       const e = 1 - Math.pow(1 - u, 3);
-      const cx = fcx + (tcx - fcx) * e, cy = fcy + (tcy - fcy) * e;
-      const w = fw * Math.pow(rw, e), h = fh * Math.pow(rh, e);
-      shown = u >= 1 ? v : { xmin: cx - w / 2, xmax: cx + w / 2, ymin: cy - h / 2, ymax: cy + h / 2 };
+      const sx = share(rw, e), sy = share(rh, e);
+      shown = u >= 1 ? v : { xmin: between(from.xmin, v.xmin, sx), xmax: between(from.xmax, v.xmax, sx), ymin: between(from.ymin, v.ymin, sy), ymax: between(from.ymax, v.ymax, sy) };
       this.view = shown;
       this.redraw();
       this.onViewChange?.();
@@ -512,18 +529,18 @@ export class Graph {
   }
 
   redraw(): void {
-    if (this.pending) return;
+    if (this.pending || this.destroyed) return;
     this.pending = true;
     const tick = (now: number) => {
       if (now - this.drawnAt < this.frameGap) {
-        requestAnimationFrame(tick);
+        this.redrawFrame = requestAnimationFrame(tick);
         return;
       }
       this.pending = false;
       this.drawnAt = now;
       this.draw();
     };
-    requestAnimationFrame(tick);
+    this.redrawFrame = requestAnimationFrame(tick);
   }
 
   private bindPointer(): void {
@@ -730,14 +747,8 @@ export class Graph {
     this.ctx = target;
     const { ctx } = this;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    // In Modern look on screen, let the clear Liquid Glass card reflect the dark canvas and atmosphere behind the grid.
-    const glassLive = (target === main || target === this.sceneCtx) && document.documentElement.dataset.look === 'modern' && !this.theme.flat;
-    if (glassLive) {
-      ctx.clearRect(0, 0, this.w, this.h);
-    } else {
-      ctx.fillStyle = this.theme.bg;
-      ctx.fillRect(0, 0, this.w, this.h);
-    }
+    ctx.fillStyle = this.theme.bg;
+    ctx.fillRect(0, 0, this.w, this.h);
     this.drawGrid();
     let animating = false;
     const clipped = (d: Drawable, draw: () => void) => {

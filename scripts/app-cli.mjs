@@ -63,7 +63,6 @@ async function readState(page) {
       hidden: el.hidden,
       open: el.classList.contains('open'),
     }));
-    const list = document.querySelector('#list, .rows');
     const modals = [...document.querySelectorAll('dialog[open], [role=dialog][aria-modal=true]:not([hidden])')].map((el) => ({
       tag: el.tagName.toLowerCase(),
       class: el.className,
@@ -76,7 +75,6 @@ async function readState(page) {
       settings: api.settings(),
       graphView: api.graph.view(),
       graphNames: api.graph.names(),
-      scrollState: list?.getAttribute('data-scroll') ?? null,
       presence,
       modals,
       inertCount,
@@ -136,11 +134,11 @@ async function main() {
         ok: typeof window.slopculator?.evaluate === 'function',
         version: window.slopculator?.version ?? null,
         functions: window.slopculator?.functions().length ?? 0,
-        composerFocused: !!document.querySelector('.composer .expr'),
+        hasComposer: !!document.querySelector('input[aria-label="Math expression"]'),
       }));
       const out = { ...info, distPath, pageErrors };
       console.log(JSON.stringify(out, null, 2));
-      if (!info.ok || !info.composerFocused || pageErrors.length > 0) process.exitCode = 1;
+      if (!info.ok || !info.hasComposer || pageErrors.length > 0) process.exitCode = 1;
       return;
     }
 

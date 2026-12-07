@@ -4,8 +4,16 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const CHANNELS = new Set(['chrome', 'chrome-beta', 'chrome-dev', 'chrome-canary', 'msedge', 'msedge-beta', 'msedge-dev', 'msedge-canary', 'chromium']);
-const channel = CHANNELS.has(process.env.BROWSER ?? '') ? process.env.BROWSER : 'chrome';
-export const launchBrowser = () => chromium.launch({ channel });
+const explicitChannel = CHANNELS.has(process.env.BROWSER ?? '') ? process.env.BROWSER : null;
+export const launchBrowser = async () => {
+  if (explicitChannel) return chromium.launch({ channel: explicitChannel });
+  try {
+    return await chromium.launch({ channel: 'chrome' });
+  } catch (err) {
+    if (process.platform === 'win32') return chromium.launch({ channel: 'msedge' });
+    throw err;
+  }
+};
 export const appUrl = pathToFileURL(resolve('dist/index.html')).href;
 
 function keysFrom(file, name) {
@@ -15,7 +23,7 @@ function keysFrom(file, name) {
 }
 const constFrom = (file, name) => new RegExp(`export const ${name} = '([^']+)'`).exec(readFileSync(file, 'utf8'))[1];
 export const KEYS = {
-  ...keysFrom('src/app/persistence.ts', 'KEYS'),
+  ...keysFrom('src/app/store.ts', 'STORAGE_KEYS'),
   current: constFrom('src/ui/document.ts', 'CURRENT_SHEET_KEY'),
   history: constFrom('src/ui/history.ts', 'HISTORY_KEY'),
 };
@@ -29,9 +37,8 @@ export const exposeKeys = (context) => context.addInitScript((keys) => {
   try { if (localStorage.getItem(keys.firstRun) === null && !sessionStorage.getItem('e2e-first-run')) localStorage.setItem(keys.firstRun, 'e2e'); } catch { /* storage blocked: nothing to set */ }
 }, KEYS);
 
-/** Open the app and wait for its first frame: boot focuses on the next animation frame, before the first user edit. */
+/** Opens the built app and waits until it has drawn: the page API is set once the first render is on the page. */
 export async function openApp(page) {
   await page.goto(appUrl);
   await page.waitForFunction(() => !!window.slopculator);
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }

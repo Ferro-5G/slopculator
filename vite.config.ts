@@ -4,10 +4,10 @@ import { cpSync, existsSync, lstatSync, readFileSync, renameSync, statSync, writ
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { viteSingleFile } from 'vite-plugin-singlefile';
 // With their extensions, as in the modules these import: Node loads this file and what it imports as written.
-import { NARROW_QUERY as PHONE_QUERY, WIDE_QUERY as DESKTOP_QUERY } from './src/ui/breakpoints.ts';
-import { paletteCss } from './src/ui/webtokens.ts';
 import { escapeHtml, PRIVACY_INTRO, privacyHtml } from './src/ui/privacy.ts';
 
 /**
@@ -51,18 +51,6 @@ function woff2Only(): Plugin {
   };
 }
 
-/** The stylesheets write @media (--phone) and (--desktop); this fills in the queries from one place. */
-function sharedBreakpoints(): Plugin {
-  return {
-    name: 'shared-breakpoints',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!id.split('?')[0].endsWith('.css') || !code.includes('@media (--')) return null;
-      return { code: code.replaceAll('@media (--phone)', `@media ${PHONE_QUERY}`).replaceAll('@media (--desktop)', `@media ${DESKTOP_QUERY}`), map: null };
-    },
-  };
-}
-
 /**
  * The stylesheets write backdrop-filter and then its -webkit- twin. The minifier (Lightning CSS) keeps only the later
  * of the pair, the prefixed one, which Chrome, Edge and Firefox don't read: a built copy blurred nothing outside Safari.
@@ -76,18 +64,6 @@ function standardBackdropFilter(): Plugin {
     transform(code, id) {
       if (!id.split('?')[0].endsWith('.css') || !code.includes('-webkit-backdrop-filter')) return null;
       return { code: code.replace(/((?<![-\w])backdrop-filter:\s*([^;{}]+);\s*)-webkit-backdrop-filter:\s*\2;/g, '$1'), map: null };
-    },
-  };
-}
-
-/** The stylesheet writes @palette; where its colors go; this fills them in from the palettes both platforms draw. */
-function sharedColors(): Plugin {
-  return {
-    name: 'shared-colors',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!/\/modern\.css(\?|$)/.test(id) || !code.includes('@palette;')) return null;
-      return { code: code.replace('@palette;', paletteCss('modern')), map: null };
     },
   };
 }
@@ -168,7 +144,7 @@ function copyRedline(source: string, destination: string): string {
 
 /** The fonts the website uses, inlined, since the content security policy only lets fonts come from data: URLs. */
 function siteFonts(): string {
-  const faces: [string, string, number][] = [['Geist Sans', 'geist-sans', 400], ['Geist Sans', 'geist-sans', 500], ['Geist Sans', 'geist-sans', 600], ['Geist Sans', 'geist-sans', 700], ['Geist Mono', 'geist-mono', 400]];
+  const faces: [string, string, number][] = [['Schibsted Grotesk', 'schibsted-grotesk', 400], ['Schibsted Grotesk', 'schibsted-grotesk', 500], ['Schibsted Grotesk', 'schibsted-grotesk', 600], ['Schibsted Grotesk', 'schibsted-grotesk', 700], ['Geist Mono', 'geist-mono', 400]];
   return faces.map(([family, pkg, weight]) => {
     const data = readFileSync(resolve('node_modules/@fontsource', pkg, 'files', `${pkg}-latin-${weight}-normal.woff2`)).toString('base64');
     return `@font-face { font-family: '${family}'; font-weight: ${weight}; font-style: normal; font-display: swap; src: url(data:font/woff2;base64,${data}) format('woff2'); }`;
@@ -249,7 +225,7 @@ function siteMeta(): Plugin {
         head: `<link rel="canonical" href="${site}" />\n    <link rel="manifest" href="./manifest.webmanifest" />\n    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />\n    <meta property="og:url" content="${site}" />\n    <meta property="og:image" content="${site}preview.png" />`,
         version: `v${version}`,
         redlineLink: redline
-          ? '<a href="app-redline/">Open Redline pre-alpha</a>'
+          ? '<a class="btn primary small" href="app-redline/">Open Redline pre-alpha</a>'
           : '<p>This site build does not include the Redline calculator.</p>',
         desktop: dataUrl('site/app-desktop.webp', 'image/webp'),
         phone: dataUrl('site/app-phone.webp', 'image/webp'),
@@ -294,10 +270,11 @@ const mobile = mobileTests();
 
 export default defineConfig({
   base: './',
-  plugins: [sharedBreakpoints(), sharedColors(), standardBackdropFilter(), woff2Only(), siteMeta(), viteSingleFile()],
+  plugins: [react(), tailwindcss(), standardBackdropFilter(), woff2Only(), siteMeta(), viteSingleFile()],
   build: { assetsInlineLimit: 100_000_000 },
   test: {
     include: ['test/**/*.test.ts', ...mobile.include],
+    setupFiles: ['test/setup.ts'],
     alias: mobile.alias,
   },
 });

@@ -3,14 +3,14 @@
 [![CI](https://github.com/Ferro-5G/slopculator/actions/workflows/ci.yml/badge.svg)](https://github.com/Ferro-5G/slopculator/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A free, open-source graphing calculator on a live canvas. Use it at **[slopculator.com](https://slopculator.com)** or download a single offline HTML file from [Releases](https://github.com/Ferro-5G/slopculator/releases/latest).
+A free, open-source graphing calculator. Use it at **[slopculator.com](https://slopculator.com)** or download a single offline HTML file from [Releases](https://github.com/Ferro-5G/slopculator/releases/latest).
 
-![Slopculator in Modern Dark](docs/images/modern.png)
+![A Slopculator sheet with two sliders, floating over its graph](docs/images/modern.png)
 
 ## What it does
 
-- **Connected lines.** `a = 3` makes a slider, `f(x) = x^2` graphs and can be called later, and linked blocks update as you drag.
-- **Exact math.** `0.1 + 0.2` is `3/10`, `2^64` keeps every digit, and roots, logs, and trig only show proven digits.
+- **Connected lines.** `a = 3` makes a slider, `f(x) = x^2` graphs and can be called later, and every line that uses it updates as you drag.
+- **Exact math.** `0.1 + 0.2` is exactly `0.3`, `2^64` keeps every digit, and roots, logs, and trig only show proven digits.
 - **297 functions.** Statistics, distributions, regressions, matrices, vectors, calculus, units, and HVAC tools. See [docs/functions.md](docs/functions.md).
 - **Offline and private.** No accounts, analytics, or network requests. Sheets stay in your browser. See [PRIVACY.md](PRIVACY.md).
 

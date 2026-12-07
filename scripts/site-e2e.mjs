@@ -137,14 +137,11 @@ for (const width of [1280, 390]) {
   await visit('/app', { width, height: 800 }, async (page, where, response) => {
     expect(response.headers()[cspHeader] === appCsp && !response.headers()[robotsHeader], `${where} receives only the app's strict hashed CSP`);
     await page.waitForFunction(() => !!window.slopculator);
-    // The bar reads "Slopculator | Untitled sheet": the logo link and the sheet's name beside it.
-    const title = await page.locator('.sheet-title').isVisible() && (await page.locator('.sheet-title').textContent()) === 'Untitled sheet';
-    // A phone's bar has room for the logo only; an unnamed sheet's title steps aside there.
-    const phone = page.viewportSize().width <= 760;
-    expect((phone ? !(await page.locator('.sheet-title').isVisible()) : title) && await page.locator('.brand-home').isVisible(), `${where}: the bar should read the logo link${phone ? '' : ', then Untitled sheet'}`);
-    await page.click('.brand-home');
+    expect(await page.getByRole('textbox', { name: 'Math expression' }).isVisible(), `${where}: the composer is on the page`);
+    // The way back to the landing page is the last thing in the sheet's menu.
+    await page.getByRole('button', { name: 'Sheet actions' }).click();
+    await page.getByRole('menuitem', { name: 'Slopculator home' }).click();
     await page.waitForURL(`${base}/`);
-    expect(!(await page.locator('dialog[open]').count()), `${where}: the logo opened a dialog instead of going home`);
   });
 }
 await visit('/app#q=2*21', { width: 1280, height: 800 }, async (page) => {

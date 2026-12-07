@@ -27,8 +27,8 @@ Git tags are `v` plus the version (like `v0.2.3-alpha` or `v1.0.0`). Tags with a
    git fetch origin
    git checkout release 2>/dev/null || git checkout -b release origin/main
    git merge --ff-only origin/main
-   git tag -a v0.2.5-alpha -m "0.2.5-alpha"
-   git push origin release v0.2.5-alpha
+   git tag -a v0.5.2-alpha -m "0.5.2-alpha"
+   git push origin release v0.5.2-alpha
    ```
 
 3. `.github/workflows/release.yml` builds the single-file web app on the tag push and attaches it to a draft GitHub release.

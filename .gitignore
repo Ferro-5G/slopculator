@@ -6,7 +6,6 @@ mobile/node_modules/
 mobile/.expo/
 mobile/android/
 mobile/ios/
-dist-node/
 dist-site/
 /redline-web/
 .DS_Store

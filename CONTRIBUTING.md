@@ -19,8 +19,7 @@ npm run build          # dist/index.html
 npm run e2e            # drives dist/index.html in Chrome
 npm run cli -- doctor  # reusable CLI for driving dist/index.html
 npm run fuzz:ui        # Bombadil property-based UI fuzzing against dist/index.html
-npm run perf:ui        # end-to-end UI performance benchmark against dist/index.html
-npm run verify         # runs lint, test, build, and e2e in order
+npm run verify         # runs lint, typecheck, test, build, and e2e in order
 ```
 
 CI runs `lint`, `typecheck`, `test`, and `build` on pull requests (`e2e` runs on manual dispatch). Run `npm run verify` locally before asking for review.
@@ -34,7 +33,7 @@ Write commit messages and PR descriptions plainly: what changed and why. Add vis
 ## Code guidelines
 
 - Keep `src/engine/` dependency-free and DOM-free so it runs in the browser, Node, and on phones.
-- The web app uses no UI framework; views are created once and updated in place.
+- The web app uses React in `src/app/` over the shared DOM-free logic in `src/ui/` and `src/engine/`.
 - Error messages should be plain sentences, like `fail('Division by zero')`.
 - See [docs/architecture.md](docs/architecture.md) for how to add a function (a `def(...)`, tests, and keypad/thumb-index entries if it belongs on the keys).
 - Single quotes, two-space indentation, and match surrounding code.

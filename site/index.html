@@ -34,7 +34,7 @@
         <div class="wrap">
           <div class="intro">
             <h1 id="hero-title">Slopculator</h1>
-            <p class="lead">Open-source graphing calculator. Type expressions, wire variables together, and graph curves in your browser or offline.</p>
+            <p class="lead">Open-source graphing calculator. Type expressions, connect them with variables and sliders, and graph curves in your browser or offline.</p>
             <div class="cta">
               <a class="btn primary" href="app">Open app</a>
               <a class="btn" href="https://github.com/Ferro-5G/slopculator/releases/latest">Download</a>
@@ -43,15 +43,21 @@
           </div>
 
           <div class="shots">
-            <img class="shot desktop" src="{{desktop}}" width="1440" height="900" alt="Slopculator on desktop showing a slider wired to a sine wave graph." />
-            <img class="shot phone" src="{{phone}}" width="390" height="844" alt="Slopculator on a phone showing a slider wired to a sine wave graph above the keypad." />
+            <img class="shot desktop" src="{{desktop}}" width="1440" height="900" alt="Slopculator on desktop: a sheet with two sliders and two equations floating over the left of a full-window graph of a sine wave and a parabola." />
+            <img class="shot phone" src="{{phone}}" width="390" height="844" alt="Slopculator on a phone: the graph fills the screen, with the sheet and its sliders in a panel over the lower half." />
           </div>
         </div>
       </section>
       <section class="redline" aria-labelledby="redline-title">
         <div class="wrap">
-          <h2 id="redline-title">Redline pre-alpha</h2>
-          {{redlineLink}}
+          <div class="redline-copy">
+            <h2 id="redline-title">Redline pre-alpha</h2>
+            <p>An early rebuild of Slopculator written in Redline, a compiled language targeting WebAssembly and WebGL 2 instead of TypeScript and DOM. On first open it copies your current sheet into separate storage, so nothing you do there affects the main app.</p>
+          </div>
+          <div class="redline-actions">
+            {{redlineLink}}
+            <a class="btn small" href="https://ferro-5g.github.io/redline/">What is Redline?</a>
+          </div>
         </div>
       </section>
     </main>

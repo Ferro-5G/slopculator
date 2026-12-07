@@ -2,35 +2,32 @@
 
 Everything below works on desktop and phones except where noted. See [Functions](functions.md) for the full function list and [Guide](guide.md) for worked examples.
 
-## Typing and the canvas
+## Typing and the sheet
 
-Type an expression in the composer and press Enter.
+Type an expression in the composer at the bottom and press Enter. The answer shows as you type, before you send the line.
 
-- On desktop, sent lines stack in the left sidebar and appear as connected blocks on the canvas. Click a line in either place to edit it; hover a sidebar line to highlight its block.
-- On phones and narrow windows (`<= 760 px`), blocks stack in a single column with connecting wires in the left gutter.
+- Each line you send becomes a card on the sheet, with its answer at the right. Click a card to open the line in the composer, change it, and press Enter. Esc leaves it as it was.
+- On desktop the sheet sits in the middle of the window until a line plots. Then the graph takes the whole window and the sheet floats over its left side. The layout button in the top bar switches between the two together, the graph alone, and the sheet alone.
+- On phones and narrow windows (`<= 760 px`) the graph fills the screen and the sheet rides over it. See [Phone and narrow windows](#phone-and-narrow-windows).
 - `a = 3` defines a variable with a slider. `f(x) = x^2` defines a reusable function and plots it.
-- `ans` refers to the line above. With **Line letters** on (Modes), line 1 is `A`, line 2 is `B`, and so on.
+- `ans` refers to the line above. With **Line Letters** on (Modes), line 1 is `A`, line 2 is `B`, and so on.
 - Anything with `x` plots automatically: `y = 2x + 1`, `x = 3`, `x^2 + y^2 = 16`, `y > x^2`.
+- A line that uses another line's name shows which names it reads.
 - Start a line with `#` to add a heading.
-- Pasting multiple lines adds them as one undoable step.
-- `y1 ~ m x1 + b` fits a regression to lists `x1` and `y1`, plots the curve, and defines `m` and `b`. For a table with `x` and `y` columns, write `y ~ mx + b`.
+- `y1 ~ m x1 + b` fits a regression to lists `x1` and `y1`, plots the curve, and defines `m` and `b`. For a table with `x` and `y` columns, write `y ~ mx + b`. **Add Data Table** is in the `⋯` menu. A column headed by a formula, like `x1^2`, fills itself in from the first column.
 - Lines copied from Desmos or written in TI syntax mostly work as-is (see [functions.md](functions.md#other-calculator-syntax)).
 
-Write math naturally: `2x`, `3(4 + 5)`, `sin 30`, `√16`, `|x|`, `5!`, and `x²` all parse as written. Brackets auto-close, and selecting text then typing `(` wraps it.
+Write math naturally: `2x`, `3(4 + 5)`, `sin 30`, `√16`, `|x|`, `5!`, and `x²` all parse as written.
 
-## Typing hints and inline fixes
+## Typing hints and fixes
 
-- Typing a function name shows completions; press Tab to accept.
-- Inside a call, the strip below shows parameter slots. Press Tab to step to the next slot.
-- Incomplete lines like `2*` or `normalcdf(` show a grey "Unfinished" note instead of a red error until you leave the line.
-- Starting a line with `*`, `/`, or `^` offers to continue from `ans` (press Enter to accept).
-- When a line has a typo or ambiguity, click the suggested fix (or press Tab then Enter; Ctrl+Enter applies a single fix):
+- Typing a function name shows completions; press Tab to accept the first, or click one.
+- On an empty composer, `↑` opens the last line.
+- When a line can't be answered, its card says why, and offers a fix where there is one:
 
 | You type | What happens |
 | --- | --- |
-| `normcdf(1)` | Suggests `normalcdf` (only close spellings match) |
-| `-3^2` or `1/2x` | Keeps the answer with a **Check this** toggle for the alternate grouping (`1/2x` parses as `1/(2x)` like Desmos; write `1/2*x` for `(1/2)x`) |
-| `2 3` | Evaluates as `2 × 3` and offers `2 * 3` or `23` (`1 000 000` reads as a million) |
+| `normcdf(1)` | Offers `normalcdf` (only close spellings match) |
 | `tax * 2` | Tells you `tax` is undefined and shows how to define it |
 | `1,250` | Offers `1250` |
 | `5 mi to km` | Evaluates as `convert(5, "mi", "km")` (`72 F to C` and `5 mi in km` work too) |
@@ -38,87 +35,76 @@ Write math naturally: `2x`, `3(4 + 5)`, `sin 30`, `√16`, `|x|`, `5!`, and `x²
 | `3 m + 2 s` | Reports that length and time cannot be added |
 | `percentile(0.95)` | Offers `invNorm(0.95)` for a normal percentile (`percentile(list, p)` is for lists) |
 
+`1/2x` parses as `1/(2x)`, like Desmos; write `1/2*x` for `(1/2)x`. `2 3` is `2 × 3`, and `1 000 000` reads as a million.
+
 ## Percents
 
 `80 + 15%` is `92` (adds 15% of 80) and `80 − 15%` is `68`. Chains run left to right (`80 + 15% + 10% = 101.2`). Multiplication and division treat `%` as `/ 100` (`80 × 15% = 12`).
 
-To make `%` always mean `/ 100` (`80 + 15% = 80.15`), set **Adding a percent** to **As a number** in Modes. Each sheet saves its own choice.
+To make `%` always mean `/ 100` (`80 + 15% = 80.15`), set **Adding a Percent** to **As a number** in Modes. Each sheet saves its own choice.
 
 ## Answers
 
-- Click any answer to copy it as plain text.
+- The copy button on a card copies its answer as plain text.
 - **Answers** (in Modes) switches between **Decimal** and **Exact** (`3/8`, `√3/2`, `π/6`).
-- **Round** sets decimal places for display and copying (Auto through 15).
-- **Percent probabilities** displays probabilities as percentages.
-- Huge numbers display in scientific notation by default; switch **Huge answers** to **Every digit** in Modes to scroll every digit. Copying always includes every digit.
+- **Decimal Places** sets how many places answers show and copy with (Auto, or 0 through 15).
+- **Percent Probabilities** displays probabilities as percentages.
+- A whole number shows every digit however large it is: `2^64` is `18446744073709551616`.
+- The steps button on a card shows the line worked through piece by piece.
 
 ## Sheets, undo, and history
 
-Work saves automatically in your browser. Once you name a sheet (**File -> Save**), edits save straight into it. **File** also handles New, Open, Duplicate, Rename, Copy sheet as text, Export/Import JSON, and Graph PNG/SVG export (plus Share as text on touch devices).
+Work saves automatically in your browser. Click the sheet's name in the top bar for **Sheets & Examples**: your saved sheets, the examples, and the sheet's variables. Once you name a sheet (**Save Sheet…** in the `⋯` menu, or `Ctrl+S`), edits save straight into it. The `⋯` menu also has **Copy Sheet as Text**, **Export JSON**, **Import JSON…** and **Clear Sheet**.
 
-- **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`) covers typing, moves, deletes, fixes, slider drags, clears, and sheet switches. Clearing a sheet also shows a 10-second Undo button.
+- **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`, or the arrows in the top bar) covers new lines, edits, deletes, fixes, slider, point and figure drags, clears, and opening or starting another sheet. Clearing a sheet also shows an Undo button for ten seconds. While you are typing in a field, `Ctrl+Z` undoes the typing.
 - **History** (`Ctrl+Alt+Y`) keeps every finished calculation with full precision across clears and reloads.
 
 ## Find and the keypad
 
-Press `Ctrl+K` (`⌘K` on Mac) or click **Find** to search functions by name or what they do (like "percentile", "area between", or "miles to km"), run commands, or insert examples. Picking a function highlights the keypad tab where it lives.
+Press `Ctrl+K` (`⌘K` on Mac) or click the magnifier to search functions by name or what they do (like "percentile", "area between", or "miles to km"), or to load an example.
 
-The keypad sits below the composer with **123** and five category tabs: **Math**, **Stats**, **Chance**, **Matrix**, and **HVAC**.
-
-- Clicking a tab swaps the number pad for that category's tiles and builders without covering the canvas. Click **123**, the active tab, a tile, or press Esc to return.
-- On desktop, hovering a key or tile shows a short hint above the keypad.
-- Matrix tiles (`2 × 2`, `3 × 3`) insert empty cells; press comma or Enter to advance. Larger matrices, shapes, vectors, calculus, distributions, and HVAC tools also have builders at the top of their tabs.
-- Hold `←` or `→` to repeat caret movement; hold `⌫` to clear the line. **AC** clears the sheet.
-- Click **Keypad** in the desktop top bar to hide or show the keypad.
+The grid button beside the composer opens the keypad: the number pad, and five tabs of functions, **Math**, **Stats**, **Prob**, **Mat**, and **HVAC**. Pick **123** to get the number pad back. **AC** clears the sheet.
 
 ## Graphing
 
-Any plotted expression creates a graph block on the canvas. On desktop, drag its top bar to move it and its bottom-right corner to resize it.
-
-- Drag to pan, scroll to zoom, Shift+drag to box-zoom, and hover to trace.
+- The colored dot at the start of a plotted line takes its curve off the graph and puts it back.
+- Drag to pan, scroll or pinch to zoom, Shift+drag to box-zoom, and hover to trace.
 - Zeros, extrema, y-intercepts, and intersections show dots; hover to snap and click to pin coordinates.
-- Dragging a slider updates wired curves and blocks live, showing values along the wires. Whole-number sliders step by 1 from 0 to twice their value.
-- Graph toolbar buttons zoom, Fit, square axes (`1:1`), reset Home, and export PNG.
-- Keyboard controls when the graph has focus: arrows pan, `+`/`−` zoom, `F` fits, `S` squares axes, `0` resets, `P` saves PNG, `C` copies PNG, `[` and `]` step through marked points, Enter pins, Delete clears pins.
+- Dragging a slider updates curves and answers live. Whole-number sliders step by 1 from 0 to twice their value; a slider's card has its own minimum, maximum and step if you want others. The play button sweeps the value back and forth.
+- A point written from two sliders, like `(h, k)`, has a ring around it on the graph. Drag it and both sliders follow.
+- The buttons at the bottom right zoom, fit the curves, reset the view, and copy or download the graph as a PNG. A phone shows fit and reset there, and has **Copy Graph as PNG** and **Download Graph as PNG** in the `⋯` menu.
+- The graph opens with square axes. **Fit curves** and a box zoom let the two axes scale separately; **Reset view** squares them again.
+- `unitcircle`, `tangent`, `riemann`, `normalcdf`, a 2 × 2 matrix, and moist-air states draw as figures on their cards. Drag a figure's handles, or move them with the arrow keys, and the line follows.
 
 ## Phone and narrow windows
 
-Below `760 px`, the layout switches to a single column above the docked composer and keypad.
+At `760 px` and below the graph fills the screen, and the sheet is a panel over its lower part.
 
-- The deck bar adds **ABC** (to toggle the phone keyboard) and **AC**.
-- The top bar holds **Deg | Rad**, **Modes** (which includes Appearance), **Find**, **File**, and **History**.
-- Long-press a block for its menu, including **Reorder lines** (adds `↑`/`↓` buttons until you tap **Done**).
+- Drag the panel by its top edge, or flick it, to one of three heights. **Map** drops it out of the graph's way and **Sheet** brings it back.
+- The panel's top row has **Deg / Rad** and undo. Find and Modes are in the top bar, and the `⋯` menu has the rest.
+- Opening the keypad raises the panel to its full height.
 - Add the page to your phone's home screen to open it full screen.
 
 ## Keyboard shortcuts
 
-Every area is one Tab stop (top bar, line tools, composer, keypad, graph), with arrow keys inside and Esc returning to the composer. On Mac, read `Ctrl` as `⌘` and `Ctrl+Alt` as `Ctrl+Option`.
+On Mac, read `Ctrl` as `⌘` and `Ctrl+Alt` as `⌘+Option`.
 
 | Keys | Action |
 | --- | --- |
-| Enter, ↑ / ↓ | New line, move between lines |
-| Alt+↑ / ↓ | Reorder line |
-| Alt+Shift+↑ / ↓ | Duplicate line above or below |
-| Ctrl+Shift+Backspace | Delete line |
-| Ctrl+Alt+Backspace | Clear sheet |
+| Enter | Send the line |
+| ↑ (empty composer) | Edit the last line |
+| Esc | Leave an edit, or close a dialog |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
-| Ctrl+K (or Ctrl+/) | Find functions, commands, examples |
-| Ctrl+Alt+K / G | Jump to keypad / graph (again to return) |
-| Ctrl+Alt+Shift+K / G | Show or hide keypad / graph |
-| Ctrl+Alt+1...5 | Open keypad tab (Math, Stats, Chance, Matrix, HVAC) |
-| Ctrl+Alt+← / → | Switch pages in the open tab |
-| Ctrl+Alt+N | Add a normal curve |
-| Ctrl+S / Ctrl+Alt+O | Save / open sheet |
+| Ctrl+K (or Ctrl+/) | Find functions and examples |
+| Ctrl+Alt+Shift+K | Show or hide the keypad |
+| Ctrl+S / Ctrl+Alt+O | Save the sheet / open Sheets |
 | Ctrl+Alt+Shift+N | New sheet |
+| Ctrl+Alt+Backspace | Clear sheet |
 | Ctrl+Alt+Y | History |
 | Ctrl+Alt+D / E / M / P / L | Deg/Rad, Exact, Sample SD, Percent, Line letters |
-| Ctrl+Alt+T | Next theme |
-| Ctrl+Alt+H | Shortcuts list |
 
-## Looks and accessibility
+## Modes and accessibility
 
-Open **Appearance** (sliders icon on desktop, or inside Modes on phones) to switch between **Modern** and **Retro**, pick System/Light/Dark, enable Pure black (OLED) or High contrast, choose an accent color, adjust Aurora/Keyboard Glow, or set Motion (Full, Reduced, Off).
+**Modes** (the sliders button in the top bar) holds every setting: the calculation modes above, then the theme (**System**, **Light** or **Dark**), an accent color, **Pure Black OLED** for dark, **High Contrast**, and **Motion** (Full, Reduced, Off).
 
-There is also a hidden color theme unlocked with the classic code on the number pad arrows followed by B A.
-
-Screen readers announce answers after a typing pause, label every line and graph, respect system Reduce Motion, and pair High contrast errors with symbols.
+Every control has a label for screen readers and can be reached and used from the keyboard. The system's Reduce Motion setting is respected.

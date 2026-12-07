@@ -1,12 +1,12 @@
 # Worked examples
 
-Examples for Algebra 2 (units 7 to 13) and HVAC field work. Type each line as shown and click any answer to copy it. `test/guide.test.ts` checks every answer below against the engine. See [Functions](functions.md) for the complete list.
+Examples for Algebra 2 (units 7 to 13) and HVAC field work. Type each line as shown; a card's copy button copies its answer. `test/guide.test.ts` checks every answer below against the engine. See [Functions](functions.md) for the complete list.
 
 ## Quick setup
 
-- **Deg | Rad** in the top bar sets the angle unit for trig (most homework uses degrees).
+- **Deg | Rad** in the top bar (at the top of the sheet on a phone) sets the angle unit for trig (most homework uses degrees).
 - **Standard deviation** in Modes switches `sd` and `var` between **Population** (`÷ n`, default) and **Sample** (`÷ n − 1`). `sdp` and `sds` always pick one explicitly.
-- **Round** in Modes sets decimal places (Auto to 15) for display and copying.
+- **Decimal Places** in Modes sets how many places answers show and copy with (Auto, or 0 to 15).
 - **Line letters** (`Ctrl+Alt+L`) names lines `A`, `B`, `C`... so later lines can write `A/50`.
 - **Find** (`Ctrl+K` / `⌘K`) searches functions by name or description.
 
@@ -21,7 +21,7 @@ y = (x - h)^2 + k
 (h, k)
 ```
 
-Grab the ringed point `(h, k)` to move the parabola and both sliders together. Search "drag" in Find (`Ctrl+K`) to load this example.
+Grab the ringed point `(h, k)` to move the parabola and both sliders together. One undo puts it back where the drag started.
 
 ## Unit 7: Exponents and logarithms
 
@@ -112,7 +112,7 @@ The empirical rule and exact CDF differ slightly (`0.815` vs. `0.8186`); use whi
 | Rotate (1, 0) by 90° | `rotation(90) * (1, 0)` | (0, 1) |
 | Reflect (2, 3) over x-axis | `reflectx * (2, 3)` | (2, −3) |
 
-Use the **Matrix**, **Vector**, and **Shape** builders on the keypad if you don't want to type brackets. `polygon((0,0), (2,0), (1,2))` draws a shape, and `dilation(2) * polygon(...)` draws its scaled image.
+The **Mat** keypad tab has the matrix and vector functions. `polygon((0,0), (2,0), (1,2))` draws a shape, and `dilation(2) * polygon(...)` draws its scaled image.
 
 ## Unit 13: Trigonometry
 

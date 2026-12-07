@@ -748,7 +748,7 @@ function evalDist(v: NormalDist | BinomDist, dist: DistState | undefined, env: E
     if (v.t === 'normal') res.distProb = normBetween((lo - v.mu) / v.sigma, (hi - v.mu) / v.sigma);
     else res.distProb = binomRange(v.n, v.p, lo, hi);
   } catch (e) {
-    res.distError = e instanceof Error ? e.message : String(e);
+    res.distError = errorText(e);
   }
 }
 
@@ -824,7 +824,7 @@ function evalTable(row: Extract<RowInput, { kind: 'table' }>, env: Env, res: Row
       table.columns.push(summarize(vals, h, true));
     } catch (e) {
       if (e instanceof BudgetError) throw e;
-      table.columns.push({ values: new Array(n).fill(null), computed: true, error: e instanceof Error ? e.message : String(e) });
+      table.columns.push({ values: new Array(n).fill(null), computed: true, error: errorText(e) });
     }
   }
   const probCol = table.columns.findIndex((c, k) => k > 0 && isProbHeader(cols[k].header.trim()) && !c.computed);

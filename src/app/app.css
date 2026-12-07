@@ -1,0 +1,516 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/*
+ * The app's look: neutral carbon surfaces, 1px hairline borders, a restrained frosted glass on what floats over the
+ * graph, Inter for the interface and STIX Two Text for the math. The surface and glass treatment follows the pattern
+ * of T3 Code's web stylesheet (apps/web/src/index.css in pingdotgg/t3code).
+ */
+
+/* The app's exponents (10⁶⁰, 10⁻⁵, sin⁻¹) come from one tight set, built by scripts/build-fonts.py. The Latin
+   subsets only have ¹²³, so an exponent on the graph's labels would otherwise mix faces and space out. */
+@font-face {
+  font-family: 'Superscripts';
+  src: url('../assets/Superscripts.woff2') format('woff2');
+  font-display: swap;
+  unicode-range: U+B2, U+B3, U+B9, U+2070, U+2074-2079, U+207A, U+207B;
+}
+
+:root {
+  --background: #fafafa;
+  --surface: #ffffff;
+  --surface-hover: #f4f4f5;
+  --popover: #ffffff;
+  --well: #f4f4f5;
+  --input: #ffffff;
+  --control: #ffffff;
+  --control-hover: #f4f4f5;
+  --control-active: #ffffff;
+  --control-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  --muted: rgb(0 0 0 / 5.5%);
+  --foreground: #09090b;
+  --muted-foreground: #71717a;
+  --border: rgb(0 0 0 / 10%);
+  --border-strong: rgb(0 0 0 / 18%);
+  --ring: #2563eb;
+  --accent: #2563eb;
+  --accent-foreground: #ffffff;
+  --destructive: #dc2626;
+  --warning: #b45309;
+  --glass-blur: 14px;
+  --glass-opacity: 84%;
+  --glass-saturation: 1.12;
+
+  /* Canvas 2D Grapher CSS variables read by src/app/graph.ts */
+  --graph-bg: #f8f8fa;
+  --graph-grid: rgba(9, 9, 11, 0.055);
+  --graph-grid-major: rgba(9, 9, 11, 0.11);
+  --graph-axis: rgba(9, 9, 11, 0.42);
+  --ink-2: #52525b;
+  --panel: #ffffff;
+  --rule-2: rgba(9, 9, 11, 0.14);
+  --graph-weight: 2.2;
+  --graph-chip-radius: 6;
+  --graph-name-face: "Inter Variable", system-ui, sans-serif;
+  --graph-name-radius: 5;
+
+  --slop-math: "STIX Two Text", "Times New Roman", serif;
+}
+
+:root.dark {
+  --background: #09090b;
+  --surface: #111114;
+  --surface-hover: #18181c;
+  --popover: #111114;
+  --well: #18181b;
+  --input: #0e0e11;
+  --control: #141418;
+  --control-hover: #1e1e24;
+  --control-active: #27272e;
+  --control-shadow: inset 0 1px rgb(255 255 255 / 5%), 0 1px 2px rgb(0 0 0 / 40%);
+  --muted: rgb(255 255 255 / 7%);
+  --foreground: #fafafa;
+  --muted-foreground: #a1a1aa;
+  --border: rgb(255 255 255 / 9%);
+  --border-strong: rgb(255 255 255 / 17%);
+  --ring: #3b82f6;
+  --accent: #3b82f6;
+  --accent-foreground: #ffffff;
+  --destructive: #f87171;
+  --warning: #fbbf24;
+  --glass-blur: 16px;
+  --glass-opacity: 82%;
+  --glass-saturation: 1.08;
+
+  --graph-bg: #09090b;
+  --graph-grid: rgba(255, 255, 255, 0.048);
+  --graph-grid-major: rgba(255, 255, 255, 0.10);
+  --graph-axis: rgba(255, 255, 255, 0.36);
+  --ink-2: #a1a1aa;
+  --panel: #141418;
+  --rule-2: rgba(255, 255, 255, 0.14);
+}
+
+:root.dark[data-oled="true"] {
+  --background: #000000;
+  --surface: #0c0c0e;
+  --surface-hover: #141417;
+  --well: #141417;
+  --control: #111114;
+  --control-hover: #1a1a1f;
+  --graph-bg: #000000;
+}
+
+:root[data-contrast="true"] {
+  --border: rgb(0 0 0 / 26%);
+  --border-strong: rgb(0 0 0 / 42%);
+}
+
+:root.dark[data-contrast="true"] {
+  --border: rgb(255 255 255 / 24%);
+  --border-strong: rgb(255 255 255 / 40%);
+}
+
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Frosted surfaces: what floats over the graph lets a little of it through. */
+.surface-glass {
+  background: color-mix(in srgb, var(--background) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 30px -16px rgb(0 0 0 / 35%);
+}
+
+:root.dark .surface-glass {
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 5%),
+    0 16px 40px -18px rgb(0 0 0 / 80%);
+}
+
+.dialog-backdrop {
+  background: color-mix(in srgb, var(--background) 62%, transparent);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.dialog-glass {
+  background: color-mix(in srgb, var(--popover) 90%, transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border-color: var(--border);
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 55%);
+}
+
+:root.dark .dialog-glass {
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 6%),
+    0 24px 72px -20px rgb(0 0 0 / 90%);
+}
+
+.dropdown-glass {
+  background: color-mix(in srgb, var(--popover) 92%, transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid var(--border);
+  box-shadow: 0 16px 40px -16px rgb(0 0 0 / 45%);
+}
+
+/* A faint dot grid behind the sheet when nothing is plotted. */
+.dot-grid {
+  background-color: var(--background);
+  background-image: radial-gradient(color-mix(in srgb, var(--foreground) 12%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Subtle top scroll fade */
+.scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
+}
+
+/* ---------- STIX Two Text Math Typesetting ---------- */
+.math-view {
+  font-family: var(--slop-math);
+  font-size: 17px;
+  line-height: 1.35;
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 3px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.m-run { white-space: pre; }
+.m-var { font-style: italic; color: var(--accent); }
+.m-fn { font-style: normal; font-weight: 500; }
+.m-op { padding: 0 0.14em; color: var(--muted-foreground); }
+.m-punct { color: var(--muted-foreground); }
+.m-num { font-variant-numeric: lining-nums tabular-nums; }
+.m-str { font-family: var(--font-mono); font-size: 0.85em; color: #22c55e; }
+
+.m-sup, .m-subs { display: inline-flex; align-items: baseline; }
+.m-exp { font-size: 0.72em; position: relative; top: -0.45em; line-height: 1; }
+.m-sub { font-size: 0.72em; position: relative; top: 0.25em; line-height: 1; }
+
+.m-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.14em;
+  font-size: 0.88em;
+}
+.m-numer { padding: 0 0.22em 0.08em; border-bottom: 1.2px solid currentColor; line-height: 1.15; }
+.m-denom { padding: 0.08em 0.22em 0; line-height: 1.15; }
+
+.m-sqrt { display: inline-flex; align-items: stretch; margin: 0 0.08em; line-height: 1.25; }
+.m-rad { position: relative; width: 0.58em; flex-shrink: 0; display: inline-block; }
+.m-delim { position: relative; width: 0.42em; flex-shrink: 0; display: inline-block; }
+.m-rad svg, .m-delim svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  vector-effect: non-scaling-stroke;
+}
+.m-radicand { border-top: 1.2px solid currentColor; padding: 0.06em 0.18em 0 0.12em; }
+.m-fence { display: inline-flex; align-items: stretch; }
+.m-fbody { display: inline-flex; align-items: center; }
+.m-matrix { display: inline-flex; align-items: stretch; margin: 0 0.15em; }
+.m-mgrid { display: grid; gap: 2px 10px; padding: 2px 4px; text-align: center; }
+.m-cases { display: inline-flex; align-items: stretch; }
+.m-cgrid { display: grid; grid-template-columns: auto auto; gap: 2px 12px; padding-left: 4px; }
+
+.composer-mirror {
+  font-family: var(--slop-math);
+  font-size: 15.5px;
+  display: inline-flex;
+  align-items: baseline;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-mirror .m-raised { font-size: 0.72em; position: relative; top: -0.45em; }
+.composer-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 1.05em;
+  background: var(--accent);
+  margin: 0 1px;
+  vertical-align: text-bottom;
+}
+
+.graph-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+.graph-canvas:active {
+  cursor: grabbing;
+}
+
+/* ---------- Inline Interactive SVG Figures & Psychrometric Chart ---------- */
+:root {
+  --fig-well: color-mix(in srgb, var(--background) 60%, var(--surface));
+  --fig-edge: var(--border);
+  --fig-grid: color-mix(in srgb, var(--foreground) 6%, var(--fig-well));
+  --fig-grid2: color-mix(in srgb, var(--foreground) 11%, var(--fig-well));
+  --fig-axis: color-mix(in srgb, var(--muted-foreground) 60%, var(--fig-well));
+  --fig-tick: color-mix(in srgb, var(--muted-foreground) 85%, var(--fig-well));
+  --fig-ink: var(--foreground);
+  --fig-ink2: var(--muted-foreground);
+  --fig-muted: color-mix(in srgb, var(--muted-foreground) 72%, var(--fig-well));
+  --fig-accent: var(--accent);
+  --fig-coral: #e11d48;
+  --fig-teal: #0d9488;
+  --fig-amber: #d97706;
+  --fig-violet: #9333ea;
+  --fig-c0: #007aff;
+  --fig-c1: #d97706;
+  --fig-c2: #16a34a;
+  --fig-c3: #9333ea;
+  --fig-c4: #e11d48;
+  --fig-c5: #0284c7;
+  --fig-c6: #ca8a04;
+  --fig-c7: #dc2626;
+}
+
+.dark {
+  --fig-coral: #fb7185;
+  --fig-teal: #2dd4bf;
+  --fig-amber: #fbbf24;
+  --fig-violet: #c084fc;
+  --fig-c0: #0a84ff;
+  --fig-c1: #ff9f0a;
+  --fig-c2: #30d158;
+  --fig-c3: #bf5af2;
+  --fig-c4: #ff375f;
+  --fig-c5: #64d2ff;
+  --fig-c6: #ffd60a;
+  --fig-c7: #ff6961;
+}
+
+.cv-fig {
+  position: relative;
+  min-width: 0;
+}
+.cv-fig-svg {
+  display: block;
+  overflow: visible;
+  touch-action: none;
+  user-select: none;
+}
+.cv-fig .fw {
+  fill: var(--fig-well);
+  stroke: var(--fig-edge);
+  stroke-width: 1;
+}
+.cv-fig line,
+.cv-fig path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cv-fig .fs-none { stroke: none; }
+.cv-fig .ff-none { fill: none; }
+.cv-fig .fs-grid { stroke: var(--fig-grid); }
+.cv-fig .fs-grid2 { stroke: var(--fig-grid2); }
+.cv-fig .fs-axis { stroke: var(--fig-axis); }
+.cv-fig .fs-tick { stroke: var(--fig-tick); }
+.cv-fig .fs-ink { stroke: var(--fig-ink); }
+.cv-fig .fs-ink2 { stroke: var(--fig-ink2); }
+.cv-fig .fs-muted { stroke: var(--fig-muted); }
+.cv-fig .fs-accent { stroke: var(--fig-accent); }
+.cv-fig .fs-coral { stroke: var(--fig-coral); }
+.cv-fig .fs-teal { stroke: var(--fig-teal); }
+.cv-fig .fs-amber { stroke: var(--fig-amber); }
+.cv-fig .fs-violet { stroke: var(--fig-violet); }
+.cv-fig .ff-grid { fill: var(--fig-grid); }
+.cv-fig .ff-tick { fill: var(--fig-tick); }
+.cv-fig .ff-ink { fill: var(--fig-ink); }
+.cv-fig .ff-ink2 { fill: var(--fig-ink2); }
+.cv-fig .ff-muted { fill: var(--fig-muted); }
+.cv-fig .ff-accent { fill: var(--fig-accent); }
+.cv-fig .ff-coral { fill: var(--fig-coral); }
+.cv-fig .ff-teal { fill: var(--fig-teal); }
+.cv-fig .ff-amber { fill: var(--fig-amber); }
+.cv-fig .ff-violet { fill: var(--fig-violet); }
+.cv-fig .fs-c0 { stroke: var(--fig-c0); }
+.cv-fig .ff-c0 { fill: var(--fig-c0); }
+.cv-fig .fs-c1 { stroke: var(--fig-c1); }
+.cv-fig .ff-c1 { fill: var(--fig-c1); }
+.cv-fig .fs-c2 { stroke: var(--fig-c2); }
+.cv-fig .ff-c2 { fill: var(--fig-c2); }
+.cv-fig .fs-c3 { stroke: var(--fig-c3); }
+.cv-fig .ff-c3 { fill: var(--fig-c3); }
+.cv-fig .fs-c4 { stroke: var(--fig-c4); }
+.cv-fig .ff-c4 { fill: var(--fig-c4); }
+.cv-fig .fs-c5 { stroke: var(--fig-c5); }
+.cv-fig .ff-c5 { fill: var(--fig-c5); }
+.cv-fig .fs-c6 { stroke: var(--fig-c6); }
+.cv-fig .ff-c6 { fill: var(--fig-c6); }
+.cv-fig .fs-c7 { stroke: var(--fig-c7); }
+.cv-fig .ff-c7 { fill: var(--fig-c7); }
+
+.cv-fig .ft {
+  font-family: var(--font-sans);
+  font-variant-numeric: lining-nums proportional-nums;
+  stroke: none;
+}
+.cv-fig .ft.math {
+  font-family: var(--slop-math);
+  font-style: italic;
+  font-variant-numeric: lining-nums;
+}
+.cv-fig .ft.plate {
+  stroke: var(--fig-well);
+  stroke-width: 4px;
+  paint-order: stroke;
+  stroke-linejoin: round;
+}
+.cv-fig .fd {
+  stroke: var(--fig-well);
+  stroke-width: 2;
+}
+.cv-fig .fh {
+  cursor: grab;
+  outline: none;
+}
+.cv-fig .fh-hit {
+  fill: transparent;
+  stroke: none;
+}
+.cv-fig .fh-halo {
+  fill: color-mix(in srgb, var(--fh, var(--fig-accent)) 24%, transparent);
+  stroke: none;
+  transition: r 0.15s;
+}
+.cv-fig .fh-dot {
+  fill: var(--fig-ink);
+  stroke: var(--fig-well);
+  stroke-width: 1.5;
+}
+.cv-fig .fh.on .fh-halo,
+.cv-fig .fh:hover .fh-halo {
+  r: 15px;
+  fill: color-mix(in srgb, var(--fh, var(--fig-accent)) 36%, transparent);
+}
+.cv-fig .fh:focus-visible .fh-halo {
+  r: 15px;
+  stroke: var(--fig-accent);
+  stroke-width: 2;
+}
+.cv-fig .fh.fixed {
+  cursor: inherit;
+  pointer-events: none;
+}
+.cv-fig .fh.fixed .fh-halo {
+  display: none;
+}
+.cv-fig .fh.fixed .fh-dot {
+  r: 4.5px;
+  fill: var(--fh, var(--fig-ink));
+}
+.cv-fig.over-handle .cv-fig-svg { cursor: grab; }
+.cv-fig.grabbing .cv-fig-svg,
+.cv-fig.grabbing .fh { cursor: grabbing; }
+
+.cv-readouts {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  border: 1px solid var(--fig-edge);
+  border-radius: 8px;
+  background: var(--fig-well);
+  overflow: hidden;
+}
+.cv-readouts .ro {
+  flex: 1 1 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 10px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.cv-readouts .ro + .ro {
+  border-left: 1px solid var(--fig-edge);
+}
+.cv-readouts .rl {
+  font: italic 500 14px var(--slop-math);
+  color: var(--muted-foreground);
+}
+.cv-readouts .eq {
+  color: var(--muted-foreground);
+  font: 400 13px var(--font-sans);
+}
+.cv-readouts .rv {
+  font: 600 14px var(--font-mono);
+  font-variant-numeric: lining-nums tabular-nums;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* iOS Safari zooms the page when a field with text under 16px takes focus. */
+@media (pointer: coarse) {
+  input:not([type='range'], [type='checkbox'], [type='radio'], [type='button'], [type='submit'], [type='reset'], [type='file'], [type='color']),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/*
+ * Motion preference, set on <html> as data-motion. Reduced keeps short colour and opacity fades and drops
+ * movement and scaling; off drops every transition and animation. This is unlayered so it beats the utilities.
+ */
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] *::before,
+:root[data-motion='reduced'] *::after {
+  transition-property: opacity, color, background-color, border-color, fill, stroke !important;
+  transition-duration: 100ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}
+:root[data-motion='reduced'] *:hover,
+:root[data-motion='reduced'] *:active {
+  scale: none !important;
+}
+:root[data-motion='off'] *,
+:root[data-motion='off'] *::before,
+:root[data-motion='off'] *::after {
+  transition: none !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}
+:root[data-motion='off'] *:hover,
+:root[data-motion='off'] *:active {
+  scale: none !important;
+}
