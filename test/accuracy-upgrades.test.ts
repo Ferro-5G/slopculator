@@ -96,7 +96,7 @@ describe('the 13 accuracy probes', () => {
     const expr = '(1/3 + 2/5*i)^4';
     expect(shown(expr, COMPLEX)).toBe('−3479/50625 − 88/3375i');
     const r = result(expr, COMPLEX);
-    expect(plainValue(r.value!, EXACT, false, r.precise)).toBe('-3479/50625-88/3375i');
+    expect(plainValue(r.value!, EXACT, false, r.precise)).toBe('-3479/50625-(88/3375)*i');
   });
 });
 

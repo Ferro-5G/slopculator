@@ -1,12 +1,12 @@
 // Names and forms people bring from other calculators: Desmos (total, quantile, normaldist(0, 1).cdf(1), L[2],
 // [1...10]), a TI (nDeriv, fnInt, randInt, iPart), and code (pow, hypot, trunc). Most are another name for a function
 // that is already here; the rest are small.
-import { arityText, chargeWork, fail } from './errors';
+import { arityText, charge, chargeWork, fail } from './errors';
 import type { Env } from './evaluator';
 import type { Builtin, Def } from './builtin-types';
 import { one } from './args';
 import { type Value, arith, list, mapNum, num, nums, tidy, typeName, vector, whole, prob, pos } from './values';
-import { binomPdf, binomQuantile, binomRange, hypotOf, invNormStd, isWhole, normBetween, normCdf, normPdf } from './numeric';
+import { binomPdf, binomQuantile, binomRange, hypotOf, invNormStd, isWhole, normBetween, scaledDifference, normCdf, normalDensity } from './numeric';
 
 /** Another name for a built-in, by the name it already has. */
 const ALIASES: Record<string, string> = {
@@ -50,6 +50,7 @@ function draws(count: Value | undefined, draw: () => number): Value {
   if (count === undefined) return draw();
   const n = whole(num(count, 'How many'), 'How many');
   if (n < 1 || n > 100000) fail('Ask for between 1 and 100,000 random numbers');
+  charge(n);
   return list(Array.from({ length: n }, draw));
 }
 
@@ -119,6 +120,7 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
       if (step === 0 || !Number.isFinite(step)) fail('A range needs two different numbers to step by');
       const n = Math.floor((last - first) / step + 1e-9) + 1;
       if (!(n >= 0) || n > 1e6) fail('That range has more than a million numbers');
+      charge(n);
       return list(Array.from({ length: n }, (_, k) => tidy(first + k * step, Math.abs(first) + Math.abs(last))));
     },
   });
@@ -157,7 +159,9 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
       return (s) => {
         const slot = s.length;
         const sc = s.slice();
-        return list(items(over(s), 'for').xs.map((x) => { sc[slot] = x; return body(sc); }));
+        const xs = items(over(s), 'for').xs;
+        charge(xs.length);
+        return list(xs.map((x) => { charge(); sc[slot] = x; return body(sc); }));
       };
     },
   });
@@ -173,14 +177,24 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
   def('first', { min: 1, max: 1, fn: (a) => { const { xs } = items(a[0], 'first'); if (!xs.length) fail('first needs at least one item'); return xs[0]; } });
   def('last', { min: 1, max: 1, fn: (a) => { const { xs } = items(a[0], 'last'); if (!xs.length) fail('last needs at least one item'); return xs[xs.length - 1]; } });
   def('reverse', { min: 1, max: 1, fn: (a) => { const { xs, wrap } = items(a[0], 'reverse'); return wrap(xs.slice().reverse()); } });
-  def('join', { min: 1, max: Infinity, usage: 'join(list, list, …) puts lists end to end', fn: (a) => list(a.flatMap((v) => (typeof v === 'number' ? [v] : items(v, 'join').xs))) });
+  def('join', {
+    min: 1, max: Infinity, usage: 'join(list, list, …) puts lists end to end', fn: (a) => {
+      const parts = a.map((v) => typeof v === 'number' ? [v] : items(v, 'join').xs);
+      const size = parts.reduce((n, xs) => n + xs.length, 0);
+      if (size > 1e6) fail('That is more than a million items');
+      charge(size);
+      return list(parts.flat());
+    },
+  });
   def('repeat', {
     min: 2, max: 2, usage: 'repeat(list, n)', fn: (a) => {
       const xs = typeof a[0] === 'number' ? [a[0]] : items(a[0], 'repeat').xs;
       const n = whole(num(a[1], 'How many times'), 'How many times');
       if (!xs.length) return list([]);
-      if (n < 0 || n * xs.length > 1e6) fail('That is more than a million items');
-      return list(Array.from({ length: n }, () => xs).flat());
+      const size = n * xs.length;
+      if (n < 0 || size > 1e6) fail('That is more than a million items');
+      charge(size);
+      return list(Array.from({ length: size }, (_, i) => xs[i % xs.length]));
     },
   });
   def('quantile', {
@@ -225,17 +239,17 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
   def('pdf', {
     min: 2, max: 2, prob: true, usage: 'normaldist(μ, σ).pdf(x)', fn: (a) => {
       const d = distOf(a[0], 'pdf');
-      return mapNum(a[1], (x) => (d.t === 'normal' ? normPdf((x - d.mu) / d.sigma) / d.sigma : isWhole(x) ? binomPdf(d.n, d.p, x) : 0), 'pdf');
+      return mapNum(a[1], (x) => (d.t === 'normal' ? normalDensity(x, d.mu, d.sigma) : isWhole(x) ? binomPdf(d.n, d.p, x) : 0), 'pdf');
     },
   });
   def('cdf', {
     min: 2, max: 3, prob: true, usage: 'normaldist(μ, σ).cdf(x), or .cdf(low, high)', fn: (a) => {
       const d = distOf(a[0], 'cdf');
-      const upTo = (x: number) => (d.t === 'normal' ? normCdf((x - d.mu) / d.sigma) : binomRange(d.n, d.p, 0, Math.floor(x)));
+      const upTo = (x: number) => (d.t === 'normal' ? normCdf(scaledDifference(x, d.mu, d.sigma)) : binomRange(d.n, d.p, 0, Math.floor(x)));
       if (a.length === 2) return mapNum(a[1], upTo, 'cdf');
       const lo = num(a[1], 'low'), hi = num(a[2], 'high');
       if (lo > hi) fail('low is above high');
-      return d.t === 'normal' ? normBetween((lo - d.mu) / d.sigma, (hi - d.mu) / d.sigma) : binomRange(d.n, d.p, Math.ceil(lo), Math.floor(hi));
+      return d.t === 'normal' ? normBetween(scaledDifference(lo, d.mu, d.sigma), scaledDifference(hi, d.mu, d.sigma)) : binomRange(d.n, d.p, Math.ceil(lo), Math.floor(hi));
     },
   });
   def('inversecdf', {

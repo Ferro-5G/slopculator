@@ -4,6 +4,100 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.6.0-alpha] - 2026-12-08
+
+Brings the phone web app in line with the phone design (wired glass cards, Aurora glow, per-tab tinting, liquid tab pill, launch glide, and tactile keypad motion) alongside 18 rounds of math, unit conversion, multi-tab storage, offline, and accessibility fixes.
+
+### Calculator and sheets
+
+- Convert compound units such as `kW*hr` and `CFM/ft²`. Use `dF` or `dC` for temperature differences. Milliwatts and megawatts use their own scales.
+- Keep large combinations finite when the answer fits in a double. Zero balances and small rates give valid interest and annuity results.
+- Save and rename sheets in separate browser tabs while the Sheets list updates in place. Offline launches use the updated app after a deployment.
+- Keep small matrix pivots and solve linear systems directly. Large determinants, dot products, and cross products preserve finite results when terms cancel.
+- Complex square roots keep both parts at extreme magnitudes. Complex mode supports `exp`. Exact imaginary fractions paste back with their sign intact.
+- Escape from Save or Rename in Sheets returns focus to the action that opened it. Dialog inputs and keyboard menu highlights have stronger contrast.
+
+- Paste LaTeX matrices, piecewise cases, and chained subscripts. Short nested fractions stack, and raised and lowered scripts fit inside web cards.
+- Constant regressions show their coefficients with undefined fit metrics omitted. Variance, covariance, z-scores, and quantiles handle large offsets and extreme values.
+- Normal, binomial, Poisson, F, geometric, and uniform calculations handle more tail and boundary cases. Fit and statistics figures keep finite coordinates for degenerate data and large outliers.
+
+- Drag lines to reorder them on desktop. Line options can move, duplicate, or insert lines above the current line. Undo and Redo replay a move or table field edit in one step.
+- Dependency links for `ans` follow the last answer. Duplicate definitions have no dependency source.
+
+- Copy expression links from the File menu. First visits from a link open the shared expressions without the welcome sheet. Export tables as CSV and print long cells without clipping.
+- Open Keyboard Shortcuts from File. The app shows Mac or Windows and Linux modifiers, and Clear Sheet and New Sheet leave active text edits alone.
+- The landing page and privacy policy follow the system theme. Both pages have higher contrast buttons and the landing page shows the current app.
+
+- Function calls report circular definitions and excessive nesting in calculations, graphs, and table formulas.
+- Copy an answer to paste its value back into the composer. Matrices, vectors, and exact fractions keep their precision when you round the display.
+- The z-score example keeps its figure controls inside the card on narrow screens. Find, Sheets, and History show when a search has no matches.
+- Shorter diagnostics give a next step for long expressions, unknown units, distribution inputs, matrix sizes, and refrigerants.
+- Numerical integration samples narrow peaks around literal shifts and handles intervals at the limits of double precision.
+- Equation solving preserves tiny roots and rejects small nonzero minima. Quadratic roots, polynomial roots, eigenvalues, and vector angles handle larger or smaller magnitudes.
+- Linear regression avoids overflow on large data, and quadratic regression calculates R² in the fitted coordinates. Complex mode evaluates `ln`, `sin`, `cos`, and `tan` for complex inputs.
+- Sheet text includes tab-separated data table cells and computed columns. Recalculation reuses unchanged table syntax and avoids repeating work in regression fits.
+- Sheet and link text preserves names such as `constructor` and `__proto__` as calculator input. Very long or deeply nested expressions report a limit. Sequences count their terms at the integer boundary, and large list and exact operations check their size before allocating.
+
+- Unit conversions keep finite answers when converting through the base unit would overflow or underflow. Exact display handles very small fractions without building a huge power of ten.
+- Dry-air calculations preserve 0% relative humidity and report that dry air has no dew point. Combinations and permutations can use whole inputs above the double range.
+- Data tables leave nonfinite results blank. Shaded distributions report invalid bounds and return the full binomial probability without summing individual outcomes.
+- Undo and redo keep names assigned on either side of a sheet switch. Undo can recover a replaced sheet as untitled or restore a deleted sheet under a copy name when the original name is in use.
+- Saved sheets skip blank names and repeated entries. Typing in the web composer reuses the sheet cards.
+
+- JSON sheets restore appearance, slider ranges, hidden plots, and shaded probabilities. Imports repair repeated row IDs and skip damaged rows. Shared links keep the page query and skip malformed values and repeated definitions.
+- Sheet recovery counts readable rows toward the limit. Expression links also work when opened in the current tab.
+- Copy works for answers and expressions. Graph PNG actions are disabled when there is nothing to plot and report clipboard or download failures.
+- A working sheet and its title save together. Tabs ignore damaged working sheets, and storage failures report once per outage during autosave. Damaged history and saved-sheet lists are backed up before replacement.
+- Temperature conversions reject values below absolute zero. Engineering functions report invalid inputs and overflow, handle zero flow, and explain when a zero-load coil has no sensible heat ratio.
+
+### Keypad
+
+- The number pad is rearranged on every platform: `xʸ √ ( ) % ÷` across the top like a phone's calculator, the digits with × − + beside them, and ← → with a wide ⌫ along the bottom. The y key is gone; a line like `x^2` graphs without it.
+- On phones, the keypad is shorter so more of the sheet and graph stay visible: a slim top row (`40 pt` on tall phones, `36 px` in Safari) over four `48 pt` (`44 px`) rows with a `5 pt` gap, a trimmer tab bar, and tighter padding inside the composer box.
+- The composer and list blocks share the same `glassCard` translucency, 18 pt corner radius, and 1 pt edge across iOS and phone web, and fresh web sheets default to OLED black like the phone app.
+- Web curve colors now match iOS and Android from the shared palette, High Contrast phone keys draw 2 px rims, 320 px phone headers and tabs fit without clipping, and long phone edits keep the caret in view.
+- Web keypad adds hold-to-clear on `⌫` (with red arming wipe) and hold-to-repeat on `←` and `→`, phone line actions add `Duplicate`, and desktop replaces the unlabeled layout cycle button with a `Sheet | Both | Graph` switch.
+- Phone web toasts float above the composer instead of covering top lines, newly added data tables match glass cards and scroll into view, and the Modes dialog fixes the Pure Black OLED default toggle state and drops the redundant `Done` button beside `Close`.
+
+### Web interface
+
+- Phone web adds the Aurora composer rim and backlit glass fill, per-tab color morphing across the ambient backdrop and composer, a liquid-stretch gliding tab indicator, ignition and sheen rim sweeps, block launch glides with a land halo, spring keycap presses, empty-Enter shake, and a compact pill Undo toast that clears as you type.
+- Long variable names leave room for the track and controls on phone sliders. Autocomplete keeps long names inside their buttons.
+- The graph keeps the point under the pointer or pinch midpoint steady as you zoom. Zoom buttons use the center of the visible plot.
+- Trace and pinned point labels stay clear of graph controls and nearby labels. Curves and point markers have stronger contrast in Light and High Contrast.
+- Suggestions fit above the composer without moving the keypad. Long names fit inside each option, and the full name is inserted when selected.
+- Both gives the plot more room on portrait tablets. Narrow desktop windows keep the slim top keypad row.
+- System appearance switches the graph background, grid, axes, curves, and badges with the page. Reduced Motion keeps graph controls and keyboard navigation usable.
+- A phone held sideways shows the number pad beside the sheet and keeps controls inside the safe area. Primary keypad, sheet, and graph controls have larger touch targets.
+- The keypad yields space when a table cell or slider bound opens the system keyboard. Dialogs fit above the keyboard.
+
+- The hosted app reloads offline after its first online load. The standalone HTML still runs from a local file.
+- Printing paginates the sheet and tables, preserves the visible graph, and hides the editing controls. Printing from Graph view includes the sheet.
+- The graph reuses samples and intersections for unchanged functions during a slider drag.
+
+- Web dialogs keep Tab and Shift+Tab inside the dialog. Desktop card actions appear as soon as the card receives keyboard focus. Phone keypad pages support arrow keys, and slider bounds return focus to the opener on Escape or Enter.
+- Wide data tables keep column headings visible while you scroll. Table scroll positions survive a switch between desktop and phone layouts. Long indented lines stay inside the phone sheet.
+- Graphs leave gaps at step discontinuities. Extreme zoom keeps both axes usable, and large tick labels retain enough digits to tell neighboring ticks apart.
+- Toasts, committed calculation errors, and invalid distribution bounds update live regions. The full-screen phone web graph shows its empty state when its curves disappear.
+
+- The desktop keypad leaves room to scroll to every sheet row. Wide matrices scroll inside their cards, and long sheet names leave room for the header controls on tablets.
+- Arrow keys move between segmented options and pan the graph. Find keeps its highlighted result in view, Shift+Tab moves backward from the composer, and Escape returns focus from the full-screen phone web graph.
+- Graph-only mode can show or hide curves without opening the sheet. Reset and Fit account for the floating sheet, and Find opens the composer when you insert a function from Graph.
+- Sheets can rename or duplicate saved sheets. Replacing a saved sheet requires choosing Replace, and deleted sheets can be restored inside the dialog.
+- Accent buttons, keyboard focus indicators, slider tracks, and quoted math text have stronger contrast. Reduced motion and Motion Off show the Backspace warning without the wipe.
+- Tabbing through slider bounds leaves the automatic range in place until you edit a value.
+- The landing page and link preview show the current calculator. The landing page and Privacy have a skip link and keep focused links clear of the sticky header. The Open app button stays readable on hover, and both pages respect reduced motion.
+
+
+- On a phone the web app now looks and works like the phone app: your lines as pills on a canvas with wires between the ones that read each other, the graph as a block you tap to open, a composer that typesets as you type, and the keypad always up (123, Math, Stats, Chance, Matrix, HVAC, ABC, AC).
+- The phone's own keyboard stays down until you tap `ABC`.
+- Tap a line on a phone to pick it, then `Edit`, `Copy`, or `Delete`.
+- The sheet scrolls to a line when you enter or open it, so the answer is never hidden under the keypad.
+- On desktop, a line's tools appear on its card's top edge while you point at it, and answers sit at the card's right edge.
+- Stronger contrast on desktop in both themes: cards, keys, and borders stand apart from the graph, and accent-colored text and the Enter label stay readable with every accent.
+- The header shows the bell-curve mark in place of the blue tile, and the app icon loses the bar that stood over its curve.
+- Buttons, menus, and sliders are larger on touch screens.
+
 ## [0.5.2-alpha] - 2026-12-07
 
 Rebuilt the web front end in React with a cleaner single-shell layout across desktop and phone, keeping the same math engine, saved sheets, and offline single-file build.

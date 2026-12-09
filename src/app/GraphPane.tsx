@@ -1,12 +1,13 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Copy, Download, Maximize2, Pause, Play, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import { type CSSProperties, forwardRef, memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Copy, Download, Maximize2, Pause, Play, RotateCcw, Spline, ZoomIn, ZoomOut } from 'lucide-react';
 import type { RowResult } from '../engine/document';
+import { atLeast } from '../ui/appearance';
 import type { DocRow } from '../ui/document';
 import { draggablePoints, draggedLines } from '../ui/plotmodel';
 import { wholeAwareRange, type SliderRange } from '../ui/slider';
 import { Graph, type Draggable, type Drawable } from './graph';
-import { curveColor } from './store';
-import { Button, Slider } from './ui';
+import { paletteCurve, type Palette } from '../ui/palettes';
+import { Button, Menu, Slider } from './ui';
 
 export interface GraphPaneHandle {
   fitAll: () => void;
@@ -23,14 +24,17 @@ export interface GraphPaneHandle {
 interface GraphPaneProps {
   rows: readonly DocRow[];
   results: readonly RowResult[];
-  isDark: boolean;
+  palette: Palette;
   isPhone: boolean;
   showQuickSliders: boolean;
   offsetLeftPx?: number;
   coverBottomPx?: number;
+  /** How much of the graph's top something lies over: the header's bar, unless the graph is a block of its own. */
+  coverTopPx?: number;
+  /** A graph shown small, as a picture of itself: no buttons on it. */
+  covered?: boolean;
   deg: boolean;
   motionOff: boolean;
-  themeKey: string;
   activeRowId: string | null;
   hoverRowId: string | null;
   playingRowId: string | null;
@@ -38,6 +42,7 @@ interface GraphPaneProps {
   /** A point built from two sliders was dragged on the graph: the lines to rewrite. */
   onPointDrag: (edits: { rowId: string; text: string }[]) => void;
   onTogglePlay: (rowId: string, range: SliderRange) => void;
+  onToggleCurve?: (row: DocRow) => void;
   onToast: (msg: string) => void;
 }
 
@@ -85,7 +90,7 @@ function QuickGraphSlider({
       >
         {playing ? <Pause className="size-3" /> : <Play className="size-3" />}
       </button>
-      <span className="min-w-[16px] font-serif italic font-semibold text-[15px]" style={{ color }}>
+      <span title={name} className="min-w-[16px] max-w-[35%] truncate font-serif italic font-semibold text-[15px]" style={{ color }}>
         {name}
       </span>
       <div
@@ -111,34 +116,36 @@ function QuickGraphSlider({
   );
 }
 
-export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function GraphPane(
+export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(function GraphPane(
   {
     rows,
     results,
-    isDark,
+    palette,
     isPhone,
     showQuickSliders,
     offsetLeftPx = 0,
     coverBottomPx = 72,
+    coverTopPx = 64,
+    covered = false,
     deg,
     motionOff,
-    themeKey,
     activeRowId,
     hoverRowId,
     playingRowId,
     onSliderChange,
     onPointDrag,
     onTogglePlay,
+    onToggleCurve,
     onToast,
   },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const printImage = useRef<HTMLImageElement>(null);
   const graphRef = useRef<Graph | null>(null);
-  const offsetLeftRef = useRef(offsetLeftPx);
-  offsetLeftRef.current = offsetLeftPx;
   const isPhoneRef = useRef(isPhone);
   isPhoneRef.current = isPhone;
+  const [mark, setMark] = useState('');
 
   const drawables = useMemo<Drawable[]>(() => {
     const out: Drawable[] = [];
@@ -146,14 +153,14 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
       const row = rows[i];
       const r = results[i];
       if (!r || !r.graph.length || row.hidden) continue;
-      const color = curveColor(row.color, isDark);
+      const color = paletteCurve(palette, row.color);
       const text = row.kind === 'expr' ? row.text.trim() : undefined;
       for (const item of r.graph) {
         out.push({ rowId: row.id, color, item, text });
       }
     }
     return out;
-  }, [rows, results, isDark]);
+  }, [rows, results, palette]);
 
   const onPointDragRef = useRef(onPointDrag);
   onPointDragRef.current = onPointDrag;
@@ -178,52 +185,59 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
           row,
           name: r.slider.name,
           value: r.slider.value,
-          color: curveColor(row.color, isDark),
+          color: atLeast(paletteCurve(palette, row.color), palette.dark ? '#25252b' : '#e9e9ed', 4.5),
         });
       }
     }
-    return out.slice(0, 4);
-  }, [rows, results, isDark]);
+    const playing = out.findIndex(({ row }) => row.id === playingRowId);
+    return playing < 4 ? out.slice(0, 4) : [...out.slice(0, 3), out[playing]];
+  }, [rows, results, palette, playingRowId]);
 
-  const centerOffset = (g: Graph, animate = false) => {
-    g.reset(animate);
-    const pad = offsetLeftRef.current;
-    const w = hostRef.current?.clientWidth ?? 0;
-    if (pad > 0 && w > pad * 1.3) {
-      g.pan(-(pad / 2) / w, 0);
-    }
-  };
+  const showSliders = showQuickSliders && sliders.length > 0;
+  const bottom = showSliders ? Math.max(coverBottomPx, 32 + sliders.length * 30) : coverBottomPx;
+  const curves = onToggleCurve
+    ? rows.flatMap((row, i) => results[i]?.graph.length ? [{
+        label: row.kind === 'expr' ? row.text.trim() : `Data table, line ${i + 1}`,
+        checked: !row.hidden,
+        onSelect: () => onToggleCurve(row),
+      }] : [])
+    : [];
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const g = new Graph(host, () => isPhoneRef.current);
-    g.setCover({ top: 64, bottom: coverBottomPx });
     graphRef.current = g;
-    if (offsetLeftRef.current > 0 && host.clientWidth > offsetLeftRef.current * 1.3) {
-      g.pan(-(offsetLeftRef.current / 2) / host.clientWidth, 0);
-    }
+    const media = window.matchMedia('print');
+    const image = printImage.current;
+    const capture = () => {
+      if (image && !image.hasAttribute('src')) image.src = g.toDataURL();
+    };
+    const clear = () => { if (!media.matches) image?.removeAttribute('src'); };
+    const change = () => { if (media.matches) capture(); else clear(); };
+    media.addEventListener('change', change);
+    window.addEventListener('beforeprint', capture);
+    window.addEventListener('afterprint', clear);
     return () => {
+      media.removeEventListener('change', change);
+      window.removeEventListener('beforeprint', capture);
+      window.removeEventListener('afterprint', clear);
       g.destroy();
       graphRef.current = null;
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
-  useEffect(() => {
-    graphRef.current?.setCover({ top: 64, bottom: coverBottomPx });
-  }, [coverBottomPx]);
+  useLayoutEffect(() => {
+    graphRef.current?.setCover({ top: coverTopPx, bottom, left: offsetLeftPx });
+  }, [bottom, coverTopPx, offsetLeftPx]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const g = graphRef.current;
     if (!g) return;
     g.motionOff = motionOff;
   }, [motionOff]);
 
-  useEffect(() => {
-    graphRef.current?.refreshTheme();
-  }, [themeKey, isDark]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const g = graphRef.current;
     if (!g) return;
     g.update({
@@ -240,17 +254,25 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
     }
   }, [drawables, draggables, deg, activeRowId, hoverRowId]);
 
+  useLayoutEffect(() => {
+    graphRef.current?.refreshTheme();
+  }, [palette]);
+
   const handleCopy = async () => {
     const ok = await graphRef.current?.copyImage();
     onToast(ok ? 'Graph copied to clipboard' : 'Could not copy graph image');
   };
 
+  const handleDownload = async () => {
+    if (!(await graphRef.current?.exportPNG())) onToast('Could not download graph image');
+  };
+
   useImperativeHandle(ref, () => ({
     fitAll: () => graphRef.current?.fitAll(true),
-    reset: () => { if (graphRef.current) centerOffset(graphRef.current, true); },
+    reset: () => graphRef.current?.reset(true),
     toDataURL: () => graphRef.current?.toDataURL() ?? '',
     copyPng: () => { void handleCopy(); },
-    downloadPng: () => graphRef.current?.exportPNG(),
+    downloadPng: () => { void handleDownload(); },
     names: () => (graphRef.current?.curveNames ?? []).map(({ text, box }) => ({ text, box: [...box] })),
     view: () => ({ ...(graphRef.current?.view ?? { xmin: -10, xmax: 10, ymin: -7, ymax: 7 }) }),
     readoutAt: (x, y, dx = 0, dy = 0) => {
@@ -262,13 +284,56 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
   }));
 
   return (
-    <section className="absolute inset-0 overflow-hidden bg-[var(--graph-bg)]" aria-label="2D Graph">
-      <div className="absolute inset-0" ref={hostRef} />
+    <section
+      className="print-graph absolute inset-0 overflow-hidden bg-[var(--graph-bg)]"
+      aria-label="2D Graph"
+      style={{
+        '--graph-bg': palette.graphBg,
+        '--graph-grid': palette.grid,
+        '--graph-grid-major': palette.gridMajor,
+        '--graph-axis': palette.axis,
+        '--graph-mark': palette.axis,
+        '--graph-flat': palette.hc ? '1' : '0',
+        '--ink-2': palette.ink2,
+        '--panel': palette.surface,
+        '--rule-2': palette.rule2,
+      } as CSSProperties}
+    >
+      <div
+        className="absolute inset-0 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-[var(--ring)]"
+        ref={hostRef}
+        tabIndex={covered ? undefined : 0}
+        role={covered ? undefined : 'group'}
+        aria-label={covered ? undefined : 'Plot canvas. Arrow keys pan. Plus and minus zoom. Home resets. Brackets read points. Enter pins a point.'}
+        aria-keyshortcuts={covered ? undefined : 'ArrowLeft ArrowRight ArrowUp ArrowDown Home [ ] Enter'}
+        onBlur={() => { graphRef.current?.blurMarks(); setMark(''); }}
+        onKeyDown={(e) => {
+          const g = graphRef.current;
+          if (!g || e.altKey || e.ctrlKey || e.metaKey) return;
+          switch (e.key) {
+            case 'ArrowLeft': g.pan(-0.1, 0); break;
+            case 'ArrowRight': g.pan(0.1, 0); break;
+            case 'ArrowDown': g.pan(0, -0.1); break;
+            case 'ArrowUp': g.pan(0, 0.1); break;
+            case '+': case '=': g.zoomStep(1 / 1.4); break;
+            case '-': g.zoomStep(1.4); break;
+            case 'Home': g.reset(true); break;
+            case '[': case ']': setMark(g.stepMark(e.key === ']' ? 1 : -1) ?? 'No points of interest in view.'); e.preventDefault(); return;
+            case 'Enter': if (g.pinFocusedMark()) setMark((text) => text.startsWith('Pinned ') ? text : `Pinned ${text}`); e.preventDefault(); return;
+            default: return;
+          }
+          g.blurMarks();
+          setMark('');
+          e.preventDefault();
+        }}
+      />
+      <img ref={printImage} className="print-graph-image" alt="2D graph" />
+      {!covered && <div role="status" className="sr-only">{mark}</div>}
 
-      {!drawables.length && !isPhone && (
-        <div className="pointer-events-none absolute inset-0 grid place-items-center" aria-hidden="true">
+      {!drawables.length && !covered && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center" style={{ left: offsetLeftPx, top: coverTopPx, bottom }}>
           <div className="surface-glass rounded-xl px-4 py-3 text-center">
-            <div className="text-[13px] font-semibold">2D Plot Ready</div>
+            <div className="text-[13px] font-semibold">Plot a curve</div>
             <div className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
               Try <code className="font-mono text-[var(--foreground)]">y = sin(x)</code> or{' '}
               <code className="font-mono text-[var(--foreground)]">x^2 + y^2 = 16</code>
@@ -277,7 +342,7 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
         </div>
       )}
 
-      {showQuickSliders && sliders.length > 0 && drawables.length > 0 && (
+      {showSliders && (
         <div className="absolute bottom-4 left-4 z-10 w-[min(290px,calc(100%-32px))]">
           <div className="surface-glass flex flex-col gap-1.5 rounded-xl px-3 py-2.5">
             {sliders.map((s) => (
@@ -296,8 +361,9 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
         </div>
       )}
 
-      {!isPhone ? (
+      {covered ? null : !isPhone ? (
         <div className="absolute right-4 bottom-4 z-10 flex items-center gap-1.5">
+          {curves.length > 0 && <Menu aria-label="Graph curves" trigger={<Spline className="size-3.5" />} items={curves} />}
           <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
             <Button variant="ghost" size="icon-sm" aria-label="Zoom out" title="Zoom out" onClick={() => graphRef.current?.zoomStep(1.4)}>
               <ZoomOut className="size-3.5" />
@@ -310,15 +376,15 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
             <Button variant="ghost" size="icon-sm" aria-label="Fit curves" title="Fit curves" onClick={() => graphRef.current?.fitAll(true)}>
               <Maximize2 className="size-3.5" />
             </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="Reset view" title="Reset view" onClick={() => { if (graphRef.current) centerOffset(graphRef.current, true); }}>
+            <Button variant="ghost" size="icon-sm" aria-label="Reset view" title="Reset view" onClick={() => graphRef.current?.reset(true)}>
               <RotateCcw className="size-3.5" />
             </Button>
           </div>
           <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
-            <Button variant="ghost" size="icon-sm" aria-label="Copy PNG" title="Copy PNG" onClick={() => { void handleCopy(); }}>
+            <Button variant="ghost" size="icon-sm" aria-label="Copy PNG" title="Copy PNG" disabled={!drawables.length} onClick={() => { void handleCopy(); }}>
               <Copy className="size-3.5" />
             </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="Download PNG" title="Download PNG" onClick={() => graphRef.current?.exportPNG()}>
+            <Button variant="ghost" size="icon-sm" aria-label="Download PNG" title="Download PNG" disabled={!drawables.length} onClick={() => { void handleDownload(); }}>
               <Download className="size-3.5" />
             </Button>
           </div>
@@ -332,7 +398,7 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
             <Button variant="ghost" size="icon-sm" aria-label="Fit curves" onClick={() => graphRef.current?.fitAll(true)}>
               <Maximize2 className="size-3.5" />
             </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="Reset view" onClick={() => { if (graphRef.current) centerOffset(graphRef.current, true); }}>
+            <Button variant="ghost" size="icon-sm" aria-label="Reset view" onClick={() => graphRef.current?.reset(true)}>
               <RotateCcw className="size-3.5" />
             </Button>
           </div>
@@ -340,4 +406,4 @@ export const GraphPane = forwardRef<GraphPaneHandle, GraphPaneProps>(function Gr
       )}
     </section>
   );
-});
+}));

@@ -12,7 +12,7 @@ import { Lru } from '../engine/memo';
 import { inParens, type Node, type Spanned } from '../engine/parser';
 import type { Precise } from '../engine/precise';
 import type { Value } from '../engine/values';
-import { formatValue, plainValue, type DisplayOpts } from '../engine/format';
+import { formatValue, valueExpression, type DisplayOpts } from '../engine/format';
 import { namesRead, sheetDefiners, type CanvasRow, type Point, type Rect, type Size } from './canvas';
 import { formatChange, tagNumber } from './wiretags';
 
@@ -154,7 +154,7 @@ function hasFreeGraphVar(n: Node, bound: ReadonlySet<string> = new Set()): boole
     case 'list': case 'point': case 'vec': case 'bracket': case 'rel': return n.items.some((c) => hasFreeGraphVar(c, bound));
     case 'piece': return n.branches.some((b) => (b.cond ? hasFreeGraphVar(b.cond, bound) : false) || (b.val ? hasFreeGraphVar(b.val, bound) : false));
     case 'call': {
-      const b = BINDER_ARGS[n.name];
+      const b = Object.hasOwn(BINDER_ARGS, n.name) ? BINDER_ARGS[n.name] : undefined;
       if (b && n.args[b.bind]?.k === 'id' && (n.name !== 'sum' && n.name !== 'prod' || n.args.length === 4)) {
         const inner = new Set(bound);
         inner.add((n.args[b.bind] as Extract<Node, { k: 'id' }>).name);
@@ -354,10 +354,9 @@ export function stepAnswer(s: UnfoldStep, display: DisplayOpts): string {
 }
 
 /** Plain clipboard text for an ok step, shared by web and native front ends; null for failing or empty steps. */
-export function stepCopyText(s: UnfoldStep, display: DisplayOpts): string | null {
+export function stepCopyText(s: UnfoldStep): string | null {
   if (s.status !== 'ok' || s.value === undefined) return null;
-  if (s.truth && typeof s.value === 'number') return s.value ? 'true' : 'false';
-  return plainValue(s.value, display, false, s.precise);
+  return valueExpression(s.value, s.precise) ?? s.text;
 }
 
 /**

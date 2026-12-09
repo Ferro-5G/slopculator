@@ -37,7 +37,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: u
           </p>
           <p className="font-mono text-[11.5px] break-words text-[var(--muted-foreground)]">{errorText(this.state.error)}</p>
           <div className="flex gap-2">
-            <button type="button" onClick={() => location.reload()} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white cursor-pointer">
+            <button type="button" onClick={() => location.reload()} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-[var(--accent-foreground)] cursor-pointer">
               Reload
             </button>
             <button type="button" onClick={this.startOver} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-[13px] font-medium cursor-pointer">

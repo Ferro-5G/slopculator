@@ -1,22 +1,25 @@
-import { useMemo, useRef, useState } from 'react';
-import { Check, Copy, ListTree, Pause, Play, Trash2 } from 'lucide-react';
+import { useCallback, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { Check, Copy, Download, GripVertical, ListTree, MoreHorizontal, Pause, Play, Trash2 } from 'lucide-react';
 import type { RowResult } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
-import { formatNumber, plainValue, type DisplayOpts } from '../engine/format';
+import { formatNumber, formatValue, plainValue, type DisplayOpts } from '../engine/format';
 import { isWarningNote } from '../engine/errors';
 import { isUnit, otherUnit } from '../engine/units';
 import { isDist } from '../engine/values';
 import { VIEW_OPTIONS, viewOf } from '../ui/blockcontrols';
-import type { DocRow } from '../ui/document';
+import { tableAsCsv, type DocRow } from '../ui/document';
 import { errorFixes, friendlyError, lineErrorText } from '../ui/errortext';
 import type { FigureEdit } from '../ui/figures';
+import { copyableValue } from '../ui/linestate';
 import { wholeAwareRange, type SliderRange } from '../ui/slider';
 import type { SheetNames } from '../ui/typeset';
 import { canUnfold, stepAnswer, unfoldSteps } from '../ui/unfold';
+import { copyText } from './clipboard';
+import { downloadBlob, fileDate } from './download';
 import { hasInlineFigure, InlineFigure, isQuietFigure } from './Figures';
 import { MathView } from './MathView';
 import { curveColor } from './store';
-import { cn, Button, Slider } from './ui';
+import { cn, Button, Menu, Slider } from './ui';
 
 /**
  * The dot at the start of a line that plots: its curve's color, and the switch that takes the curve off the graph and
@@ -38,8 +41,11 @@ function PlotDot({ color, hidden, onToggle }: { color: string; hidden: boolean; 
   );
 }
 
+export type TableScroll = Map<string, { top: number; left: number }>;
+
 export interface RowCardProps {
   row: DocRow;
+  tableScroll: TableScroll;
   rows: readonly DocRow[];
   results: readonly RowResult[];
   result: RowResult | undefined;
@@ -53,13 +59,24 @@ export interface RowCardProps {
   playSpeed: number;
   inSheet?: boolean;
   isPaired?: boolean;
+  /** Given to the one line that was just entered or opened, which scrolls itself into view as this attaches. */
+  revealRef?: (card: HTMLElement | null) => void;
+  /** On a phone: the line that was tapped, which wears the accent and shows what can be done to it. */
+  selected?: boolean;
+  /** On a phone: how far the line steps right, in px, for the lines above that it reads. */
+  indent?: number;
+  /** On a phone a tap picks a line (or lets go of it, with null); Edit in its bar opens it. */
+  onSelect?: (rowId: string | null) => void;
   onEdit: (rowId: string) => void;
   onUpdateExpr: (rowId: string, text: string, label?: string) => void;
-  onUpdateRow: (rowId: string, patch: Partial<DocRow>) => void;
+  onUpdateRow: (rowId: string, patch: Partial<DocRow>, field?: symbol) => void;
   onApplyFigureEdits: (ownId: string, edits: readonly FigureEdit[], commit: boolean) => void;
   onSliderDrag: (rowId: string, varName: string, value: number) => void;
   onTogglePlay: (rowId: string, range: SliderRange) => void;
   onCycleSpeed: () => void;
+  onDuplicate: (rowId: string) => void;
+  onInsertAbove: (rowId: string) => void;
+  onMove: (rowId: string, targetId: string, after: boolean) => void;
   onDelete: (rowId: string) => void;
   onHover: (rowId: string | null) => void;
   onToast: (msg: string) => void;
@@ -72,6 +89,7 @@ function formatSliderNum(v: number): string {
 
 export function RowCard({
   row,
+  tableScroll,
   rows,
   results,
   result,
@@ -85,6 +103,10 @@ export function RowCard({
   playSpeed,
   inSheet = false,
   isPaired = false,
+  revealRef,
+  selected = false,
+  indent = 0,
+  onSelect,
   onEdit,
   onUpdateExpr,
   onUpdateRow,
@@ -92,12 +114,22 @@ export function RowCard({
   onSliderDrag,
   onTogglePlay,
   onCycleSpeed,
+  onDuplicate,
+  onInsertAbove,
+  onMove,
   onDelete,
   onHover,
   onToast,
 }: RowCardProps) {
   const [copiedText, setCopiedText] = useState<string | null>(null);
-  const [editingBounds, setEditingBounds] = useState(false);
+  const [editingBounds, setEditingBounds] = useState<'min' | 'max' | null>(null);
+  const boundsOpener = useRef<HTMLButtonElement>(null);
+  const tableViewport = useCallback((node: HTMLDivElement | null) => {
+    const saved = tableScroll.get(row.id);
+    if (node && saved) node.scrollTo(saved);
+  }, [row.id, tableScroll]);
+  const boundsId = useId();
+  const distErrorId = useId();
   const lockedRangeRef = useRef<SliderRange | null>(null);
   const [, setDragging] = useState(false);
 
@@ -106,17 +138,24 @@ export function RowCard({
   const answerText = useMemo(() => {
     if (!result || result.error) return null;
     if (result.distProb !== undefined) return plainValue(result.distProb, display, true);
-    if (result.value !== undefined) return plainValue(result.value, display, result.prob, result.precise);
+    const v = result.value;
+    if (v !== undefined) {
+      const format = typeof v === 'number' || v.t === 'record' ? plainValue : formatValue;
+      return format(v, display, result.prob, result.precise);
+    }
     return null;
   }, [result, display]);
   const showFigureToggle = hasInlineFigure(row, result, isPaired);
   const figView = row.kind === 'expr' ? viewOf(row) : 'figure';
   const renderFigure = showFigureToggle && figView === 'figure' && !isEditing;
   const hideInlineAnswer = renderFigure && isQuietFigure(row, rows, results, settings, result, isPaired);
+  const source = row.kind === 'expr' ? row.text : '';
+  const inlineLimit = inSheet && (renderFigure || source.length > 18) ? 10 : 16;
   const stackAnswer =
     answerText !== null &&
-    !renderFigure &&
-    (answerText.includes('\n') || answerText.length > 16);
+    !hideInlineAnswer &&
+    (!renderFigure || inSheet) &&
+    (answerText.includes('\n') || answerText.length > inlineLimit);
 
   const errorText = useMemo(() => {
     if (!result?.error || row.kind !== 'expr') return null;
@@ -138,22 +177,73 @@ export function RowCard({
     return unfoldSteps(row.text, { rows, settings, id: row.id, results });
   }, [row, rows, settings, results]);
 
-  const copyTarget = answerText ?? (row.kind === 'expr' ? row.text : '');
-  // The check shows only while the copied text is still what the row displays.
-  const copied = copiedText !== null && copiedText === copyTarget;
+  const copyValue = copyableValue(result, source);
+  const canCopy = Boolean(copyValue || source.trim());
+  const copyLabel = copyValue ? 'Copy answer' : 'Copy expression';
+  const textToCopy = () => copyValue?.() ?? source;
+  // The check clears when the answer changes.
+  const copied = copiedText !== null && copiedText === textToCopy();
 
   const copyAnswer = async () => {
-    const text = copyTarget;
+    const text = textToCopy();
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedText(text);
-      onToast(`Copied ${text}`);
-    } catch {
+    if (!(await copyText(text))) {
       onToast('Clipboard unavailable');
+      return;
     }
+    setCopiedText(text);
+    onToast(`Copied ${text.length > 32 ? text.slice(0, 32) + '…' : text}`);
   };
 
+  const tableField = useRef<symbol | undefined>(undefined);
+  const startTableField = () => { tableField.current = Symbol(); };
+  const at = rows.findIndex((r) => r.id === row.id);
+  const canDrag = !inSheet && rows.length > 1;
+  const dropTarget = useRef<{ card: HTMLElement; after: boolean } | null>(null);
+  const clearDrop = () => {
+    if (dropTarget.current) delete dropTarget.current.card.dataset.rowDrop;
+    dropTarget.current = null;
+  };
+  const markDrop = (e: PointerEvent<HTMLElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    clearDrop();
+    const card = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('article[data-row-id]');
+    if (!card || card.dataset.rowId === row.id) return;
+    const { top, height } = card.getBoundingClientRect();
+    const after = e.clientY >= top + height / 2;
+    card.dataset.rowDrop = after ? 'after' : 'before';
+    dropTarget.current = { card, after };
+  };
+  const finishDrop = () => {
+    const target = dropTarget.current;
+    clearDrop();
+    if (target?.card.dataset.rowId) onMove(row.id, target.card.dataset.rowId, target.after);
+  };
+  const rowMenu = (extra: React.ComponentProps<typeof Menu>['items'] = []) => (
+    <span className="print-controls inline-flex">
+      {canDrag && (
+        <span aria-hidden="true" title="Drag to reorder" className="grid size-6.5 touch-none select-none cursor-grab place-items-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)]"
+          onPointerDown={(e) => { if (e.button === 0 && e.isPrimary) e.currentTarget.setPointerCapture(e.pointerId); }}
+          onPointerMove={markDrop}
+          onPointerUp={finishDrop}
+          onLostPointerCapture={clearDrop}>
+          <GripVertical className="pointer-events-none size-3.5" />
+        </span>
+      )}
+      <Menu
+        aria-label="Line options"
+        triggerClassName={cn('inline-flex items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer', inSheet ? 'ph-act ph-act-menu' : 'size-6.5')}
+        trigger={<MoreHorizontal className="size-4" />}
+        items={[
+          { label: 'Insert line above', onSelect: () => onInsertAbove(row.id) },
+          { label: 'Move up', disabled: at <= 0, onSelect: () => onMove(row.id, rows[at - 1].id, false) },
+          { label: 'Move down', disabled: at >= rows.length - 1, onSelect: () => onMove(row.id, rows[at + 1].id, true) },
+          ...(!inSheet || row.kind === 'table' ? [{ label: 'Duplicate', onSelect: () => onDuplicate(row.id) }] : []),
+          ...extra,
+        ]}
+      />
+    </span>
+  );
   if (row.kind === 'table') {
     const rowCount = Math.max(1, ...row.columns.map((c) => c.cells.length));
     const updateCell = (colIdx: number, rIdx: number, val: string) => {
@@ -164,16 +254,25 @@ export function RowCard({
         cells[rIdx] = val;
         return { ...c, cells };
       });
-      onUpdateRow(row.id, { columns });
+      onUpdateRow(row.id, { columns }, tableField.current);
     };
     const updateColName = (colIdx: number, header: string) => {
       const columns = row.columns.map((c, ci) => (ci === colIdx ? { ...c, header } : c));
-      onUpdateRow(row.id, { columns });
+      onUpdateRow(row.id, { columns }, tableField.current);
     };
     const addRow = () => {
       onUpdateRow(row.id, { columns: row.columns.map((c) => ({ ...c, cells: [...c.cells, ''] })) });
     };
     const tableColumns = result?.table?.columns;
+    const exportCsv = () => {
+      try {
+        const csv = tableAsCsv(row, result);
+        downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `slopculator-table-${fileDate(true)}.csv`);
+        onToast('Exported table CSV');
+      } catch {
+        onToast('Could not download table CSV');
+      }
+    };
     const tableNotes = [
       ...(result?.table?.ev !== undefined ? [{ text: `E(X) = ${formatNumber(result.table.ev, display)}`, error: false }] : []),
       ...(tableColumns ?? []).flatMap((c) => [
@@ -189,31 +288,58 @@ export function RowCard({
 
     return (
       <article
-        className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3"
+        ref={revealRef}
+        data-row-id={row.id}
+        data-kind="table"
+        data-span=""
+        className={cn(
+          'scroll-my-2 rounded-xl border p-3',
+          inSheet ? 'ph-block border-[var(--border)] bg-[var(--surface)]' : 'surface-glass',
+        )}
         onMouseEnter={() => onHover(row.id)}
         onMouseLeave={() => onHover(null)}
       >
-        <div className="mb-2 flex items-center gap-2">
+        <div className="mb-2 flex flex-wrap items-center gap-1.5">
           {result?.graph.length
             ? <PlotDot color={color} hidden={Boolean(row.hidden)} onToggle={() => onUpdateRow(row.id, { hidden: row.hidden ? undefined : true })} />
             : <span className="size-2 rounded-full" style={{ background: color }} />}
           <span className="flex-1 text-[12.5px] font-semibold">Data Table</span>
-          <Button size="sm" onClick={addRow}>+ Row</Button>
-          <Button size="sm" onClick={addCol}>+ Col</Button>
-          <Button variant="destructive" size="icon-sm" aria-label="Delete table" onClick={() => onDelete(row.id)}>
-            <Trash2 className="size-3.5" />
-          </Button>
+          <Button className="print-controls" size="sm" onClick={addRow}>+ Row</Button>
+          <Button className="print-controls" size="sm" onClick={addCol}>+ Col</Button>
+          {rowMenu(inSheet ? [
+            { label: 'Export table as CSV', onSelect: exportCsv },
+            { label: 'Delete table', onSelect: () => onDelete(row.id), destructive: true },
+          ] : [])}
+          {!inSheet && (
+            <>
+              <Button className="print-controls" size="icon-sm" aria-label="Export table as CSV" title="Export table as CSV" onClick={exportCsv}>
+                <Download className="size-3.5" />
+              </Button>
+              <Button className="print-controls" variant="destructive" size="icon-sm" aria-label="Delete table" onClick={() => onDelete(row.id)}>
+                <Trash2 className="size-3.5" />
+              </Button>
+            </>
+          )}
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse font-mono text-[12.5px]">
-            <thead>
+        <div
+          ref={tableViewport}
+          role="region"
+          aria-label="Data table cells"
+          tabIndex={0}
+          className="table-cells scroll-area max-h-[min(22rem,48dvh)] overflow-auto overscroll-contain scroll-pt-8 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--ring)]"
+          onScroll={(e) => tableScroll.set(row.id, { top: e.currentTarget.scrollTop, left: e.currentTarget.scrollLeft })}
+        >
+          <table className="w-full border-separate border-spacing-0 border-l border-[var(--border)] font-mono text-[12.5px]">
+            <thead className="sticky top-0 z-10">
               <tr>
                 {row.columns.map((col, ci) => (
-                  <th key={ci} className="border border-[var(--border)] bg-[var(--well)] p-0">
+                  <th key={ci} scope="col" data-print-cell={col.header} className="min-w-32 border-y border-r border-[var(--border)] bg-[var(--surface)] p-0">
                     <input
                       className="w-full bg-transparent px-2 py-1.5 font-semibold text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
                       value={col.header}
                       aria-label={`Column ${ci + 1} name`}
+                      title={col.header || undefined}
+                      onFocus={startTableField}
                       onChange={(e) => updateColName(ci, e.target.value)}
                     />
                   </th>
@@ -227,9 +353,9 @@ export function RowCard({
                     // A column headed by a formula shows what the engine worked out, which is what the graph plots.
                     const worked = tableColumns?.[ci]?.computed ? tableColumns[ci].values[ri] : undefined;
                     return (
-                      <td key={ci} className="border border-[var(--border)] p-0">
+                      <td key={ci} data-print-cell={tableColumns?.[ci]?.computed ? undefined : col.cells[ri] ?? ''} className="border-b border-r border-[var(--border)] p-0">
                         {tableColumns?.[ci]?.computed ? (
-                          <output className="block px-2 py-1.5 text-[var(--muted-foreground)]" aria-label={`${col.header} row ${ri + 1}`}>
+                          <output aria-live="off" className="block px-2 py-1.5 text-[var(--muted-foreground)]" aria-label={`${col.header} row ${ri + 1}`}>
                             {worked == null ? '\u00a0' : formatNumber(worked, display)}
                           </output>
                         ) : (
@@ -237,6 +363,7 @@ export function RowCard({
                             className="w-full bg-transparent px-2 py-1.5 text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
                             value={col.cells[ri] ?? ''}
                             aria-label={`${col.header} row ${ri + 1}`}
+                            onFocus={startTableField}
                             onChange={(e) => updateCell(ci, ri, e.target.value)}
                           />
                         )}
@@ -252,7 +379,7 @@ export function RowCard({
                   {row.columns.map((_, ci) => {
                     const sum = tableColumns[ci]?.sum;
                     return (
-                      <td key={ci} className="border border-[var(--border)] bg-[var(--well)] px-2 py-1 text-[var(--muted-foreground)]">
+                      <td key={ci} className="border-b border-r border-[var(--border)] bg-[var(--well)] px-2 py-1 text-[var(--muted-foreground)]">
                         {sum === undefined ? '' : `Σ ${formatNumber(sum, display)}`}
                       </td>
                     );
@@ -264,8 +391,8 @@ export function RowCard({
         </div>
         {tableNotes.length > 0 && (
           <div className="mt-2 flex flex-col gap-1 text-[12px]">
-            {tableNotes.map((note) => (
-              <span key={note.text} className={note.error ? 'text-[var(--destructive)]' : 'text-[var(--muted-foreground)]'}>{note.text}</span>
+            {tableNotes.map((note, index) => (
+              <span key={`${index}:${note.text}`} className={cn('[overflow-wrap:anywhere]', note.error ? 'text-[var(--destructive)]' : 'text-[var(--muted-foreground)]')}>{note.text}</span>
             ))}
           </div>
         )}
@@ -275,19 +402,15 @@ export function RowCard({
 
   if (result?.heading !== undefined) {
     return (
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => onEdit(row.id)}
-        onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onEdit(row.id); } }}
-        className="group flex items-center justify-between px-1 pt-2.5 pb-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--muted-foreground)] cursor-pointer"
-      >
-        <span>{result.heading}</span>
+      <div className="group flex items-center justify-between px-1 pt-2.5 pb-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--muted-foreground)]">
+        <button type="button" onClick={() => onEdit(row.id)} className="min-w-0 cursor-pointer text-left uppercase tracking-[inherit] [overflow-wrap:anywhere]">
+          {result.heading}
+        </button>
         <button
           type="button"
           aria-label="Delete heading"
-          onClick={(e) => { e.stopPropagation(); onDelete(row.id); }}
-          className="rounded-md p-1 text-[var(--muted-foreground)] opacity-0 hover:bg-[var(--muted)] hover:text-[var(--destructive)] group-hover:opacity-100 cursor-pointer"
+          onClick={() => onDelete(row.id)}
+          className="shrink-0 rounded-md p-1 text-[var(--muted-foreground)] opacity-0 hover:bg-[var(--muted)] hover:text-[var(--destructive)] group-hover:opacity-100 group-focus-within:opacity-100 cursor-pointer"
         >
           <Trash2 className="size-3.5" />
         </button>
@@ -310,18 +433,42 @@ export function RowCard({
     lockedRangeRef.current = null;
     setDragging(false);
   };
+  const updateBound = (bound: keyof SliderRange, input: HTMLInputElement) => {
+    if (!sliderRange) return;
+    const value = input.valueAsNumber;
+    const valid = Number.isFinite(value) && (bound === 'min' ? value < sliderRange.max
+      : bound === 'max' ? value > sliderRange.min : value > 0);
+    if (!valid) {
+      input.value = String(sliderRange[bound]);
+      return;
+    }
+    if (value === sliderRange[bound]) return;
+    unlockRange();
+    onUpdateRow(row.id, { slider: { ...sliderRange, [bound]: value } });
+  };
 
   const isPlotted = Boolean(result?.graph.length);
+  const toggleSteps = () => onUpdateRow(row.id, { open: row.open ? undefined : true });
+  /** A tap on the line: a wide window opens it in the composer, a phone picks it and shows its bar. */
+  const open = () => {
+    if (inSheet && onSelect) onSelect(selected ? null : row.id);
+    else onEdit(row.id);
+  };
 
   return (
     <article
+      ref={revealRef}
       data-row-id={row.id}
+      data-kind={sliderInfo ? 'slider' : isPlotted ? 'curve' : 'line'}
+      data-selected={selected || isEditing ? '' : undefined}
+      data-span={renderFigure || unfolded || stackAnswer ? '' : undefined}
+      style={inSheet && indent ? { '--row-indent': `${indent}px` } as React.CSSProperties : undefined}
       onMouseEnter={() => onHover(row.id)}
       onMouseLeave={() => onHover(null)}
       className={cn(
-        'group rounded-xl border transition-colors',
+        'row-card group relative scroll-my-2 rounded-xl border transition-colors',
         inSheet
-          ? 'border-[var(--border)] bg-[var(--surface)]'
+          ? 'ph-block border-[var(--border)] bg-[var(--surface)]'
           : 'surface-glass',
         'hover:bg-[var(--surface-hover)]',
         isEditing && 'border-[var(--accent)] ring-2 ring-[color-mix(in_srgb,var(--accent)_22%,transparent)]',
@@ -331,15 +478,19 @@ export function RowCard({
       <div
         role="button"
         tabIndex={0}
-        onClick={() => onEdit(row.id)}
-        onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onEdit(row.id); } }}
-        className="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)] cursor-pointer"
+        onClick={open}
+        onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } }}
+        className="row-main flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)] cursor-pointer"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          {isPlotted ? (
+        <div className="row-left flex min-w-0 flex-1 items-center gap-2.5">
+          {inSheet ? (
+            // The phone app marks a curve with a bar of its colour down the line's left edge.
+            isPlotted && <span className="ph-bar" style={{ background: row.hidden ? undefined : color }} />
+          ) : isPlotted ? (
             <PlotDot color={color} hidden={Boolean(row.hidden)} onToggle={() => onUpdateRow(row.id, { hidden: row.hidden ? undefined : true })} />
           ) : (
-            <span className="size-2 shrink-0 rounded-full bg-[var(--well)]" style={{ background: sliderInfo ? color : undefined }} />
+            // A line that is neither plotted nor a slider has nothing to show here; the gap keeps the lines in one column.
+            <span className="size-2 shrink-0 rounded-full" style={{ background: sliderInfo ? color : undefined }} />
           )}
           {result?.lineName && (
             <span className="shrink-0 rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--muted-foreground)]">
@@ -348,12 +499,13 @@ export function RowCard({
           )}
           <div className="flex min-w-0 flex-col gap-1">
             <MathView src={row.text} names={names} />
-            {deps.length > 0 && (
+            {deps.length > 0 && !inSheet && (
               <div className="flex flex-wrap gap-1" aria-label="Reads variables">
                 {deps.map((d) => (
                   <span
                     key={d}
-                    className="rounded-md border border-[var(--border)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]"
+                    title={d}
+                    className="max-w-full truncate rounded-md border border-[var(--border)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]"
                   >
                     ← {d}
                   </span>
@@ -363,105 +515,138 @@ export function RowCard({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          {answerText !== null && !stackAnswer && !hideInlineAnswer && (
+        <div className="row-right flex shrink-0 items-center gap-2">
+          {/* A slider's line already says its value, so on a phone its answer isn't said twice. */}
+          {answerText !== null && !stackAnswer && !hideInlineAnswer && !(inSheet && sliderInfo) && inSheet && (
+            <span className="ph-eq" aria-hidden="true">=</span>
+          )}
+          {answerText !== null && !stackAnswer && !hideInlineAnswer && !(inSheet && sliderInfo) && (
             <span
               title={answerText}
-              className="max-w-[165px] truncate font-mono text-[15px] font-semibold tracking-[-0.02em] tabular-nums text-[var(--foreground)]"
+              className="row-answer max-w-[165px] truncate font-mono text-[15px] font-semibold tracking-[-0.02em] tabular-nums text-[var(--foreground)] pointer-coarse:text-[17px]"
             >
               {answerText}
             </span>
           )}
-          {answerText === null && isPlotted && !result?.error && (
-            <span
-              className="rounded-md border border-[var(--border)] bg-[var(--well)] px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em]"
-              style={{ color: row.hidden ? undefined : color }}
-            >
-              {row.hidden ? 'Hidden' : 'Plotted'}
+          {/* A curve on the graph says so with its dot; only one taken off the graph needs the word. */}
+          {answerText === null && isPlotted && !result?.error && row.hidden && (
+            <span className="rounded-md border border-[var(--border)] bg-[var(--well)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--muted-foreground)]">
+              Hidden
             </span>
           )}
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={cn(
-              'flex items-center gap-0.5 transition-opacity',
-              inSheet || showFigureToggle ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-              isEditing && 'opacity-100',
-            )}
-          >
-            {showFigureToggle && (
-              <div
-                role="group"
-                aria-label="Show figure or numbers"
-                className="mr-1 inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--well)] p-0.5"
-              >
-                {VIEW_OPTIONS.map((opt) => {
-                  const active = figView === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      title={opt.label}
-                      aria-label={opt.label}
-                      aria-pressed={active}
-                      onClick={() => onUpdateRow(row.id, { view: opt.value === 'numbers' ? 'numbers' : undefined })}
-                      className={cn(
-                        'inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-[11px] font-semibold transition-colors cursor-pointer',
-                        active
-                          ? 'bg-[var(--control-active)] text-[var(--foreground)] shadow-xs'
-                          : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
-                      )}
-                    >
-                      {opt.glyph}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {showStepsBtn && (
-              <button
-                type="button"
-                title="Show working steps"
-                aria-label="Toggle steps"
-                aria-pressed={Boolean(row.open)}
-                onClick={() => onUpdateRow(row.id, { open: row.open ? undefined : true })}
-                className={cn(
-                  'inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer',
-                  row.open && 'bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] text-[var(--accent)]',
-                )}
-              >
-                <ListTree className="size-3.5" />
-              </button>
-            )}
-            {answerText && (
-              <button
-                type="button"
-                title="Copy answer"
-                aria-label="Copy answer"
-                onClick={() => { void copyAnswer(); }}
-                onBlur={() => setCopiedText(null)}
-                onMouseLeave={() => setCopiedText(null)}
-                className="inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
-              >
-                {copied ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
-              </button>
-            )}
-            <button
-              type="button"
-              title="Delete line"
-              aria-label="Delete line"
-              onClick={() => onDelete(row.id)}
-              className="inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[color-mix(in_srgb,var(--destructive)_14%,transparent)] hover:text-[var(--destructive)] cursor-pointer"
+          {showFigureToggle && (
+            <div
+              role="group"
+              aria-label="Show figure or numbers"
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--well)] p-0.5"
             >
-              <Trash2 className="size-3.5" />
-            </button>
-          </div>
+              {VIEW_OPTIONS.map((opt) => {
+                const active = figView === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    title={opt.label}
+                    aria-label={opt.label}
+                    aria-pressed={active}
+                    onClick={() => onUpdateRow(row.id, { view: opt.value === 'numbers' ? 'numbers' : undefined })}
+                    className={cn(
+                      'inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-[11px] font-semibold transition-colors cursor-pointer pointer-coarse:h-8 pointer-coarse:min-w-8 pointer-coarse:text-[13px]',
+                      active
+                        ? 'bg-[var(--control-active)] text-[var(--foreground)] shadow-xs'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
+                    )}
+                  >
+                    {opt.glyph}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
+
+      {/*
+        What can be done to the line. A wide window shows it on the card's top edge while the pointer is over the card,
+        so the answer keeps the card's right edge. A phone has no pointer to hover with: the line being edited shows
+        them as words under it.
+      */}
+      {!inSheet && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={cn(
+            // It rides the top edge, clear of the answer under it.
+            'row-actions surface-glass absolute -top-[19px] right-2 z-10 flex items-center gap-0.5 rounded-lg p-0.5 pointer-events-none opacity-0 transition-opacity duration-100 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
+            isEditing && 'pointer-events-auto opacity-100',
+          )}
+        >
+          {showStepsBtn && (
+            <button
+              type="button"
+              title="Show working steps"
+              aria-label="Toggle steps"
+              aria-pressed={Boolean(row.open)}
+              onClick={toggleSteps}
+              className={cn(
+                'inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer',
+                row.open && 'bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] text-[var(--accent-ink)]',
+              )}
+            >
+              <ListTree className="size-3.5" />
+            </button>
+          )}
+          {canCopy && (
+            <button
+              type="button"
+              title={copyLabel}
+              aria-label={copyLabel}
+              onClick={() => { void copyAnswer(); }}
+              onBlur={() => setCopiedText(null)}
+              onMouseLeave={() => setCopiedText(null)}
+              className="inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+            >
+              {copied ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
+            </button>
+          )}
+          <button
+            type="button"
+            title="Delete line"
+            aria-label="Delete line"
+            onClick={() => onDelete(row.id)}
+            className="inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[color-mix(in_srgb,var(--destructive)_14%,transparent)] hover:text-[var(--destructive)] cursor-pointer"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+          {rowMenu()}
+        </div>
+      )}
+      {inSheet && selected && !isEditing && (
+        <div className="ph-actions" role="toolbar" aria-label="Line actions" onClick={(e) => e.stopPropagation()}>
+          <button type="button" className="ph-act ph-act-main" onClick={() => onEdit(row.id)}>Edit</button>
+          {canCopy && (
+            <button type="button" className="ph-act" aria-label={copied ? 'Copied' : copyLabel} onClick={() => { void copyAnswer(); }} onBlur={() => setCopiedText(null)}>
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          )}
+          <button type="button" className="ph-act" onClick={() => onDuplicate(row.id)}>Duplicate</button>
+          {showStepsBtn && (
+            <button type="button" className="ph-act" aria-pressed={Boolean(row.open)} onClick={toggleSteps}>Steps</button>
+          )}
+          {isPlotted && (
+            <button type="button" className="ph-act" onClick={() => onUpdateRow(row.id, { hidden: row.hidden ? undefined : true })}>
+              {row.hidden ? 'Show' : 'Hide'}
+            </button>
+          )}
+          {rowMenu()}
+          <button type="button" className="ph-act ph-act-del" onClick={() => onDelete(row.id)}>Delete</button>
+        </div>
+      )}
 
       {answerText !== null && stackAnswer && (
         <div
           onClick={() => onEdit(row.id)}
-          className="cursor-pointer border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--well)_65%,transparent)] px-3.5 py-2 font-mono text-[12.5px] leading-relaxed font-semibold tabular-nums text-[var(--foreground)] break-all whitespace-pre-wrap"
+          className="row-strip cursor-pointer border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--well)_65%,transparent)] px-3.5 py-2 font-mono text-[12.5px] leading-relaxed font-semibold tabular-nums text-[var(--foreground)] [overflow-wrap:anywhere] whitespace-pre-wrap"
         >
           {answerText}
         </div>
@@ -482,10 +667,11 @@ export function RowCard({
       {/* Inline Base UI Slider for variable rows */}
       {sliderInfo && sliderRange && (
         <div
-          className="flex items-center gap-2 border-t border-[var(--border)] px-3.5 py-2"
+          className="row-slider flex items-center gap-2 border-t border-[var(--border)] px-3.5 py-2"
         >
           <Button
             size="icon-sm"
+            className="row-s-play"
             aria-label={playing ? `Pause ${sliderInfo.name}` : `Play ${sliderInfo.name}`}
             onClick={() => onTogglePlay(row.id, sliderRange)}
           >
@@ -496,21 +682,27 @@ export function RowCard({
               type="button"
               onClick={onCycleSpeed}
               title="Animation speed"
-              className="rounded-md border border-[var(--border)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--foreground)] cursor-pointer"
+              className="row-s-speed rounded-md border border-[var(--border)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--foreground)] cursor-pointer"
             >
               {playSpeed}×
             </button>
           )}
           <button
             type="button"
-            onClick={() => setEditingBounds((b) => !b)}
-            title="Edit slider bounds"
-            className="min-w-[30px] rounded px-1 py-0.5 text-center font-mono text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+            onClick={(e) => {
+              boundsOpener.current = e.currentTarget;
+              setEditingBounds(editingBounds ? null : 'min');
+            }}
+            aria-label={`${formatSliderNum(sliderRange.min)}, edit slider minimum`}
+            aria-expanded={Boolean(editingBounds)}
+            aria-controls={editingBounds ? boundsId : undefined}
+            title="Edit slider minimum"
+            className="row-s-end min-w-[30px] rounded px-1 py-0.5 text-center font-mono text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
           >
             {formatSliderNum(sliderRange.min)}
           </button>
           <div
-            className="min-w-0 flex-1"
+            className="row-s-track min-w-0 flex-1"
             onPointerDownCapture={lockRange}
             onKeyDownCapture={lockRange}
             onBlur={unlockRange}
@@ -527,9 +719,15 @@ export function RowCard({
           </div>
           <button
             type="button"
-            onClick={() => setEditingBounds((b) => !b)}
-            title="Edit slider bounds"
-            className="min-w-[30px] rounded px-1 py-0.5 text-center font-mono text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+            onClick={(e) => {
+              boundsOpener.current = e.currentTarget;
+              setEditingBounds(editingBounds ? null : 'max');
+            }}
+            aria-label={`${formatSliderNum(sliderRange.max)}, edit slider maximum`}
+            aria-expanded={Boolean(editingBounds)}
+            aria-controls={editingBounds ? boundsId : undefined}
+            title="Edit slider maximum"
+            className="row-s-end min-w-[30px] rounded px-1 py-0.5 text-center font-mono text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
           >
             {formatSliderNum(sliderRange.max)}
           </button>
@@ -537,35 +735,34 @@ export function RowCard({
       )}
 
       {sliderInfo && sliderRange && editingBounds && (
-        <div className="flex flex-wrap gap-3 border-t border-[var(--border)] px-3.5 py-2 text-[11.5px] text-[var(--muted-foreground)]">
+        <div id={boundsId} data-slider-bounds onKeyDown={(e) => {
+          if (e.key !== 'Escape' && e.key !== 'Enter') return;
+          e.preventDefault();
+          if (e.key === 'Escape' && e.target instanceof HTMLInputElement) e.target.value = e.target.defaultValue;
+          // Focusing the opener commits the current field through its blur handler.
+          boundsOpener.current?.focus();
+          setEditingBounds(null);
+        }} className="print-controls flex flex-wrap gap-3 border-t border-[var(--border)] px-3.5 py-2 text-[11.5px] text-[var(--muted-foreground)]">
           <label className="flex items-center gap-1.5">
             <span>Min</span>
             <input
               type="number"
+              step="any"
+              autoFocus={editingBounds === 'min'}
               defaultValue={sliderRange.min}
-              className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus:border-[var(--accent)]"
-              onBlur={(e) => {
-                const min = Number(e.target.value);
-                if (Number.isFinite(min) && min < sliderRange.max) {
-                  unlockRange();
-                  onUpdateRow(row.id, { slider: { ...sliderRange, min } });
-                }
-              }}
+              className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              onBlur={(e) => updateBound('min', e.currentTarget)}
             />
           </label>
           <label className="flex items-center gap-1.5">
             <span>Max</span>
             <input
               type="number"
+              step="any"
+              autoFocus={editingBounds === 'max'}
               defaultValue={sliderRange.max}
-              className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus:border-[var(--accent)]"
-              onBlur={(e) => {
-                const max = Number(e.target.value);
-                if (Number.isFinite(max) && max > sliderRange.min) {
-                  unlockRange();
-                  onUpdateRow(row.id, { slider: { ...sliderRange, max } });
-                }
-              }}
+              className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              onBlur={(e) => updateBound('max', e.currentTarget)}
             />
           </label>
           <label className="flex items-center gap-1.5">
@@ -574,14 +771,8 @@ export function RowCard({
               type="number"
               step="any"
               defaultValue={sliderRange.step}
-              className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus:border-[var(--accent)]"
-              onBlur={(e) => {
-                const step = Number(e.target.value);
-                if (Number.isFinite(step) && step > 0) {
-                  unlockRange();
-                  onUpdateRow(row.id, { slider: { ...sliderRange, step } });
-                }
-              }}
+              className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              onBlur={(e) => updateBound('step', e.currentTarget)}
             />
           </label>
         </div>
@@ -589,7 +780,7 @@ export function RowCard({
 
       {result?.value !== undefined && isDist(result.value) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] px-3.5 py-2 text-[12px] text-[var(--muted-foreground)]">
-          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <label className="print-controls inline-flex items-center gap-1.5 cursor-pointer">
             <input
               type="checkbox"
               checked={Boolean(row.dist?.cdf)}
@@ -608,6 +799,8 @@ export function RowCard({
                 placeholder="-∞"
                 value={row.dist.min}
                 aria-label="Lower bound"
+                aria-invalid={Boolean(result.distError)}
+                aria-describedby={result.distError ? distErrorId : undefined}
                 onChange={(e) => onUpdateRow(row.id, { dist: { ...row.dist!, min: e.target.value } })}
               />
               <span>≤ X ≤</span>
@@ -616,20 +809,23 @@ export function RowCard({
                 placeholder="∞"
                 value={row.dist.max}
                 aria-label="Upper bound"
+                aria-invalid={Boolean(result.distError)}
+                aria-describedby={result.distError ? distErrorId : undefined}
                 onChange={(e) => onUpdateRow(row.id, { dist: { ...row.dist!, max: e.target.value } })}
               />
             </div>
           )}
+          <span id={distErrorId} role="status" className={result.distError ? 'basis-full text-[var(--destructive)]' : 'sr-only'}>{result.distError}</span>
         </div>
       )}
 
       {errorText && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-[color-mix(in_srgb,var(--destructive)_25%,transparent)] bg-[color-mix(in_srgb,var(--destructive)_10%,transparent)] px-3.5 py-2">
-          <span className="text-[12px] text-[var(--destructive)]">{errorText}</span>
+          <span className="min-w-0 text-[12px] text-[var(--destructive)] [overflow-wrap:anywhere]">{errorText}</span>
           {fixes.length > 0 && (
-            <div className="flex gap-1.5">
+            <div className="flex max-w-full min-w-0 flex-wrap gap-1.5">
               {fixes.map((fix, fi) => (
-                <Button key={fi} size="sm" onClick={() => onUpdateExpr(row.id, fix.text, fix.label)}>
+                <Button key={fi} size="sm" className="h-auto max-w-full whitespace-normal py-1 text-left [overflow-wrap:anywhere]" title={fix.title} onClick={() => onUpdateExpr(row.id, fix.text, fix.label)}>
                   {fix.label}
                 </Button>
               ))}
@@ -661,10 +857,10 @@ export function RowCard({
           </div>
           <div className="flex flex-col gap-1">
             {unfolded.steps.map((s) => (
-              <div key={s.id} className="flex items-baseline gap-2 text-[13px]">
+              <div key={s.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
                 <MathView src={s.text} names={names} />
                 <span className="text-[var(--muted-foreground)]">=</span>
-                <span className="font-mono text-[12.5px] font-semibold text-[var(--accent)]">
+                <span className="min-w-0 [overflow-wrap:anywhere] font-mono text-[12.5px] font-semibold text-[var(--accent-ink)]">
                   {stepAnswer(s, display)}
                 </span>
               </div>

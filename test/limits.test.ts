@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { run } from './sheet';
 import { cleanSettings, evaluateDocument } from '../src/engine/document';
 import { plainNumber } from '../src/engine/format';
+import { readError } from '../src/engine/errors';
 import { roundTo } from '../src/engine/numeric';
 
 const one = (line: string) => run([line]).lines[0];
@@ -64,7 +65,8 @@ describe('work that used to hang or run out of memory', () => {
     expect(run(['g(M) = augment(M, M)', nest(22)]).lines[1].error).toMatch(/million entries/);
     expect(one('roots(seq(1, n, 1, 3000))').error).toMatch(/degree 500/);
     expect(one('binompdf(10^9, 0.5)').error).toMatch(/up to n = 100000/);
-    expect(one('binomcdf(10^15, 0.5, 10^15)').error).toMatch(/10 million terms/);
+    expect(one('binomcdf(10^15, 0.5, 10^15)').value).toBe(1);
+    expect(one('binomcdf(10^15, 0.5, 5 * 10^14)').error).toMatch(/10 million terms/);
   });
   it('stops nCr and nPr as soon as they overflow', () => {
     expect(one('nCr(10^12, 5*10^11)').error).toMatch(/too large/);
@@ -76,8 +78,8 @@ describe('work that used to hang or run out of memory', () => {
   });
   it('keeps the recursion limit after it trips', () => {
     // The guard reset its count to 0 while 200 calls were still unwinding, so each trip lowered the limit.
-    const res = run(['f(x) = f(x)', ...Array.from({ length: 40 }, () => 'f(1)')]).lines.slice(1);
-    for (const r of res) expect(r.error).toMatch(/calls itself too deeply/);
+    const res = run(['f(n) = {n < 1: 1, f(n + 1)}', ...Array.from({ length: 40 }, () => 'f(1)')]).lines.slice(1);
+    for (const r of res) expect(readError(r.error ?? '')).toEqual({ k: 'functionDepth' });
   });
 });
 

@@ -22,6 +22,7 @@ export const R2_PORT = 'R2';
 
 /** The functions of a list that read one of its ports: mean(data) and data.mean read x̄. */
 export const LIST_FNS: Readonly<Record<string, string>> = { mean: 'mean', avg: 'mean', average: 'mean', stdev: 's', sds: 's', sd_s: 's', median: 'median', len: 'n', length: 'n' };
+const listPort = (name: string): string | null => Object.hasOwn(LIST_FNS, name) ? LIST_FNS[name] : null;
 /** Fields a moist-air state answers to through a port: W in g/kg or grains reads the W port too. */
 const AIR_ALIAS: Readonly<Record<string, string>> = { g: 'W', gr: 'W' };
 
@@ -69,12 +70,12 @@ export function rowPorts(row: RowInput, result: RowResult | undefined): RowPorts
 
 /** The port a field read goes to (A.h, A.tdp, A.g, L.a), or null when the field has no port of its own. */
 function fieldPort(p: RowPorts, v: RecordV | null, field: string): string | null {
-  if (p.kind === 'list') return LIST_FNS[field] ?? null;
+  if (p.kind === 'list') return listPort(field);
   if (!v) return null;
   const row = v.rows.find((r) => r.key === field) ?? v.rows.find((r) => r.label === field) ?? v.rows.find((r) => r.key !== undefined && r.key.toLowerCase() === field.toLowerCase());
   const key = row ? (row.key ?? row.label) : null;
   if (!key) return null;
-  const port = p.kind === 'air' ? AIR_ALIAS[key] ?? key : key;
+  const port = p.kind === 'air' && Object.hasOwn(AIR_ALIAS, key) ? AIR_ALIAS[key] : key;
   return p.ports.includes(port) ? port : null;
 }
 
@@ -112,7 +113,7 @@ export function portReads(n: Node, definer: (name: string) => Definer | null, is
       const base = m.args[0].name;
       const d = definer(base);
       const p = d && rowPorts(d.row, d.result);
-      const port = p && (m.dot ? fieldPort(p, isRecord(d.result?.value) ? d.result!.value as RecordV : null, m.name) : p.kind === 'list' && !isSheetFunction(m.name) ? LIST_FNS[m.name] ?? null : null);
+      const port = p && (m.dot ? fieldPort(p, isRecord(d.result?.value) ? d.result!.value as RecordV : null, m.name) : p.kind === 'list' && !isSheetFunction(m.name) ? listPort(m.name) : null);
       if (m.dot && (port || !isSheetFunction(m.name))) fields.add(m.name);
       bump(mentions, base);
       if (port) add(base, port);

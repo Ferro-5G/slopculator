@@ -198,14 +198,15 @@ export function planFit(ast: Rel, row: number, env: Env, column: (name: string) 
     // The solve leaves rounding in the last few of a double's 16 digits: 0.15000000000000058 for 0.15, and 3e-15 for an
     // unknown the data puts at 0. Twelve digits is what an answer shows, and an unknown that moves no point is 0.
     // "Moves" is against how far the data itself ranges, so a small slope on a large baseline is kept.
-    const lefts = (sides(fit.params) ?? []).map(([a]) => a);
+    const here = sides(fit.params);
+    const lefts = (here ?? []).map(([a]) => a);
     // maxOf, not Math.max(...): spreading 200,000 points overflowed the call stack.
     const spread = lefts.length ? maxOf(lefts) - minOf(lefts) : 0;
     const big = spread > 0 ? spread : Math.max(maxOf(lefts.map(Math.abs)), 0);
     const theta = fit.params.map((x, j) => {
       const without = fit.params.slice();
       without[j] = 0;
-      const moved = sides(without), here = sides(fit.params);
+      const moved = sides(without);
       const none = moved && here && moved.every(([a, b], i) => Math.abs(a - b - (here[i][0] - here[i][1])) <= 1e-11 * big);
       return none ? 0 : Number(x.toPrecision(12));
     });

@@ -1,6 +1,6 @@
 {
   "name": "slopculator",
-  "version": "0.5.2-alpha",
+  "version": "0.6.0-alpha",
   "license": "MIT",
   "private": true,
   "description": "Keyboard-first calculator and grapher for the web",

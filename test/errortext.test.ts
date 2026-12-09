@@ -113,3 +113,16 @@ describe('what a screen reader hears (UX round 4)', () => {
     expect(spokenError('*100', 'Unexpected "*"', false, isUnit, otherUnit)).not.toContain('Unexpected');
   });
 });
+
+describe('short, actionable diagnostics', () => {
+  it.each([
+    ['(1+2', 'Missing )'],
+    ['1/0', 'Division by zero'],
+    ['convert(1, "xyz", "m")', 'Unknown unit "xyz". Check the unit symbol'],
+    ['normalcdf(0, 0, 1)', 'Use normleft(x, μ, σ) for one bound or normalcdf(a, b, μ, σ) for two'],
+    ['det([[1,2,3],[4,5,6]])', 'Determinant needs a square matrix. This one is 2×3'],
+    ['pdew(410, 40)', 'Enter the refrigerant first in quotes, like "R410A"'],
+  ])('gives a concise diagnostic for %s', (expression, message) => {
+    expect(shown(expression)).toBe(message);
+  });
+});

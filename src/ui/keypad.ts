@@ -9,6 +9,8 @@ export interface Key {
   /** Keep `title` for screen readers without showing it in the desktop hover hint strip. */
   quiet?: boolean;
   sub?: string;
+  /** Twice a key's width, with the gap between them: ⌫ at the pad's foot. */
+  wide?: boolean;
   /**
    * hero: the keys a bank exists for, listed first and drawn as plain function keys (enter is the one accent key;
    * see drawTone). red: AC, which clears every line, drawn with red text.
@@ -29,41 +31,50 @@ const name = (name: string, title: string, sub?: string): Key => ({ label: name,
 const d = (label: string): Key => ({ label, ins: label, tone: 'num' });
 const act = (label: string, action: Key['action'], title: string, sub?: string, quiet = false): Key => ({ label, action, title, ...(quiet ? { quiet } : {}), sub, tone: 'act' });
 
-/**
- * The number pad under the everyday row (x y π e % ans, ROW1 in thumbindex.ts): four rows of six for a right thumb,
- * digits in the middle and operators down the right edge. Enter lives on the composer, and the function tabs and AC
- * on the composer's top edge, so the pad holds only what types. Legends say × ÷ −; the keys type * / -, which is what
- * the line reads.
- */
-export const PAD: Key[][] = [
-  [act('←', 'left', 'Caret left', undefined, true), act('→', 'right', 'Caret right', undefined, true), d('7'), d('8'), d('9'), op('÷', '/', 'Divide', undefined, true)],
-  [op('xʸ', '^', 'Power', undefined, true), op('√', '√(¦)', 'Square root', undefined, true), d('4'), d('5'), d('6'), op('×', '*', 'Multiply', undefined, true)],
-  [op('(', '('), op(')', ')'), d('1'), d('2'), d('3'), op('−', '-', 'Subtract', undefined, true)],
-  // , and = type just themselves: the typeset line spaces them, and no space the app put in hides between them and
-  // the caret (a tap landed between the comma and an invisible space, and a fix could give a wrong answer).
-  [op(',', ','), op('=', '='), d('0'), d('.'), act('⌫', 'back', 'Hold to clear line'), op('+', '+', 'Add', undefined, true)],
-];
-
-/** For a left hand, each group keeps its order and the groups swap ends: operators down the left edge. */
-export function padRows(padLeft = false): Key[][] {
-  if (!padLeft) return PAD;
-  return PAD.map((r) => [r[5], r[2], r[3], r[4], r[0], r[1]]);
-}
-
-/** The one accent-filled key: on the phone apps' composer, and at the foot of the web's pad. */
+/** The one accent-filled key: on the phone apps' composer. */
 export const ENTER: Key = { label: 'ENTER', action: 'enter', tone: 'hero' };
-
 export const ANS: Key = { label: 'ans', ins: 'ans', title: 'Answer from the line above', tone: 'fn' };
 export const AC: Key = { label: 'AC', action: 'clearall', title: 'Clear all (Ctrl+Alt+Backspace)', tone: 'red' };
-/** ÷, on the pad's top row; on the web, at the end of the function tabs. */
-export const DIV: Key = PAD[0][5];
+/** ÷, at the head of the operators' column. */
+export const DIV: Key = op('÷', '/', 'Divide', undefined, true);
+
+// The pad's own letters and constants, which the Basic bank lists too.
+const X = op('x', 'x');
+const PI = op('π', 'π', 'Pi, 3.14159…');
+const E = op('e', 'e', "Euler's number, 2.71828…");
+const PERCENT = op('%', '%', 'Percent: 50% = 0.5');
+
 /**
- * The web's pad. ÷ goes up beside the function tabs, × − + each move up a row, and enter takes the corner under them,
- * where a number pad has it.
+ * The pad's top row, where a phone's own calculator keeps them: power and root, the brackets, percent, and ÷ at the
+ * head of the operators' column.
  */
-export function deskPadRows(padLeft = false): Key[][] {
-  const ops = [...PAD.slice(1).map((r) => r[5]), ENTER];
-  return PAD.map((r, i) => (padLeft ? [ops[i], r[2], r[3], r[4], r[0], r[1]] : [...r.slice(0, 5), ops[i]]));
+export const PAD_TOP: Key[] = [op('xʸ', '^', 'Power', undefined, true), op('√', '√(¦)', 'Square root', undefined, true), op('(', '('), op(')', ')'), PERCENT, DIV];
+
+/**
+ * The number pad under that row, for a right thumb: the digits in a block with × − + down their right edge, and each
+ * row's two left keys a pair (the constants; comma and equals; ans and x, the one letter every graph needs). The
+ * bottom row is the editing keys together: the caret's two, and a wide ⌫ in the corner the thumb rests on. There is
+ * no y: a line in x graphs without one. Enter lives on the composer, and the function tabs and AC on the composer's
+ * top edge, so the pad holds only what types. Legends say × ÷ −; the keys type * / -, which is what the line reads.
+ */
+export const PAD: Key[][] = [
+  [PI, E, d('7'), d('8'), d('9'), op('×', '*', 'Multiply', undefined, true)],
+  // , and = type just themselves: the typeset line spaces them, and no space the app put in hides between them and
+  // the caret (a tap landed between the comma and an invisible space, and a fix could give a wrong answer).
+  [op(',', ','), op('=', '='), d('4'), d('5'), d('6'), op('−', '-', 'Subtract', undefined, true)],
+  [ANS, X, d('1'), d('2'), d('3'), op('+', '+', 'Add', undefined, true)],
+  [act('←', 'left', 'Caret left', undefined, true), act('→', 'right', 'Caret right', undefined, true), d('0'), d('.'), { ...act('⌫', 'back', 'Hold to clear line'), wide: true }],
+];
+
+/** For a left hand, each group keeps its order and the groups swap ends: operators (and ⌫) down the left edge. */
+export function padRows(padLeft = false): Key[][] {
+  if (!padLeft) return PAD;
+  return PAD.map((r) => (r.length === 6 ? [r[5], r[2], r[3], r[4], r[0], r[1]] : [r[4], r[2], r[3], r[0], r[1]]));
+}
+/** The top row for a left hand, by the same swap. */
+export function padTop(padLeft = false): Key[] {
+  const r = PAD_TOP;
+  return padLeft ? [r[5], r[2], r[3], r[4], r[0], r[1]] : r;
 }
 
 export const LONG_LABEL = 7;
@@ -249,10 +260,9 @@ const panel = (name: string, keys: Key[]): Panel => ({ name, keys });
 export const PANELS: Panel[] = [
   // The everyday extras, by how often you reach for them between digits.
   panel('Basic', [
-    op('x', 'x'), op('y', 'y'),
-    op('π', 'π', 'Pi, 3.14159…'), op('e', 'e', "Euler's number, 2.71828…"),
+    X, PI, E,
     op('x²', '^2', 'Square'), op('x⁻¹', '^-1', 'Reciprocal'),
-    op('%', '%', 'Percent: 50% = 0.5'), op('|x|', '|¦|', 'Absolute value'),
+    PERCENT, op('|x|', '|¦|', 'Absolute value'),
     op('n!', '!', 'Factorial: 5! = 120'),
   ]),
   // Math. Algebra: logs and powers, solving, roots, rounding, whole numbers and complex parts. The trig functions live
@@ -360,7 +370,7 @@ export const PANELS: Panel[] = [
   // Graph, with Geometry's points and shapes as its last columns.
   panel('Graph', [
     { label: 'y =', ins: 'y = ', title: 'Graph y as a function of x', tone: 'hero' }, op('x', 'x'),
-    op('x =', 'x = ', 'Vertical line or x as a function of y'), op('y', 'y'),
+    op('x =', 'x = ', 'Vertical line or x as a function of y'),
     op('f(x)=', 'f(x) = ', 'Define a function; it graphs too'), op('( , )', '(¦, )', 'A point'),
     op('<', ' < ', 'Shade below (dashed edge)'), op('>', ' > ', 'Shade above (dashed edge)'),
     op('≤', ' <= ', 'Shade below (solid edge)'), op('≥', ' >= ', 'Shade above (solid edge)'),
@@ -430,17 +440,18 @@ export const PANELS: Panel[] = [
 ];
 
 /**
- * Key heights for a phone held upright and typed on with one thumb, in points (dp on Android, px on the web): the
- * everyday row (bank) and the pad's four, 6 apart. A short screen takes a little off; no key goes under 44.
+ * Key heights for a phone held upright and typed on with one thumb, in points (dp on Android, px on the web): a slim
+ * top row (`bank`) for power, root, brackets, percent and ÷ over four taller rows (`pad`) for digits and operators,
+ * 5 apart. A short screen takes a little off.
  */
 export function phoneRows(screenH: number): { bank: number; pad: number } {
-  if (screenH >= 800) return { bank: 48, pad: 56 };
-  if (screenH >= 700) return { bank: 46, pad: 50 };
-  return { bank: 44, pad: 46 };
+  if (screenH >= 800) return { bank: 40, pad: 48 };
+  if (screenH >= 700) return { bank: 36, pad: 44 };
+  return { bank: 34, pad: 40 };
 }
-export const PHONE_GAP = 6;
+export const PHONE_GAP = 5;
 
-/** The everyday row (r1) and the row under it (r2) for a bank height: a tall bank gives a little back to the pad. */
+/** The top row's height (r1) and the height of a row under a deck's bar (r2) for a bank height. */
 export function indexRowHeights(bank: number): { r1: number; r2: number } {
-  return bank >= 48 ? { r1: bank - 4, r2: bank - 2 } : { r1: bank, r2: bank };
+  return { r1: bank, r2: bank };
 }

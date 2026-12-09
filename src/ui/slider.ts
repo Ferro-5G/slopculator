@@ -30,8 +30,11 @@ export function wholeAwareRange(value: number, custom?: SliderRange | null): Sli
   const far = Number.isFinite(twice) ? Math.min(niceCeil(twice), Number.MAX_VALUE) : Number.MAX_VALUE;
   if (Number.isSafeInteger(value)) return value === 0 ? { min: -10, max: 10, step: 1 } : value > 0 ? { min: 0, max: far, step: 1 } : { min: -far, max: 0, step: 1 };
   // Steps are built from text ("1e-2"), so 0.01 is the double nearest 0.01 rather than 10 ** -2's rounding.
-  const stepAt = (e: number) => Number(`1e${e}`);
-  const exp = Math.floor(Math.log10(Math.abs(value))) - 2;
+  const stepAt = (e: number) => Math.max(Number.MIN_VALUE, Number(`1e${e}`));
+  const magnitude = Math.abs(value);
+  const exp = Math.floor(Math.log10(magnitude)) - 2;
+  // At this scale a step that reaches the value cannot move the thumb across a range several units wide.
+  if (magnitude < 1e-12) return { min: -10 * magnitude, max: 10 * magnitude, step: stepAt(exp) };
   if (Math.abs(value) > Number.MAX_SAFE_INTEGER) return value > 0 ? { min: 0, max: far, step: stepAt(exp) } : { min: -far, max: 0, step: stepAt(exp) };
   const lowest = Math.min(exp, -1);
   for (let e = lowest; e >= lowest - 4; e--) if (reaches(value, -far, stepAt(e))) return { min: -far, max: far, step: stepAt(e) };

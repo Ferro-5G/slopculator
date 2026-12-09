@@ -64,6 +64,22 @@ describe('stats figure', () => {
   });
 });
 
+it.each([
+  ['[-1e308,-1e308,1e308,1e308]', 'stats'],
+  ['[1.7976931348623157e308,1.7976931348623157e308,1.7976931348623157e308,1.7976931348623157e308]', 'stats'],
+  ['{(1e100,4),(1e100,4),(1e100,4)}', 'pairs'],
+  ['{(-1e308,4),(0,4),(1e308,4)}', 'pairs'],
+] as const)('draws a finite figure for %s', (source, kind) => {
+  const data = figureData({ ...scope([source]), id: 'r0' })!;
+  expect(data.kind).toBe(kind);
+  const { view, marks } = figureScene(data, FIGURE_SIZE[kind]);
+  expect(JSON.stringify(view)).not.toContain('null');
+  expect(marks.length).toBeGreaterThan(0);
+  for (const mark of marks) {
+    expect(JSON.stringify(mark)).not.toMatch(/null|NaN|Infinity/);
+  }
+});
+
 describe('paired figure', () => {
   it('a fit: its points, the fitted line from the engine, and its unknowns as slope and intercept', () => {
     const s = scope(['x1 = [2, 4, 6, 8, 10]', 'y1 = [0.41, 0.79, 1.22, 1.6, 2.02]', 'y1 ~ m x1 + b']);

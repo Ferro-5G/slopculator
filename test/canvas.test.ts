@@ -30,6 +30,13 @@ describe('sheetWires', () => {
     expect(pairs(rows)).toEqual(['t>#graph', 't>r1:y1']);
     expect(pairs(rows, true)).toContain('r1>r3:B');
   });
+  it('follows the last answer when a plot or failed row moves above ans', () => {
+    const [first, plot, bad, consumer] = lines('a = 2', 'y = a x', 'unknown + 1', 'ans + 1');
+    const rows = [first, plot, bad, consumer];
+    expect(evaluateDocument(rows, cleanSettings({}))[3].value).toBe(3);
+    expect(pairs(rows).filter((wire) => wire.endsWith(':ans'))).toEqual(['r1>r4:ans']);
+    expect(pairs([plot, bad, consumer, first]).filter((wire) => wire.endsWith(':ans'))).toEqual([]);
+  });
   it('leaves hidden lines off the graph', () => {
     const rows = lines('y = x');
     (rows[0] as { hidden?: boolean }).hidden = true;

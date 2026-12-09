@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { appearanceOf, appearancePatch, interfaceStyle, themeOf } from '../src/ui/appearance';
+import { appearanceOf, appearancePatch, contrast, contrastingInk, interfaceStyle, motionOf, SWATCHES, themeOf, themeOfChoice } from '../src/ui/appearance';
 import { paletteFor } from '../src/ui/palettes';
+import { ACCENT_SWATCHES, curveColor, blankWebDoc } from '../src/app/store';
 
 describe('Appearance: the old theme preference read as Mode, Pure black and High contrast', () => {
   it('maps each old theme onto the new choices', () => {
@@ -18,6 +19,26 @@ describe('Appearance: the old theme preference read as Mode, Pure black and High
 
   it('prefers the new fields once they are stored', () => {
     expect(appearanceOf({ theme: 'paper', mode: 'dark', pureBlack: true })).toEqual({ mode: 'dark', pureBlack: true, contrast: false });
+  });
+
+  it('combines partial legacy and current choices and resolves System against the live scheme', () => {
+    const system = appearanceOf({ theme: 'system', pureBlack: true });
+    expect(themeOfChoice(system, false)).toBe('paper');
+    expect(themeOfChoice(system, true)).toBe('oled');
+    const highContrast = appearanceOf({ theme: 'contrast', mode: 'system', pureBlack: true });
+    expect(themeOfChoice(highContrast, false)).toBe('contrastLight');
+    expect(themeOfChoice(highContrast, true)).toBe('contrast');
+    expect(themeOfChoice(appearancePatch(highContrast, { contrast: false }), true)).toBe('oled');
+  });
+
+  it.each([
+    [undefined, 'full', 'reduced'],
+    ['full', 'full', 'reduced'],
+    ['reduced', 'reduced', 'reduced'],
+    ['off', 'off', 'off'],
+  ] as const)('resolves stored motion %s before and after the system changes', (stored, ordinary, reduced) => {
+    expect(motionOf(stored, false)).toBe(ordinary);
+    expect(motionOf(stored, true)).toBe(reduced);
   });
 
   it('keeps the old value in step with a change', () => {
@@ -44,5 +65,32 @@ describe('Appearance: the old theme preference read as Mode, Pure black and High
       expect(p.caps.op.cap).toBe(p.caps.fn.cap);
       expect(p.caps.op.ink).not.toBe(p.caps.fn.ink);
     }
+  });
+
+  it('keeps web default OLED and curve colors in parity with shared palettes', () => {
+    expect(blankWebDoc().ui.pureBlack).toBe(true);
+    const dark = paletteFor('modern', 'oled').curves;
+    const light = paletteFor('modern', 'paper').curves;
+    for (let i = 0; i < dark.length; i++) {
+      expect(curveColor(i, true)).toBe(dark[i]);
+      expect(curveColor(i, false)).toBe(light[i]);
+    }
+  });
+
+  it('keeps onAccent readable on accent across every theme and swatch', () => {
+    for (const theme of ['paper', 'ink', 'oled', 'contrast', 'contrastLight'] as const) {
+      for (const swatch of Object.keys(SWATCHES) as (keyof typeof SWATCHES)[]) {
+        const p = paletteFor('modern', theme, swatch);
+        expect(contrast(p.onAccent, p.accent)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('uses AA contrast for web text on every solid accent fill', () => {
+    for (const { light, dark } of ACCENT_SWATCHES) {
+      for (const fill of [light, dark]) expect(contrast(contrastingInk(fill), fill)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrastingInk('#007aff')).toBe('#000000');
+    expect(contrastingInk('#586069')).toBe('#ffffff');
   });
 });

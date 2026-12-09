@@ -1,10 +1,11 @@
 // Build and serve the hosted site with the Cloudflare Pages headers and clean URLs.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
-import { launchBrowser } from './lib/app.mjs';
+import { KEYS, launchBrowser } from './lib/app.mjs';
+import { contrast } from '../src/ui/appearance.ts';
 
 const dir = resolve(process.env.SITE_E2E_OUT_DIR || 'dist-site');
 if (!process.argv.includes('--no-build')) {
@@ -16,6 +17,9 @@ if (!process.argv.includes('--no-build')) {
 
 let failed = 0;
 let checks = 0;
+const diagnostics = { error: 0, warning: 0, pageerror: 0, requestfailed: 0, httpError: 0 };
+const review = process.env.PASS13_SHOTS;
+if (review) mkdirSync(review, { recursive: true });
 const expect = (ok, what) => {
   checks++;
   if (!ok) {
@@ -24,7 +28,7 @@ const expect = (ok, what) => {
   }
 };
 
-for (const f of ['index.html', 'app.html', 'privacy.html', '_headers', 'preview.png', 'apple-touch-icon.png', 'manifest.webmanifest', 'sitemap.xml', 'robots.txt']) expect(existsSync(join(dir, f)), `the build has ${f}`);
+for (const f of ['index.html', 'app.html', 'privacy.html', '_headers', 'preview.png', 'apple-touch-icon.png', 'manifest.webmanifest', 'offline-worker.js', 'sitemap.xml', 'robots.txt']) expect(existsSync(join(dir, f)), `the build has ${f}`);
 const rules = readFileSync(join(dir, '_headers'), 'utf8');
 const blocks = [];
 for (const line of rules.split(/\r?\n/)) {
@@ -64,7 +68,17 @@ const appCsp = [
   "default-src 'none'", `script-src 'sha256-${hash}'`, "style-src 'unsafe-inline'", 'font-src data:', "img-src data: 'self'",
   "manifest-src 'self'", "connect-src 'none'", "base-uri 'none'", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'",
 ].join('; ');
-expect(script && headersFor('/app')[cspHeader] === appCsp, "/app has the original strict CSP and app.html's script hash");
+expect(script && headersFor('/app')[cspHeader] === `${appCsp}; worker-src 'self'`, "/app permits the same-origin worker and pins app.html's script hash");
+expect(headersFor('/')[cspHeader] === appCsp && headersFor('/privacy')[cspHeader] === appCsp,
+  'the landing and privacy pages keep the default CSP');
+expect(headersFor('/offline-worker.js')[cspHeader] === "default-src 'none'; connect-src 'self'",
+  'the offline worker can only fetch from its own origin');
+const manifest = JSON.parse(readFileSync(join(dir, 'manifest.webmanifest'), 'utf8'));
+expect(manifest.start_url === '/app' && manifest.display === 'standalone', 'installation opens the cached app route');
+for (const icon of manifest.icons) {
+  const png = readFileSync(join(dir, icon.src));
+  expect(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}` === icon.sizes, 'the install icon matches its declared size');
+}
 const robots = readFileSync(join(dir, 'robots.txt'), 'utf8');
 const sitemap = readFileSync(join(dir, 'sitemap.xml'), 'utf8');
 expect(!/^Disallow: \/app-redline\/\s*$/m.test(robots), 'robots.txt does not block crawlers from reading Redline noindex');
@@ -81,6 +95,7 @@ const types = {
   '.wasm': 'application/wasm', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp',
   '.json': 'application/json', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 };
+let testRevision = 0;
 const server = createServer((req, res) => {
   const path = new URL(req.url, 'http://x').pathname;
   const asset = path.endsWith('/') ? path + 'index.html' : path;
@@ -89,53 +104,145 @@ const server = createServer((req, res) => {
     res.writeHead(404);
     return res.end();
   }
-  res.writeHead(200, { ...headersFor(path), 'Content-Type': types[extname(file)] || 'application/octet-stream' });
-  res.end(readFileSync(file));
+  const headers = { ...headersFor(path), 'Content-Type': types[extname(file)] || 'application/octet-stream' };
+  let body = readFileSync(file);
+  if (testRevision && path === '/app') {
+    headers['Cache-Control'] = 'public, max-age=3600';
+    headers['X-Test-Revision'] = String(testRevision);
+  }
+  if (testRevision && path === '/offline-worker.js') {
+    body = body.toString().replace(/(const CACHE = CACHE_PREFIX \+ '[^']+)/, (_, prefix) => `${prefix}-test-${testRevision}`);
+  }
+  res.writeHead(200, headers);
+  res.end(body);
 }).listen(0, '127.0.0.1');
 await new Promise((done, reject) => server.once('listening', done).once('error', reject));
 const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await launchBrowser();
 
-async function visit(path, viewport, check, init) {
-  const context = await browser.newContext({ viewport, isMobile: viewport.width < 600, hasTouch: viewport.width < 600 });
+async function visit(path, viewport, check, init, phone = viewport.width < 600, colorScheme = 'dark') {
+  const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, colorScheme });
   const page = await context.newPage();
   const problems = [];
-  page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
-  page.on('pageerror', (e) => problems.push(String(e)));
+  const problem = (kind, detail) => {
+    diagnostics[kind]++;
+    problems.push(`${kind}: ${detail}`);
+  };
+  page.on('console', (m) => {
+    if (m.type() === 'error' || m.type() === 'warning') problem(m.type(), m.text());
+  });
+  page.on('pageerror', (e) => problem('pageerror', String(e)));
+  page.on('requestfailed', (r) => problem('requestfailed', `${r.failure()?.errorText} ${r.url()}`));
   page.on('request', (r) => !/^(data:|blob:)/.test(r.url()) && !r.url().startsWith(base) && problems.push(`requested ${r.url()}`));
-  page.on('response', (r) => r.status() >= 400 && problems.push(`${r.status()} ${r.url()}`));
+  page.on('response', (r) => { if (r.status() >= 400) problem('httpError', `${r.status()} ${r.url()}`); });
   await page.addInitScript(() => document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP blocked ${e.blockedURI} (${e.violatedDirective})`)));
-  if (init) await page.addInitScript(init);
+  if (init) await page.addInitScript(init, KEYS);
   const response = await page.goto(base + path);
   await page.evaluate(() => document.fonts.ready);
-  const where = `${path} at ${viewport.width}px`;
-  expect(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)), `${where} doesn't scroll sideways`);
+  const where = `${path} at ${viewport.width}x${viewport.height} in ${colorScheme}`;
+  expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth &&
+    document.body.scrollWidth <= document.documentElement.clientWidth), `${where} doesn't scroll sideways`);
   expect(response?.ok(), `${where} returns an HTTP success`);
   if (check) await check(page, where, response);
-  expect(problems.length === 0, `${where} has no errors, CSP violations or outside requests: ${problems.join('; ')}`);
+  expect(problems.length === 0, `${where} has no errors, warnings, failed requests, CSP violations or outside requests: ${problems.join('; ')}`);
   await context.close();
 }
 
-for (const width of [1440, 390]) {
-  await visit('/', { width, height: 900 }, async (page, where) => {
-    expect((await page.locator('h1').textContent()).length > 0, `${where} has a headline`);
-    expect(await page.locator(`.shot.${width < 600 ? 'phone' : 'desktop'}`).isVisible(), `${where} shows the screenshot for its width`);
-    const redlineLink = page.getByRole('link', { name: 'Open Redline pre-alpha', exact: true });
-    expect(redline ? await redlineLink.isVisible() && await redlineLink.getAttribute('href') === 'app-redline/' : await redlineLink.count() === 0,
-      `${where} links to Redline only when it is built`);
+async function siteAppearance(page, where, width, height, scheme, name) {
+  const measured = await page.evaluate(() => {
+    const hex = (color) => '#' + color.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+    const bg = hex(getComputedStyle(document.body).backgroundColor);
+    const primary = document.querySelector('.nav .primary');
+    const secondary = document.querySelector('.cta .btn:not(.primary)');
+    const text = [...document.querySelectorAll('h1, .lead, .ver, .doc p, .doc a, footer span, footer a')].filter((el) => el.getClientRects().length);
+    const top = [...document.querySelectorAll('.nav a, main h1, .hero .lead, .cta a')].filter((el) => el.getClientRects().length);
+    return {
+      scheme: getComputedStyle(document.documentElement).colorScheme,
+      text: text.map((el) => hex(getComputedStyle(el).color)),
+      bg,
+      primary: [hex(getComputedStyle(primary).color), hex(getComputedStyle(primary).backgroundColor)],
+      secondary: secondary ? hex(getComputedStyle(secondary).borderColor) : null,
+      ctaRows: new Set([...document.querySelectorAll('.cta a')].map((el) => el.getBoundingClientRect().top)).size,
+      fits: top.every((el) => {
+        const { top, left, right, bottom } = el.getBoundingClientRect();
+        return top >= 0 && left >= 0 && right <= innerWidth && bottom <= innerHeight;
+      }),
+    };
   });
-  await visit('/privacy', { width, height: 900 }, async (page, where) => {
-    expect((await page.locator('main h2').count()) >= 4, `${where} shows the policy's sections`);
+  expect(measured.scheme === scheme, `${where} follows system appearance`);
+  expect(measured.fits, `${where} fits the navigation, heading and primary actions in the first view`);
+  if (measured.ctaRows) expect(measured.ctaRows === 1, `${where} keeps the hero actions on one row`);
+  expect(measured.text.every((ink) => contrast(ink, measured.bg) >= 4.5) && contrast(...measured.primary) >= 4.5,
+    `${where} keeps text at 4.5:1 contrast`);
+  if (measured.secondary) expect(contrast(measured.secondary, measured.bg) >= 3, `${where} keeps secondary button borders at 3:1 contrast`);
+  if (review) await page.screenshot({ path: join(review, `site-${name}-${width}x${height}-${scheme}.png`), fullPage: true, animations: 'disabled' });
+}
+
+async function keyboardAccess(page, where) {
+  const skip = page.getByRole('link', { name: 'Skip to content' });
+  await page.keyboard.press('Tab');
+  expect(await skip.evaluate((a) => a.matches(':focus-visible') && getComputedStyle(a).outlineStyle === 'solid'), `${where} starts with a visible skip link`);
+  await page.keyboard.press('Enter');
+  expect(await page.getByRole('main').evaluate((main) => main === document.activeElement), `${where} moves focus to the main content`);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const primary = page.locator('.nav .btn.primary');
+  await primary.hover();
+  const style = await primary.evaluate((a) => {
+    const hex = (color) => '#' + color.match(/\d+/g).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+    const { color, backgroundColor, transitionDuration } = getComputedStyle(a);
+    return { ink: hex(color), fill: hex(backgroundColor), transitionDuration };
   });
+  expect(style.transitionDuration === '0s', `${where} skips hover transitions with reduced motion`);
+  expect(contrast(style.ink, style.fill) >= 4.5, `${where} has readable primary button text on hover`);
+}
+
+for (const scheme of ['dark', 'light']) {
+  for (const [width, height] of [[1440, 900], [768, 1024], [390, 844], [320, 568]]) {
+    await visit('/', { width, height }, async (page, where) => {
+      await siteAppearance(page, where, width, height, scheme, 'landing');
+      expect((await page.locator('h1').textContent()).length > 0, `${where} has a headline`);
+      const photo = page.locator(`.shot.${width <= 720 ? 'phone' : 'desktop'}`);
+      expect(await photo.isVisible() && await photo.evaluate((img) => img.naturalWidth === Number(img.getAttribute('width')) && img.naturalHeight === Number(img.getAttribute('height'))),
+        `${where} loads the screenshot for its width`);
+      const redlineLink = page.getByRole('link', { name: 'Open Redline pre-alpha', exact: true });
+      expect(redline ? await redlineLink.isVisible() && await redlineLink.getAttribute('href') === 'app-redline/' : await redlineLink.count() === 0,
+        `${where} links to Redline only when it is built`);
+      await keyboardAccess(page, where);
+      if (width === 1440 && scheme === 'dark') {
+        // Tab backward after the reader scrolls the hero behind the sticky header.
+        const github = page.locator('.cta a').last();
+        await github.focus();
+        await github.evaluate((a) => window.scrollBy(0, a.getBoundingClientRect().top - 4));
+        await page.keyboard.press('Shift+Tab');
+        const download = page.getByRole('link', { name: 'Download', exact: true });
+        expect(await download.evaluate((a) => a.matches(':focus-visible') && a.getBoundingClientRect().top > document.querySelector('.nav').getBoundingClientRect().bottom),
+          `${where} scrolls a focused hero link past the sticky header`);
+      }
+    }, undefined, width < 600, scheme);
+    await visit('/privacy', { width, height }, async (page, where) => {
+      await siteAppearance(page, where, width, height, scheme, 'privacy');
+      expect((await page.locator('main h2').count()) >= 4, `${where} shows the policy's sections`);
+      expect(await page.locator('.nav-links').isVisible() === (width > 720), `${where} uses the same compact navigation as the landing page`);
+      await keyboardAccess(page, where);
+    }, undefined, width < 600, scheme);
+  }
 }
 await visit('/', { width: 1280, height: 800 }, async (page) => {
   await page.click('.hero .btn.primary');
   await page.waitForFunction(() => !!window.slopculator);
   expect(new URL(page.url()).pathname === '/app', `Open Slopculator goes to /app, not ${page.url()}`);
 });
+await visit('/', { width: 320, height: 568 }, async (page, where) => {
+  await page.getByRole('link', { name: 'Privacy', exact: true }).click();
+  await page.waitForURL(`${base}/privacy`);
+  await page.getByRole('link', { name: 'Open app', exact: true }).click();
+  await page.waitForFunction(() => !!window.slopculator);
+  expect(new URL(page.url()).pathname === '/app', `${where} can open Privacy from the footer and continue to the app`);
+});
 for (const width of [1280, 390]) {
   await visit('/app', { width, height: 800 }, async (page, where, response) => {
-    expect(response.headers()[cspHeader] === appCsp && !response.headers()[robotsHeader], `${where} receives only the app's strict hashed CSP`);
+    expect(response.headers()[cspHeader] === `${appCsp}; worker-src 'self'` && !response.headers()[robotsHeader], `${where} receives only the app's strict hashed CSP`);
     await page.waitForFunction(() => !!window.slopculator);
     expect(await page.getByRole('textbox', { name: 'Math expression' }).isVisible(), `${where}: the composer is on the page`);
     // The way back to the landing page is the last thing in the sheet's menu.
@@ -144,9 +251,83 @@ for (const width of [1280, 390]) {
     await page.waitForURL(`${base}/`);
   });
 }
-await visit('/app#q=2*21', { width: 1280, height: 800 }, async (page) => {
-  await page.waitForFunction(() => window.slopculator?.lines().some((l) => l.text === '2*21' && l.result === '42'));
+await visit('/app#q=k%3D21&q=2k', { width: 1280, height: 800 }, async (page) => {
+  await page.waitForFunction(() => window.slopculator?.lines().some((l) => l.text === '2k' && l.result === '42'));
+  expect(await page.evaluate(() => slopculator.lines().length === 2), 'a first visit from a link opens without the welcome sheet');
 });
+
+for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [320, 568]]) {
+  await visit('/app', { width, height }, async (page, where) => {
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller && !!window.slopculator);
+    const editor = page.getByRole('textbox', { name: 'Math expression' });
+    await editor.fill('6*7');
+    await editor.press('Enter');
+    await page.waitForFunction((key) => (localStorage.getItem(key) ?? '').includes('6*7'), KEYS.document);
+    const context = page.context();
+    await context.setOffline(true);
+    try {
+      const response = await page.reload();
+      expect(response?.fromServiceWorker() && response.ok(), `${where} reloads from the offline cache`);
+      await page.waitForFunction(() => window.slopculator?.lines().some((l) => l.text === '6*7' && l.result === '42'));
+      await editor.fill('ans + 1');
+      await editor.press('Enter');
+      await page.waitForFunction(() => window.slopculator?.lines().some((l) => l.text === 'ans + 1' && l.result === '43'));
+      const manifest = await page.evaluate(async () => (await caches.match('/manifest.webmanifest'))?.json());
+      expect(manifest?.start_url === '/app', `${where} caches its install manifest`);
+    } finally {
+      await context.setOffline(false);
+    }
+  }, undefined, width !== 1440);
+}
+
+testRevision = 1;
+await visit('/app', { width: 390, height: 844 }, async (page, where) => {
+  const context = page.context();
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller && !!window.slopculator);
+  const editor = page.getByRole('textbox', { name: 'Math expression' });
+  await editor.fill('6*7');
+  await editor.press('Enter');
+  await page.getByRole('button', { name: 'Sheets', exact: true }).click();
+  await page.getByRole('button', { name: 'Save…', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Sheet name' }).fill('Offline airflow');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.waitForFunction((key) => JSON.parse(localStorage.getItem(key) ?? '{}').sheetName === 'Offline airflow', KEYS.document);
+
+  testRevision = 2;
+  await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+  await page.waitForFunction(async () => {
+    const keys = await caches.keys();
+    return keys.length === 1 && keys[0].endsWith('-test-2');
+  });
+  await page.close();
+  await context.setOffline(true);
+  const cold = await context.newPage();
+  cold.on('console', (m) => {
+    if (m.type() === 'error' || m.type() === 'warning') {
+      diagnostics[m.type()]++;
+      expect(false, `cold offline page console ${m.type()}: ${m.text()}`);
+    }
+  });
+  cold.on('pageerror', (e) => {
+    diagnostics.pageerror++;
+    expect(false, `cold offline page error: ${e.message}`);
+  });
+  cold.on('requestfailed', (req) => {
+    diagnostics.requestfailed++;
+    expect(false, `cold offline page failed request: ${req.url()}`);
+  });
+  const response = await cold.goto(base + '/app#q=ans%2B1');
+  expect(response?.fromServiceWorker() && response.ok(), `${where} cold launches from the worker cache`);
+  expect(response?.headers()['x-test-revision'] === '2', `${where} caches the new app despite a fresh HTTP cache entry from the old deployment`);
+  await cold.waitForFunction(() => window.slopculator?.lines().map((line) => line.result).join(',') === '42,43');
+  await cold.waitForFunction((key) => localStorage.getItem(key)?.includes('ans+1'), KEYS.document);
+  expect(!new URL(cold.url()).hash, `${where} consumes the expression link offline`);
+  await cold.reload();
+  await cold.waitForFunction(() => window.slopculator?.lines().length === 2);
+  await cold.getByRole('button', { name: 'Sheets', exact: true }).click();
+  await cold.getByRole('button', { name: 'Rename Offline airflow' }).waitFor();
+}, (keys) => localStorage.setItem(keys.firstRun, 'e2e'), true);
+testRevision = 0;
 
 if (redline) {
   await visit('/app-redline/', { width: 1280, height: 800 }, async (page, where, response) => {
@@ -205,4 +386,5 @@ if (redline) {
 await browser.close();
 server.close();
 console.log(`${checks - failed}/${checks} site checks passed${redline ? ' with Redline' : ' without Redline'}`);
+console.log(`Diagnostics: ${diagnostics.error} console errors, ${diagnostics.warning} console warnings, ${diagnostics.pageerror} page errors, ${diagnostics.requestfailed} failed requests, ${diagnostics.httpError} HTTP errors`);
 process.exit(failed ? 1 : 0);

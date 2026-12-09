@@ -1,10 +1,11 @@
 import { evaluateDocument, type RowInput, type RowResult } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
+import { backupDamagedValue, type KeyValueStorage } from './document';
 import { plainValue, type DisplayOpts } from '../engine/format';
 
 export const HISTORY_KEY = 'slopculator:history:v1';
 
-export const HISTORY_FULL = 'History is full. Clear some of it to keep recording.';
+export const HISTORY_FULL = "History couldn't be updated. This device's storage may be full or turned off.";
 
 export interface HistoryEntry {
   text: string;
@@ -55,7 +56,7 @@ export function removeEntry(list: HistoryEntry[], entry: HistoryEntry): HistoryE
 
 /** Null means the stored text is damaged, so the caller must keep it rather than overwrite it. */
 export function parseHistory(raw: string | null): HistoryEntry[] | null {
-  if (!raw) return [];
+  if (raw === null) return [];
   try {
     const v: unknown = JSON.parse(raw);
     if (!Array.isArray(v)) return null;
@@ -113,24 +114,11 @@ export function groupByDay(list: HistoryEntry[], now = Date.now()): { day: strin
   return groups;
 }
 
-function historyBackupKey(read: (key: string) => string | null, at = Date.now()): string {
-  const base = `${HISTORY_KEY}:damaged:${at}`;
-  let key = base;
-  for (let i = 1; read(key) !== null; i++) key = `${base}:${i}`;
-  return key;
-}
-
-export interface HistoryStorage {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
-export function historyStore(storage: HistoryStorage, onFail: (message: string) => void, now = () => Date.now(), keepParsed = false) {
+export function historyStore(storage: KeyValueStorage, onFail: (message: string) => void, now = () => Date.now(), keepParsed = false) {
   // History only grows, so parsing all of it on every finished line and every search keystroke gets slower forever.
   // Comparing the stored text with the last one is far cheaper than parsing it, and still sees another window's writes.
   let parsed: { raw: string | null; list: HistoryEntry[] } | null = null;
-  const load = (): HistoryEntry[] | null => {
+  const load = (repair = false): HistoryEntry[] | null => {
     try {
       const raw = storage.getItem(HISTORY_KEY);
       if (parsed?.raw === raw) return parsed.list;
@@ -139,18 +127,19 @@ export function historyStore(storage: HistoryStorage, onFail: (message: string) 
         if (keepParsed) parsed = { raw, list };
         return list;
       }
-      storage.setItem(historyBackupKey((key) => storage.getItem(key), now()), raw ?? '');
-      storage.removeItem(HISTORY_KEY);
+      if (!repair) return null;
+      backupDamagedValue(storage, HISTORY_KEY, raw ?? '', now());
       return [];
     } catch {
       return null;
     }
   };
+  let reportedFailure = false;
   return {
-    load,
+    load: () => load(),
     /** The list as stored afterward, or null when the change couldn't be saved. */
     change(edit: (list: HistoryEntry[]) => HistoryEntry[]): HistoryEntry[] | null {
-      const list = load();
+      const list = load(true);
       if (list) {
         try {
           const next = edit(list);
@@ -159,12 +148,14 @@ export function historyStore(storage: HistoryStorage, onFail: (message: string) 
             storage.setItem(HISTORY_KEY, raw);
             if (keepParsed) parsed = { raw, list: next };
           }
+          reportedFailure = false;
           return next;
         } catch {
           // Reported below.
         }
       }
-      onFail(HISTORY_FULL);
+      if (!reportedFailure) onFail(HISTORY_FULL);
+      reportedFailure = true;
       return null;
     },
   };

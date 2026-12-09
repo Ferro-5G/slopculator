@@ -2,7 +2,7 @@ import type { GraphItem, RowResult } from '../engine/document';
 import { children, isGraphVar, lettersOf } from '../engine/ast';
 import { BUILTINS, CONSTANTS } from '../engine/builtins';
 import { canonicalName } from '../engine/lexer';
-import { binomPdf, normBetween, normPdf } from '../engine/numeric';
+import { binomPdf, normBetween, scaledDifference, normPdf } from '../engine/numeric';
 import { parse, type Node } from '../engine/parser';
 import type { DocRow } from './document';
 import { wholeAwareRange } from './slider';
@@ -16,7 +16,7 @@ const pdfs = new WeakMap<object, (x: number) => number>();
 export function normalPdf(it: Extract<GraphItem, { type: 'normal' }>): (x: number) => number {
   let pdf = pdfs.get(it);
   if (!pdf) {
-    pdf = (x: number) => normPdf((x - it.mu) / it.sigma) / it.sigma;
+    pdf = (x: number) => normPdf(scaledDifference(x, it.mu, it.sigma)) / it.sigma;
     pdfs.set(it, pdf);
   }
   return pdf;
@@ -51,6 +51,24 @@ export function asymptoteAcross(f: (x: number) => number, a: number, ya: number,
   return ya * yb < 0 ? poleBetween(f, a, b) : null;
 }
 
+/** True when a visible step keeps most of its height as we narrow the interval around it. */
+export function jumpAcross(f: (x: number) => number, a: number, ya: number, b: number, yb: number, unitsPerPixel: number): boolean {
+  const delta = Math.abs(yb - ya);
+  if (!(delta > unitsPerPixel)) return false;
+  const threshold = delta * 0.75;
+  for (let i = 0; i < 12; i++) {
+    const mid = a + (b - a) / 2;
+    if (mid === a || mid === b) return false;
+    const y = f(mid);
+    if (!Number.isFinite(y)) return true;
+    const left = Math.abs(y - ya), right = Math.abs(yb - y);
+    if (Math.max(left, right) < threshold) return false;
+    if (left >= right) { b = mid; yb = y; }
+    else { a = mid; ya = y; }
+  }
+  return true;
+}
+
 /** The asymptotes to draw: past 40 the view is zoomed so far out that they'd be a solid block. */
 export const asymptotesToDraw = (xs: readonly number[]): readonly number[] => (xs.length > 40 ? [] : xs);
 
@@ -72,7 +90,7 @@ export function isDashed(it: GraphItem): boolean {
 }
 
 export function shadeProb(it: Extract<GraphItem, { type: 'normal' }>, lo: number, hi: number): number {
-  return normBetween((lo - it.mu) / it.sigma, (hi - it.mu) / it.sigma);
+  return normBetween(scaledDifference(lo, it.mu, it.sigma), scaledDifference(hi, it.mu, it.sigma));
 }
 
 export function shadeLabel(prob: number): string {
@@ -85,27 +103,68 @@ export const ZOOM_STEP = 1.4;
 const HOME_HALF_WIDTH = 10;
 
 /** How much of the plot, in pixels, the bars and controls floating over it hide at the top and bottom. */
-export interface PlotCover { top: number; bottom: number }
+export interface PlotCover { top: number; bottom: number; left?: number }
 export const NO_COVER: PlotCover = { top: 0, bottom: 0 };
 
 /** The home view, centered on the part of the plot that isn't covered. */
 export function homeView(w: number, h: number, cover: PlotCover = NO_COVER): { xmin: number; xmax: number; ymin: number; ymax: number } {
   const yHalf = w ? (HOME_HALF_WIDTH * h) / w : 7;
   const shift = w && h ? ((cover.bottom - cover.top) / 2) * ((2 * yHalf) / h) : 0;
-  return { xmin: -HOME_HALF_WIDTH, xmax: HOME_HALF_WIDTH, ymin: -yHalf - shift, ymax: yHalf - shift };
+  const left = cover.left ?? 0;
+  const dx = w > left ? (left / w) * HOME_HALF_WIDTH : 0;
+  return { xmin: -HOME_HALF_WIDTH - dx, xmax: HOME_HALF_WIDTH - dx, ymin: -yHalf - shift, ymax: yHalf - shift };
 }
 
-/** The view that shows v's y range in the uncovered part of a plot h pixels tall. */
-export function clearOfCover(v: PlotView, h: number, cover: PlotCover): PlotView {
+/** The view that shows v in the uncovered part of the plot. */
+export function clearOfCover(v: PlotView, h: number, cover: PlotCover, w = 0): PlotView {
   const clear = h - cover.top - cover.bottom;
-  if (clear <= 0 || (!cover.top && !cover.bottom)) return v;
-  const u = (v.ymax - v.ymin) / clear;
-  return { xmin: v.xmin, xmax: v.xmax, ymin: v.ymin - cover.bottom * u, ymax: v.ymax + cover.top * u };
+  const u = clear > 0 && (cover.top || cover.bottom) ? (v.ymax - v.ymin) / clear : 0;
+  const left = cover.left ?? 0;
+  const dx = left && w > left ? left * ((v.xmax - v.xmin) / (w - left)) : 0;
+  return { xmin: v.xmin - dx, xmax: v.xmax, ymin: v.ymin - cover.bottom * u, ymax: v.ymax + cover.top * u };
 }
 
 export interface PlotView { xmin: number; xmax: number; ymin: number; ymax: number }
 
 export const goodSpan = (lo: number, hi: number): boolean => lo < hi && Number.isFinite(hi - lo);
+
+function usablePlotSpan(lo: number, hi: number): boolean {
+  'worklet';
+  const span = hi - lo;
+  return span > Math.max(1e-300, 1e-12 * Math.max(Math.abs(lo), Math.abs(hi))) && span < 1e300;
+}
+
+/** Leave room between neighboring samples and keep screen projections away from double overflow. */
+export function goodPlotView(v: PlotView): boolean {
+  'worklet';
+  return usablePlotSpan(v.xmin, v.xmax) && usablePlotSpan(v.ymin, v.ymax);
+}
+
+/** Scale both axes and move the anchor from (fx, fy) to (tx, ty). Fractions start at the bottom left. */
+export function zoomPlotView(v: PlotView, factor: number, fx = 0.5, fy = 0.5, tx = fx, ty = fy): PlotView {
+  'worklet';
+  if (factor === 1 && fx === tx && fy === ty) return v;
+  const sx = v.xmax - v.xmin, sy = v.ymax - v.ymin;
+  const x = v.xmin + sx * fx, y = v.ymin + sy * fy;
+  const w = sx * factor, h = sy * factor;
+  const next = {
+    xmin: x - tx * w, xmax: x + (1 - tx) * w,
+    ymin: y - ty * h, ymax: y + (1 - ty) * h,
+  };
+  return goodPlotView(next) ? next : v;
+}
+
+/** Scale using canvas pixels, whose y axis points down. A pinch can move the anchor as it scales. */
+export function zoomPlotAt(v: PlotView, factor: number, w: number, h: number, x: number, y: number, toX = x, toY = y): PlotView {
+  'worklet';
+  if (!(w > 0 && h > 0 && factor > 0 && Number.isFinite(factor))) return v;
+  return zoomPlotView(v, factor, x / w, 1 - y / h, toX / w, 1 - toY / h);
+}
+
+export function plotCenter(w: number, h: number, cover: PlotCover): [number, number] {
+  const left = cover.left ?? 0;
+  return [left < w ? (w + left) / 2 : w / 2, cover.top + cover.bottom < h ? (h + cover.top - cover.bottom) / 2 : h / 2];
+}
 
 const near = (a: number, b: number, span: number) => Math.abs(a - b) <= span * 1e-3;
 
@@ -128,6 +187,9 @@ const FIT_RATIO = 6;
 /** How far past the narrowest curve's range, in those ranges, Fit keeps a wider curve in view. */
 const FIT_REACH = 1.5;
 
+/** Keep a span wide enough to project coordinates near a large offset. */
+const minimumFitPadding = (lo: number, hi: number): number => 2e-12 * Math.max(Math.abs(lo), Math.abs(hi));
+
 /**
  * The curves y = f(x) framed across the x range already in view: y from low to high with each curve's outer 3% dropped,
  * so a pole doesn't flatten everything else. A curve far wider than the narrowest (a parabola beside a sine) is followed
@@ -139,7 +201,7 @@ export function fitCurves(fs: readonly ((x: number) => number)[], v: PlotView): 
     const ys: number[] = [];
     for (let i = 0; i <= 160; i++) {
       let y: number;
-      try { y = f(v.xmin + ((v.xmax - v.xmin) * i) / 160); } catch { continue; }
+      try { y = f(v.xmin + (v.xmax - v.xmin) * (i / 160)); } catch { continue; }
       if (Number.isFinite(y)) ys.push(y);
     }
     if (ys.length < 8) return [];
@@ -161,15 +223,17 @@ export function fitCurves(fs: readonly ((x: number) => number)[], v: PlotView): 
   const span = hi - lo;
   if (lo > 0 && lo < span * 0.5) lo = 0;
   if (hi < 0 && -hi < span * 0.5) hi = 0;
-  const pad = (hi - lo) * 0.12;
-  return { xmin: v.xmin, xmax: v.xmax, ymin: lo - pad, ymax: hi + pad };
+  const pad = Math.max((hi - lo) * 0.12, minimumFitPadding(lo, hi));
+  const view = { xmin: v.xmin, xmax: v.xmax, ymin: lo - pad, ymax: hi + pad };
+  return goodPlotView(view) ? view : null;
 }
 
 /** The curves a Fit can frame: every plain y = f(x), since an inequality's shading has no top or bottom. */
 export const fittableCurves = (items: readonly GraphItem[]): ((x: number) => number)[] => items.flatMap((it) => (it.type === 'fx' && !it.ineq ? [it.f] : []));
 
 export function squareView(v: PlotView, w: number, h: number): PlotView {
-  const s = Math.max((v.xmax - v.xmin) / w, (v.ymax - v.ymin) / h), cx = (v.xmin + v.xmax) / 2, cy = (v.ymin + v.ymax) / 2;
+  const dx = v.xmax - v.xmin, dy = v.ymax - v.ymin;
+  const s = Math.max(dx / w, dy / h), cx = v.xmin + dx / 2, cy = v.ymin + dy / 2;
   return { xmin: cx - (s * w) / 2, xmax: cx + (s * w) / 2, ymin: cy - (s * h) / 2, ymax: cy + (s * h) / 2 };
 }
 
@@ -191,14 +255,19 @@ export function fitBounds(items: readonly GraphItem[], w: number, h: number, bin
   }
   if (!Number.isFinite(xmin)) return null;
   const dists = items.every(isDistribution);
-  const pw = (xmax - xmin || 2) * 0.15, ph = (ymax - ymin || 2) * 0.15;
+  const pw = Math.max((xmax - xmin || 2) * 0.15, minimumFitPadding(xmin, xmax));
+  const ph = Math.max((ymax - ymin || 2) * 0.15, minimumFitPadding(ymin, ymax));
   const padded = { xmin: xmin - pw, xmax: xmax + pw, ymin: ymin - ph, ymax: ymax + ph };
-  // Squared against the uncovered height, so growing the y range out over the covers leaves the scales equal.
-  const clear = h - cover.top - cover.bottom;
-  const framed = dists ? { xmin, xmax, ymin: -0.12 * ymax, ymax: ymax * 1.18 } : w ? squareView(padded, w, clear > 0 ? clear : h) : padded;
-  const view = clearOfCover(framed, h, cover);
+  // Square against the uncovered rectangle, so extending the view over the covers leaves the scales equal.
+  const clearH = h - cover.top - cover.bottom;
+  const clearW = w - (cover.left ?? 0);
+  // A bell narrower than one representable x step cannot be sampled even in an expanded view.
+  const padDist = xmin < xmax && xmax - xmin <= minimumFitPadding(xmin, xmax) ? minimumFitPadding(xmin, xmax) : 0;
+  const framed = dists ? { xmin: xmin - padDist, xmax: xmax + padDist, ymin: -0.12 * ymax, ymax: ymax * 1.18 }
+    : w ? squareView(padded, clearW > 0 ? clearW : w, clearH > 0 ? clearH : h) : padded;
+  const view = clearOfCover(framed, h, cover, w);
   // Points too far apart to subtract (±1e308) give no usable view.
-  return goodSpan(view.xmin, view.xmax) && goodSpan(view.ymin, view.ymax) ? { view, square: !dists } : { view: homeView(w, h, cover), square: true };
+  return goodPlotView(view) ? { view, square: !dists } : { view: homeView(w, h, cover), square: true };
 }
 
 export function distFitKey(items: readonly GraphItem[]): string {
@@ -311,7 +380,6 @@ export function contourCrossings(a: number, b: number, c: number, d: number): [n
 const TRIG_CALL = /\b(a?(sin|cos|tan|csc|sec|cot)|arc(sin|cos|tan))(?![a-wyzA-Z])/;
 /** Only the periodic ones: asin and acos take −1…1, so a −360…360 window would leave them nothing to draw. */
 const WAVE_CALL = /\b(sin|cos|tan|csc|sec|cot)(?![a-wyzA-Z])/;
-export const callsWave = (text: string): boolean => WAVE_CALL.test(text);
 const draws = (rows: readonly DocRow[], results: readonly (RowResult | undefined)[], call: RegExp) =>
   rows.some((row, k) => row.kind === 'expr' && !row.hidden && !!results[k]?.graph.length && call.test(row.text));
 
@@ -344,13 +412,16 @@ export function piStep(span: number, width: number): PiStep | null {
 }
 
 export function tickLabel(v: number, step: number, plusSign = false): string {
-  if (Math.abs(v) < step / 1e6) return '0';
   const abs = Math.abs(v);
+  if (abs === 0 || abs < step / 1e6) return '0';
+  const stepPower = Math.floor(Math.log10(step) + 1e-9);
   let s: string;
-  if (abs >= 1e6 || abs < 1e-4) s = plusSign ? v.toExponential(1) : v.toExponential(1).replace('e+', 'e');
-  else {
-    const decimals = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
-    s = v.toFixed(decimals);
+  if (abs >= 1e6 || abs < 1e-4) {
+    const decimals = Math.min(16, Math.max(1, Math.floor(Math.log10(abs)) - stepPower));
+    s = v.toExponential(decimals).replace(/(\.\d*?[1-9])0+e|\.0+e/, '$1e');
+    if (!plusSign) s = s.replace('e+', 'e');
+  } else {
+    s = stepPower < -16 ? String(v) : v.toFixed(Math.max(0, -stepPower));
   }
   return s.replace('-', '−');
 }

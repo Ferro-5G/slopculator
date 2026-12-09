@@ -1,12 +1,34 @@
 // Unit table for convert(x, "from", "to"). Each unit maps to a base unit per dimension:
 // base = (x + off) · k, so temperatures (affine) and plain scale factors share one formula.
-import { fail } from './errors';
+import { fail, failOverflow, MAX_EXPR_LENGTH } from './errors';
+import { binaryExponent, timesPowerOfTwo } from './numeric';
 
 interface Unit {
   dim: string;
   k: number;
   off: number;
   name: string;
+  powers?: number[];
+  exponent?: number;
+}
+
+// Length, mass, time, temperature difference, current, angle, data.
+const DIMENSIONS: Record<string, number[]> = {
+  length: [1], area: [2], volume: [3], mass: [0, 1], time: [0, 0, 1],
+  speed: [1, 0, -1], flow: [3, 0, -1], density: [-3, 1],
+  force: [1, 1, -2], pressure: [-1, 1, -2], energy: [2, 1, -2], power: [2, 1, -3],
+  'specific enthalpy': [2, 0, -2], 'humidity ratio': [], dimensionless: [],
+  'temperature difference': [0, 0, 0, 1], 'thermal resistance': [0, -1, 3, 1],
+  'thermal transmittance': [0, 1, -3, -1],
+  current: [0, 0, 0, 0, 1], voltage: [2, 1, -3, 0, -1],
+  angle: [0, 0, 0, 0, 0, 1], data: [0, 0, 0, 0, 0, 0, 1],
+};
+const powersOf = (unit: Unit): number[] | undefined => unit.powers ?? DIMENSIONS[unit.dim];
+function compatible(a: Unit, b: Unit): boolean {
+  if (a.dim === b.dim && !a.powers && !b.powers) return true;
+  const left = powersOf(a), right = powersOf(b);
+  return !!left && !!right && Array.from({ length: 7 }, (_, i) => i)
+    .every((i) => (left[i] ?? 0) === (right[i] ?? 0));
 }
 
 const UNITS: Record<string, Unit> = Object.create(null);
@@ -144,6 +166,7 @@ add('pressure', 9.80665, ['mmH2O', 'mmwc', 'mm wc', 'mm H2O']);
 
 // Power (watts). Btu are International Table.
 add('power', 1, ['W', 'watt', 'watts']);
+add('power', 1e-3, ['mW', 'milliwatt', 'milliwatts']);
 add('power', 1000, ['kW', 'kilowatt', 'kilowatts']);
 add('power', 1e6, ['MW', 'megawatt', 'megawatts']);
 add('power', 745.69987158227, ['hp', 'horsepower']);
@@ -163,6 +186,12 @@ add('energy', 4.184, ['cal', 'calorie', 'calories']);
 add('energy', 4184, ['kcal', 'kilocalorie', 'kilocalories']);
 add('energy', 1055.05585262, ['Btu', 'BTU', 'btu']);
 add('energy', 105505585.262, ['therm', 'therms']);
+
+add('force', 1, ['N', 'newton', 'newtons']);
+add('force', 4.4482216152605, ['lbf', 'pound-force']);
+add('current', 1, ['A', 'amp', 'ampere', 'amperes']);
+add('voltage', 1, ['V', 'volt', 'volts']);
+add('dimensionless', 1, ['1']);
 
 // Volume flow (cubic meters per second). Gallons are US.
 add('flow', 1, ['m3/s', 'm³/s']);
@@ -189,6 +218,7 @@ add('density', 16.018463374, ['lb/ft3', 'lb/ft³']);
 // Temperature difference (kelvin). A ΔT scales without the offset that a temperature has.
 add('temperature difference', 1, ['dK', 'dC', 'delta K', 'delta C', 'ΔK', 'ΔC', 'Δ°C']);
 add('temperature difference', 5 / 9, ['dF', 'delta F', 'ΔF', 'Δ°F']);
+add('temperature difference', 5 / 9, ['dR', 'delta R', 'ΔR', 'Δ°R']);
 
 // Thermal resistance (m²·K/W) and transmittance (W/m²·K), in the units building envelopes are rated in.
 add('thermal resistance', 1, ['RSI']);
@@ -204,18 +234,69 @@ function candidates(raw: string): Unit[] {
   return LOWER[s.toLowerCase()] ?? LOWER[squeezed.toLowerCase()] ?? [];
 }
 
-function findUnit(raw: string): Unit | null {
-  const hits = candidates(raw);
-  return hits.length === 1 ? hits[0] : null;
-}
-
-function lookup(raw: string): Unit {
+function lookup(raw: string, compound = true): Unit {
   const hits = candidates(raw);
   if (hits.length === 1) return hits[0];
   if (hits.length > 1) {
     fail(`Unit "${raw}" is ambiguous. Use one of ${hits.map((u) => `"${u.name}"`).join(' or ')}${hits.every((u) => u.dim === 'data') ? ' (capital B is bytes, small b is bits)' : ''}`);
   }
-  return fail(`Unknown unit "${raw}". Try units like m, ft, mi, kg, lb, L, gal, s, h, mph, °C, °F, MB, deg, psi, kW, Btu/h, CFM`);
+  if (compound && /[*·×/^²³()]/.test(raw)) return compoundUnit(raw);
+  return fail(`Unknown unit "${raw}". Check the unit symbol`);
+}
+
+function compoundUnit(raw: string): Unit {
+  if (raw.length > 256) fail('Compound units must be at most 256 characters');
+  const parts = raw.replace(/²/g, '^2').replace(/³/g, '^3').split(/([*·×/^()])/).map((s) => s.trim()).filter(Boolean);
+  let at = 0;
+  const invalid = () => fail(`Invalid compound unit "${raw}". Use products, quotients, or whole-number powers`);
+  function product(depth: number): [Unit, number][] {
+    if (depth > 12) invalid();
+    const factors: [Unit, number][] = [];
+    let sign = 1;
+    do {
+      const part = parts[at++];
+      let group: [Unit, number][];
+      if (part === '(') {
+        group = product(depth + 1);
+        if (parts[at++] !== ')') invalid();
+      } else {
+        if (!part || /^[*·×/^)]$/.test(part)) invalid();
+        const unit = lookup(part, false);
+        if (unit.dim === 'temperature') fail('Use temperature differences such as dC or dF in compound units');
+        group = [[unit, 1]];
+      }
+      let power = sign;
+      if (parts[at] === '^') {
+        at++;
+        const token = parts[at++];
+        if (!/^[+-]?\d+$/.test(token ?? '') || Math.abs(Number(token)) > 12) invalid();
+        power *= Number(token);
+      }
+      for (const [unit, n] of group) factors.push([unit, n * power]);
+      const op = parts[at];
+      if (op !== '/' && op !== '*' && op !== '·' && op !== '×') break;
+      at++;
+      sign = op === '/' ? -1 : 1;
+    } while (true);
+    return factors;
+  }
+  const factors = product(0);
+  if (at !== parts.length || factors.some(([, n]) => Math.abs(n) > 12)) invalid();
+  const powers = Array<number>(7).fill(0);
+  let k = 1, exponent = 0;
+  for (const [unit, n] of factors) {
+    powersOf(unit)!.forEach((value, i) => { powers[i] += value * n; });
+    const shift = Math.floor(Math.log2(unit.k));
+    k *= (unit.k / 2 ** shift) ** n;
+    const normalize = Math.floor(Math.log2(k));
+    k /= 2 ** normalize;
+    exponent += shift * n + normalize;
+  }
+  return { dim: 'compound unit', k, off: 0, name: raw, powers, exponent };
+}
+
+function findUnit(raw: string): Unit | null {
+  try { return lookup(raw); } catch { return null; }
 }
 
 const EXAMPLES: Record<string, string[]> = {
@@ -239,13 +320,29 @@ export function isUnit(raw: string): boolean {
 export function unitConverter(from: string, to: string): (x: number) => number {
   let a = lookup(from), b = lookup(to);
   // "ton" is mass until the other side is power, like convert(36000, "Btu/h", "ton").
-  if (a.dim === 'power' && isTon(b)) b = TON_OF_COOLING;
-  if (b.dim === 'power' && isTon(a)) a = TON_OF_COOLING;
-  if (a.dim !== b.dim) fail(`Can't convert ${from} (${a.dim}) to ${to} (${b.dim}). Both units must measure the same thing`);
-  if (a === b) return (x) => x;
+  if (isTon(b) && compatible(a, TON_OF_COOLING)) b = TON_OF_COOLING;
+  if (isTon(a) && compatible(b, TON_OF_COOLING)) a = TON_OF_COOLING;
+  if (!compatible(a, b)) fail(`Can't convert ${from} (${a.dim}) to ${to} (${b.dim})`);
+  // Combine the scales before multiplying: going through the base unit can overflow or underflow.
+  const ratio = a.k / b.k;
+  const exponent = (a.exponent ?? 0) - (b.exponent ?? 0);
+  const scale = timesPowerOfTwo(ratio, exponent);
   return (x) => {
-    const mid = ((x + a.off) * a.k) / b.k;
-    return snap(mid - b.off, Math.abs(mid));
+    if (!Number.isFinite(x)) fail('The value to convert must be finite');
+    if (a.dim === 'temperature' && x < -a.off) fail(`Temperature can't be below absolute zero (${-a.off} ${a.name})`);
+    if (a === b) return x;
+    const offset = x + a.off;
+    let mid = 0;
+    if (offset !== 0) {
+      if (Number.isFinite(scale) && scale >= 2 ** -1022) mid = offset * scale;
+      else {
+        const shift = binaryExponent(offset);
+        mid = timesPowerOfTwo((offset / 2 ** shift) * ratio, shift + exponent);
+      }
+    }
+    const result = mid - b.off;
+    if (!Number.isFinite(result)) failOverflow(`The result in ${b.name} is too large to calculate`);
+    return snap(result, Math.abs(mid));
   };
 }
 
@@ -257,7 +354,7 @@ const isTon = (u: Unit): boolean => u === UNITS.ton;
  */
 function snap(r: number, scale: number): number {
   if (!Number.isFinite(r) || r === 0) return r;
-  const tol = Math.max(Math.abs(r), scale) * Number.EPSILON * 8;
+  const tol = Math.max(Math.abs(r), scale) * (Number.EPSILON * 8);
   if (Math.abs(r) <= tol) return 0;
   for (let p = 1; p <= 13; p++) {
     const s = Number(r.toPrecision(p));
@@ -271,10 +368,11 @@ function snap(r: number, scale: number): number {
  * is unknown or ambiguous. Lines like this are worked out as the convert call they name.
  */
 export function unitPhrase(text: string, known: (name: string) => boolean = isUnit): string | null {
+  if (text.length > MAX_EXPR_LENGTH) return null;
   const m = /^\s*(?:convert\s+)?(-?(?:\d[\d,]*(?:\.\d*)?|\.\d+))\s*([^\s\d(),"=+*/^-][^\s(),"=+*^]*(?:\^\d)?)\s+(?:to|in|into|as|->|→)\s+([^\s(),"=+*^]+(?:\^\d)?)\s*$/i.exec(text);
   if (!m) return null;
   // m^2 is how a keyboard writes m², which the table knows as m2.
-  const from = m[2].replace('^', ''), to = m[3].replace('^', '');
+  const from = m[2], to = m[3];
   if (!known(from) || !known(to)) return null;
   return `convert(${m[1].replace(/,/g, '')}, "${from}", "${to}")`;
 }

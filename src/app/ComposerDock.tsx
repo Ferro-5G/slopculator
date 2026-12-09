@@ -1,23 +1,60 @@
-import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, Fragment, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CornerDownLeft, Grid3x3 } from 'lucide-react';
 import type { RowResult } from '../engine/document';
 import type { DisplayOpts } from '../engine/format';
-import { applyCompletion, completions as findCompletions, USAGE, type Candidate } from '../ui/complete';
-import { composerAnswer, composerError } from '../ui/composerline';
-import { padRows, type Key } from '../ui/keypad';
-import { faceText, FLUIDS, ROW1, TABS, tileKey } from '../ui/thumbindex';
+import { applyCompletion, completions as findCompletions, SUGGESTION_CELL_WIDTH, USAGE, type Candidate } from '../ui/complete';
+import { composerAnswer, composerError, composerState } from '../ui/composerline';
+import { contrastingInk } from '../ui/appearance';
+import { tabColorFor, type Palette } from '../ui/palettes';
+import { AC, capTone, CARET_DELAY_MS, CARET_REPEAT_MS, CLEAR_ARM_MS, CLEAR_MS, PAD_TOP, padRows, type Key } from '../ui/keypad';
+import { faceText, FLUIDS, TABS, tileCaption, tileKey } from '../ui/thumbindex';
+import { popoverBounds } from '../ui/viewportbox';
 import type { SheetNames } from '../ui/typeset';
 import { ComposerMirror } from './MathView';
-import { cn, Button, Segmented } from './ui';
+import { cn, Button, handleChoiceKeys, Segmented } from './ui';
+
+/** Whether full tactile motion is allowed (respects Settings motion mode and OS reduced motion). */
+function motionFull(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pref = document.documentElement.dataset.motion;
+  if (pref === 'off' || pref === 'reduced') return false;
+  return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+/** Tactile spring press + specular flash on keycaps and Enter, visible even on quick thumb taps. */
+function pulseKey(el: HTMLElement | null, kind: 'key' | 'enter' = 'key'): void {
+  if (!el || !motionFull() || typeof el.animate !== 'function') return;
+  const depth = kind === 'enter' ? 0.945 : 0.935;
+  const flash = kind === 'enter' ? 1.16 : 1.36;
+  el.animate(
+    [
+      { transform: 'scale(1)', filter: 'brightness(1)' },
+      { transform: `scale(${depth})`, filter: `brightness(${flash})`, offset: 0.22 },
+      { transform: 'scale(1.015)', filter: 'brightness(1.06)', offset: 0.72 },
+      { transform: 'scale(1)', filter: 'brightness(1)' },
+    ],
+    { duration: 230, easing: 'cubic-bezier(.2, .8, .2, 1)' },
+  );
+}
+
+/** One key of the pad. Its height, gap and corner come from the stylesheet, which sizes them for a thumb on a phone. */
+const KEY = 'flex h-[var(--key-h)] items-center justify-center rounded-[var(--key-radius)] border border-[var(--border)] cursor-pointer outline-none transition-[background-color,scale] duration-100 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-[var(--ring)]';
+/** Digits are the lightest keys on the pad, so the block a thumb types on most stands out from the keys round it. */
+const KEY_NUM = 'bg-[var(--key-num)] text-[17px] font-medium text-[var(--foreground)] hover:bg-[var(--key-num-hover)] active:bg-[var(--key-num-hover)] pointer-coarse:text-[22px]';
+const KEY_FN = 'bg-[var(--key-fn)] text-[15px] font-medium text-[var(--foreground)] hover:bg-[var(--key-fn-hover)] active:bg-[var(--key-fn-hover)] pointer-coarse:text-[19px]';
+/** x, y, π and e are set as the sheet sets them. */
+const MATH_LETTER = /^[a-zπ]$/;
 
 export interface ComposerDockHandle {
   focus: () => void;
+  input: () => HTMLInputElement | null;
   insertTemplate: (ins: string) => void;
 }
 
 interface ComposerDockProps {
   text: string;
   editingId: string | null;
+  inserting: boolean;
   placeholder: string;
   previewResult: RowResult | undefined;
   display: DisplayOpts;
@@ -25,6 +62,10 @@ interface ComposerDockProps {
   candidates: readonly Candidate[];
   keypadOpen: boolean;
   embedded?: boolean;
+  /** A phone's touch screen: the app's own keys type, and the phone's keyboard waits behind ABC. */
+  touchKeys?: boolean;
+  phonePalette?: Palette;
+  onPhoneTabChange?: (tabIdx: number | null) => void;
   onTextChange: (next: string) => void;
   onCommit: () => void;
   onCancelEdit: () => void;
@@ -38,6 +79,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   {
     text,
     editingId,
+    inserting,
     placeholder,
     previewResult,
     display,
@@ -45,6 +87,9 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     candidates,
     keypadOpen,
     embedded = false,
+    touchKeys = false,
+    phonePalette,
+    onPhoneTabChange,
     onTextChange,
     onCommit,
     onCancelEdit,
@@ -57,14 +102,83 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 ) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [caret, setCaret] = useState(0);
+  const canCancel = editingId !== null || inserting;
+  const commitLabel = inserting ? 'Insert' : editingId ? 'Done' : 'Enter';
+  // A line opened for editing arrives whole, with the field's caret at its end; the typeset copy's caret goes there too.
+  const [shownEdit, setShownEdit] = useState(editingId);
+  if (shownEdit !== editingId) {
+    setShownEdit(editingId);
+    setCaret(text.length);
+  }
   const [compIdx, setCompIdx] = useState(0);
   const [padTab, setPadTab] = useState<string>('Pad');
   const [fluidIdx, setFluidIdx] = useState(0);
+  // Hold-to-clear on ⌫ (250 ms arms red, 800 ms clears the line) and hold-to-repeat on ← / →, matching iOS and Android.
+  const [clearArmed, setClearArmed] = useState(false);
+  const suggestionsId = useId();
+  const [dismissedCompletion, setDismissedCompletion] = useState<string | null>(null);
+  const holdRef = useRef<{ arm?: number; clear?: number; delay?: number; repeat?: number; consumed?: boolean }>({});
+  const stateRef = useRef({ text, onTextChange });
+  stateRef.current = { text, onTextChange };
+
+  const cancelHold = () => {
+    const h = holdRef.current;
+    if (h.arm !== undefined) window.clearTimeout(h.arm);
+    if (h.clear !== undefined) window.clearTimeout(h.clear);
+    if (h.delay !== undefined) window.clearTimeout(h.delay);
+    if (h.repeat !== undefined) window.clearInterval(h.repeat);
+    h.arm = undefined;
+    h.clear = undefined;
+    h.delay = undefined;
+    h.repeat = undefined;
+    setClearArmed(false);
+  };
+
+  const stepCaret = (dir: -1 | 1) => {
+    const el = inputRef.current;
+    const len = stateRef.current.text.length;
+    const pos = el?.selectionStart ?? len;
+    const next = Math.max(0, Math.min(len, pos + dir));
+    setCaret(next);
+    el?.focus();
+    el?.setSelectionRange(next, next);
+  };
+
+  const startHold = (k: Key) => {
+    cancelHold();
+    holdRef.current.consumed = false;
+    if (k.action === 'back') {
+      if (!stateRef.current.text.length) return;
+      // Hold-to-clear countdown matches CLEAR_ARM_MS and CLEAR_MS in src/ui/keypad.ts; cleared on pointerup/cancel.
+      holdRef.current.arm = window.setTimeout(() => setClearArmed(true), CLEAR_ARM_MS);
+      holdRef.current.clear = window.setTimeout(() => {
+        holdRef.current.consumed = true;
+        cancelHold();
+        stateRef.current.onTextChange('');
+        setCaret(0);
+        inputRef.current?.focus();
+      }, CLEAR_MS);
+      window.addEventListener('pointerup', cancelHold, { once: true });
+      window.addEventListener('pointercancel', cancelHold, { once: true });
+      return;
+    }
+    if (k.action === 'left' || k.action === 'right') {
+      const dir = k.action === 'left' ? -1 : 1;
+      // Caret key repeat delay matches CARET_DELAY_MS in src/ui/keypad.ts; cleared on pointerup/cancel.
+      holdRef.current.delay = window.setTimeout(() => {
+        holdRef.current.consumed = true;
+        stepCaret(dir);
+        holdRef.current.repeat = window.setInterval(() => stepCaret(dir), CARET_REPEAT_MS);
+      }, CARET_DELAY_MS);
+      window.addEventListener('pointerup', cancelHold, { once: true });
+      window.addEventListener('pointercancel', cancelHold, { once: true });
+    }
+  };
 
   const completion = useMemo(() => {
-    if (!text.trim()) return null;
+    if (!text.trim() || text === dismissedCompletion) return null;
     return findCompletions(text, caret, [...candidates], 6);
-  }, [text, caret, candidates]);
+  }, [text, caret, candidates, dismissedCompletion]);
 
   const completions = completion?.items ?? [];
   const activeCompIdx = completions.length ? Math.min(compIdx, completions.length - 1) : 0;
@@ -87,6 +201,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 
   useImperativeHandle(ref, () => ({
     focus: () => inputRef.current?.focus(),
+    input: () => inputRef.current,
     insertTemplate: insertAtCaret,
   }));
 
@@ -143,16 +258,549 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 
   const liveAnswer = composerAnswer(text, previewResult, display);
   const liveError = composerError(text, previewResult, { typing: true, calm: true });
+  const cState = composerState(text, previewResult, { update: editingId !== null, calm: true });
 
   const tabItems = useMemo(() => {
-    const shortName: Record<string, string> = { Chance: 'Prob', Matrix: 'Mat' };
-    return [
-      { value: 'Pad', label: '123' },
-      ...TABS.map((t) => ({ value: t.name, label: shortName[t.name] ?? t.name })),
-    ];
+    return [{ value: 'Pad', label: '123' }, ...TABS.map((t) => ({ value: t.name, label: t.name }))];
   }, []);
 
   const selectedTab = useMemo(() => TABS.find((t) => t.name === padTab), [padTab]);
+
+  // The system keyboard, which a phone holds back until ABC asks for it.
+  const [abc, setAbc] = useState(false);
+  const switchingKeyboard = useRef(false);
+  const setKeyboard = (on: boolean) => {
+    const el = inputRef.current;
+    setAbc(on);
+    if (on) onPhoneTabChange?.(null);
+    else {
+      const idx = TABS.findIndex((t) => t.name === padTab);
+      onPhoneTabChange?.(idx >= 0 ? idx : null);
+    }
+    if (!el) return;
+    // A browser decides about its keyboard as focus lands, so the mode is on the field before it is focused again.
+    switchingKeyboard.current = true;
+    el.inputMode = on ? 'text' : 'none';
+    el.blur();
+    el.focus();
+    switchingKeyboard.current = false;
+  };
+
+  const pickTab = (name: string) => {
+    if (abc) setKeyboard(false);
+    setPadTab(name);
+    const idx = TABS.findIndex((t) => t.name === name);
+    onPhoneTabChange?.(idx >= 0 ? idx : null);
+  };
+
+  const keyButton = (k: Key, idx: number) => (
+    <button
+      key={`${k.label}-${idx}`}
+      type="button"
+      data-key={k.label}
+      data-action={k.action}
+      data-armed={k.action === 'back' && clearArmed ? '' : undefined}
+      title={k.title}
+      aria-label={k.title ?? k.label}
+      onMouseDown={(e) => e.preventDefault()}
+      onPointerDown={() => startHold(k)}
+      onPointerUp={cancelHold}
+      onPointerCancel={cancelHold}
+      onPointerLeave={cancelHold}
+      onClick={() => {
+        if (holdRef.current.consumed) { holdRef.current.consumed = false; return; }
+        handleKeyPress(k);
+      }}
+      className={cn(
+        KEY,
+        k.action === 'back' && 'relative overflow-hidden',
+        k.wide && 'col-span-2',
+        capTone(k) === 'num' ? KEY_NUM : KEY_FN,
+        // ÷ × − +, the only keys in the accent, as every front end draws them.
+        capTone(k) === 'op' && 'text-[19px] font-semibold text-[var(--accent-ink)] pointer-coarse:text-[24px]',
+        MATH_LETTER.test(k.label) && 'font-[family-name:var(--slop-math)] text-[18px] italic pointer-coarse:text-[22px]',
+      )}
+    >
+      {k.label}
+    </button>
+  );
+
+  const keys = keypadOpen && (
+    // In a wide window's centred dock the pad keeps a pad's width, where its keys would otherwise stretch into bars.
+    <div className={cn('flex flex-col gap-2 pt-0.5', !embedded && 'mx-auto w-full max-w-[440px]')}>
+      <div className="flex items-center gap-1">
+        <div
+          role="radiogroup"
+          aria-label="Keypad category"
+          onKeyDown={handleChoiceKeys}
+          className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pointer-coarse:gap-0"
+        >
+          {tabItems.map((tab) => {
+            const active = !abc && tab.value === padTab;
+            return (
+              <button
+                key={tab.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                tabIndex={tab.value === padTab ? 0 : -1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pickTab(tab.value)}
+                className={cn(
+                  // On a phone the six names, ABC and AC share one row: the type and its padding give a little with the width.
+                  'inline-flex h-7.5 shrink-0 items-center rounded-full text-[12.5px] font-medium transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] pointer-coarse:h-9 pointer-coarse:text-[clamp(12px,3.3vw,13.5px)]',
+                  // The chosen tab is a pill a step away from what it sits on: the phone's sheet, or a wide window's dock.
+                  active
+                    ? cn(embedded ? 'bg-[var(--control-active)]' : 'bg-[var(--well)]', 'px-3 text-[var(--foreground)] pointer-coarse:px-[clamp(8px,2.4vw,11px)]')
+                    : 'px-2 text-[var(--muted-foreground)] hover:text-[var(--foreground)] pointer-coarse:px-[clamp(3px,1.1vw,5px)]',
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <span className="h-4 w-px shrink-0 bg-[var(--border-strong)] pointer-coarse:hidden" />
+        {touchKeys && (
+          <button
+            type="button"
+            aria-pressed={abc}
+            title="Type with the phone's keyboard"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setKeyboard(!abc)}
+            className={cn(
+              'inline-flex h-9 shrink-0 items-center rounded-full px-[clamp(4px,1.4vw,7px)] text-[clamp(12px,3.3vw,13.5px)] font-medium cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]',
+              abc ? 'bg-[var(--control-active)] px-[clamp(8px,2.4vw,11px)] text-[var(--foreground)]' : 'text-[var(--muted-foreground)]',
+            )}
+          >
+            ABC
+          </button>
+        )}
+        <button
+          type="button"
+          data-action="clearall"
+          title={AC.title}
+          aria-label="AC, clear all lines"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onClearAll}
+          className="inline-flex h-7.5 shrink-0 items-center rounded-full px-2 text-[12.5px] font-semibold text-[var(--destructive)] hover:bg-[color-mix(in_srgb,var(--destructive)_14%,transparent)] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] pointer-coarse:h-9 pointer-coarse:px-[clamp(4px,1.4vw,7px)] pointer-coarse:text-[clamp(12px,3.3vw,13.5px)]"
+        >
+          AC
+        </button>
+      </div>
+
+      {abc ? null : padTab === 'Pad' ? (
+        <div className="grid grid-cols-6 gap-[var(--key-gap)]">
+          {[...PAD_TOP, ...padRows(false).flat()].map(keyButton)}
+        </div>
+      ) : selectedTab ? (
+        // As tall as the number pad it stands in for, so choosing a tab moves nothing above it.
+        <div className="flex h-[calc(var(--key-h)*5+var(--key-gap)*4)] flex-col gap-2">
+          {selectedTab.pages.some((p) => p.tiles.some((t) => t.fluid)) && (
+            <div className="flex shrink-0 items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-[var(--muted-foreground)]">Refrigerant</span>
+              <Segmented
+                aria-label="Refrigerant"
+                items={FLUIDS.map((f, i) => ({ value: String(i), label: f.label }))}
+                value={String(fluidIdx)}
+                onValueChange={(v) => setFluidIdx(Number(v))}
+              />
+            </div>
+          )}
+          <div className="scroll-area flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-1">
+            {selectedTab.pages.map((page) => (
+              <div key={page.name}>
+                <div className="mb-1.5 text-[12px] font-medium text-[var(--muted-foreground)]">{page.name}</div>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(92px,1fr))] gap-[var(--key-gap)]">
+                  {page.tiles.map((tile) => {
+                    const resolved = tileKey(tile, FLUIDS[fluidIdx]?.key.ins);
+                    const caption = tileCaption(tile);
+                    return (
+                      <button
+                        key={`${page.name}-${tile.name}-${tile.face}`}
+                        type="button"
+                        title={tile.say}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          handleKeyPress(resolved);
+                          // On a phone the next thing typed is the function's argument, so its digits come back.
+                          if (touchKeys) setPadTab('Pad');
+                        }}
+                        className="flex min-h-10 flex-col items-start justify-center rounded-[var(--key-radius)] border border-[var(--border)] bg-[var(--key-fn)] px-2.5 py-1.5 text-left hover:bg-[var(--key-fn-hover)] active:scale-[0.97] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] pointer-coarse:min-h-12"
+                      >
+                        <span className="text-[13px] font-medium text-[var(--foreground)] pointer-coarse:text-[15px]">{faceText(tile.face)}</span>
+                        {caption && <span className="font-mono text-[10.5px] text-[var(--muted-foreground)] pointer-coarse:text-[11.5px]">{caption}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  const field = (
+    <input
+      ref={inputRef}
+      className={embedded
+        ? 'ph-input'
+        : 'h-9 min-w-0 flex-1 bg-transparent px-2 font-mono text-[14px] text-[var(--foreground)] placeholder:font-sans placeholder:text-[var(--muted-foreground)] rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]'}
+      type="text"
+      // A phone types with the app's keys: its own keyboard would cover them, so it stays down until ABC.
+      inputMode={touchKeys && !abc ? 'none' : 'text'}
+      enterKeyHint="enter"
+      value={text}
+      placeholder={placeholder || (embedded ? 'Type math…' : 'Type math, sliders, or curves…')}
+      spellCheck={false}
+      autoComplete="off"
+      autoCapitalize="off"
+      autoCorrect="off"
+      aria-label="Math expression"
+      aria-autocomplete="list"
+      aria-invalid={Boolean(liveError)}
+      aria-controls={completions.length ? suggestionsId : undefined}
+      aria-activedescendant={completions.length ? `${suggestionsId}-${activeCompIdx}` : undefined}
+      aria-keyshortcuts="Enter Escape ArrowUp"
+      onBlur={() => {
+        // The phone's keyboard was put away from its own Done key: the app's keys take over again.
+        if (abc && !switchingKeyboard.current) {
+          setAbc(false);
+          if (inputRef.current) inputRef.current.inputMode = 'none';
+        }
+      }}
+      onChange={(e) => {
+        onTextChange(e.target.value);
+        setCaret(e.target.selectionStart ?? e.target.value.length);
+        setCompIdx(0);
+        setDismissedCompletion(null);
+      }}
+      onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key === 'Escape' && (canCancel || completions.length)) {
+          e.preventDefault();
+          if (canCancel) onCancelEdit();
+          else setDismissedCompletion(text);
+          return;
+        }
+        if (completions.length > 0) {
+          if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); acceptCompletion(activeCompIdx); return; }
+          if (e.key === 'ArrowDown') { e.preventDefault(); setCompIdx((i) => (i + 1) % completions.length); return; }
+          if (e.key === 'ArrowUp') { e.preventDefault(); setCompIdx((i) => (i - 1 + completions.length) % completions.length); return; }
+        } else if (e.key === 'ArrowUp' && !text.trim()) {
+          e.preventDefault();
+          onEditPrev();
+          return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onCommit(); return; }
+      }}
+    />
+  );
+
+  // ---- The phone's dock, as the phone app draws it: the typeset line in its box, one row of tabs, the keys.
+  const [pageIdx, setPageIdx] = useState(0);
+  const composerWrapRef = useRef<HTMLDivElement>(null);
+  const rimRef = useRef<HTMLSpanElement>(null);
+  const sheenRef = useRef<HTMLSpanElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const inkRef = useRef<HTMLSpanElement>(null);
+  const inkPlacedRef = useRef(false);
+  const inkPrevLeftRef = useRef(0);
+  const prevStateRef = useRef(cState);
+  const prevAnswerRef = useRef(liveAnswer);
+  const driftAngleRef = useRef(110);
+
+  const shakeComposer = () => {
+    const el = composerWrapRef.current;
+    if (!el || !motionFull() || typeof el.animate !== 'function') return;
+    el.animate(
+      [
+        { transform: 'translateX(0)' },
+        { transform: 'translateX(-6px)', offset: 0.18 },
+        { transform: 'translateX(5px)', offset: 0.38 },
+        { transform: 'translateX(-3px)', offset: 0.58 },
+        { transform: 'translateX(1.5px)', offset: 0.78 },
+        { transform: 'translateX(0)' },
+      ],
+      { duration: 280, easing: 'ease-out' },
+    );
+  };
+
+  const handlePhoneCommit = () => {
+    if (!text.trim() && !canCancel) shakeComposer();
+    onCommit();
+  };
+
+  // Aurora ignition trace (idle -> active), specular rim sheen on ok/new answer, and one-shot conic drift on changes.
+  useLayoutEffect(() => {
+    if (!embedded) return;
+    const wasState = prevStateRef.current;
+    const wasAnswer = prevAnswerRef.current;
+    prevStateRef.current = cState;
+    prevAnswerRef.current = liveAnswer;
+    const rim = rimRef.current;
+    const sheen = sheenRef.current;
+    if (!rim || !motionFull()) return;
+    if (cState !== 'idle') {
+      driftAngleRef.current += 360;
+      rim.style.setProperty('--ph-aurora-angle', `${driftAngleRef.current}deg`);
+    }
+    const ignited = wasState === 'idle' && cState !== 'idle';
+    if (ignited && typeof rim.animate === 'function') {
+      rim.animate(
+        [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)' }],
+        { duration: 420, easing: 'cubic-bezier(.22, 1, .36, 1)' },
+      );
+    }
+    const workedOut = (wasState !== 'ok' && cState === 'ok') || (cState === 'ok' && liveAnswer !== null && liveAnswer !== wasAnswer);
+    if ((ignited || workedOut) && sheen && typeof sheen.animate === 'function') {
+      sheen.animate(
+        [
+          { backgroundPosition: '130% 0%', opacity: 0 },
+          { backgroundPosition: '90% 0%', opacity: 0.95, offset: 0.18 },
+          { backgroundPosition: '-10% 0%', opacity: 0.85, offset: 0.8 },
+          { backgroundPosition: '-35% 0%', opacity: 0 },
+        ],
+        { duration: ignited ? 480 : 700, easing: 'cubic-bezier(.22, 1, .36, 1)' },
+      );
+    }
+  }, [embedded, cState, liveAnswer, padTab]);
+
+  // Liquid-stretch gliding tab pill: leading edge snaps faster (260ms) than trailing edge (360ms), matching iOS DeckBar.
+  const placeTabInk = (instant: boolean) => {
+    const bar = tabsRef.current;
+    const ink = inkRef.current;
+    if (!bar || !ink) return;
+    const active = bar.querySelector<HTMLElement>(".ph-tab[aria-checked='true'], .ph-tab[aria-pressed='true']");
+    if (!active) { ink.style.opacity = '0'; return; }
+    const barRect = bar.getBoundingClientRect();
+    const tabRect = active.getBoundingClientRect();
+    if (barRect.width <= 0 || tabRect.width <= 0) return;
+    const left = tabRect.left - barRect.left;
+    const right = barRect.right - tabRect.right;
+    const tabIdx = !abc ? TABS.findIndex((t) => t.name === padTab) : -1;
+    const activeTint = tabIdx >= 0 && phonePalette ? tabColorFor(phonePalette, tabIdx) : (phonePalette?.accent2 ?? 'var(--ph-accent)');
+    const animate = !instant && inkPlacedRef.current && motionFull();
+    if (animate) {
+      const rightward = left >= inkPrevLeftRef.current;
+      const lead = '260ms cubic-bezier(.32, .72, 0, 1)';
+      const trail = '360ms cubic-bezier(.22, 1, .36, 1)';
+      ink.style.transition = `left ${rightward ? trail : lead}, right ${rightward ? lead : trail}, background-color 240ms ease, box-shadow 240ms ease`;
+    } else {
+      ink.style.transition = 'none';
+    }
+    ink.style.left = `${left}px`;
+    ink.style.right = `${right}px`;
+    ink.style.backgroundColor = activeTint;
+    ink.style.boxShadow = `0 0 14px color-mix(in srgb, ${activeTint} 52%, transparent)`;
+    ink.style.opacity = '1';
+    inkPlacedRef.current = true;
+    inkPrevLeftRef.current = left;
+  };
+
+  useLayoutEffect(() => {
+    if (!embedded) return;
+    placeTabInk(false);
+    const bar = tabsRef.current;
+    if (!bar || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => placeTabInk(true));
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, [embedded, padTab, abc, phonePalette]);
+
+  const phoneKey = (k: Key, idx: number) => (
+    <button
+      key={`${k.label}-${idx}`}
+      type="button"
+      className="ph-key"
+      data-key={k.label}
+      data-action={k.action}
+      data-armed={k.action === 'back' && clearArmed ? '' : undefined}
+      data-tone={capTone(k)}
+      data-math={MATH_LETTER.test(k.label) ? '' : undefined}
+      data-word={k.label.length > 2 ? '' : undefined}
+      data-wide={k.wide ? '' : undefined}
+      title={k.title}
+      aria-label={k.title ?? k.label}
+      onMouseDown={(e) => e.preventDefault()}
+      onPointerDown={(e) => { pulseKey(e.currentTarget, 'key'); startHold(k); }}
+      onPointerUp={cancelHold}
+      onPointerCancel={cancelHold}
+      onPointerLeave={cancelHold}
+      onClick={() => {
+        if (holdRef.current.consumed) { holdRef.current.consumed = false; return; }
+        handleKeyPress(k);
+      }}
+    >
+      {k.label}
+    </button>
+  );
+  const page = selectedTab?.pages[Math.min(pageIdx, selectedTab.pages.length - 1)];
+  const suggestions = completions.length > 0 && (
+    <Suggestions id={suggestionsId} items={completions} active={activeCompIdx} phone={embedded} accept={acceptCompletion} />
+  );
+  const phoneDock = embedded && (
+    <div>
+      <div className="relative">
+        {suggestions}
+
+        {/* One line, typeset as it is typed. The field lies over it unseen, so the phone's own editing still works. */}
+        <div className="ph-composer-wrap" ref={composerWrapRef} data-state={cState}>
+          <div className="ph-aurora" aria-hidden="true">
+            <span className="ph-aurora-bloom" />
+            <span className="ph-aurora-fill" />
+            <span className="ph-aurora-rim" ref={rimRef} />
+            <span className="ph-aurora-sheen" ref={sheenRef} />
+          </div>
+          <div className="ph-composer" data-lit={text.trim() || editingId ? '' : undefined} data-state={cState}>
+            <div className="ph-line" data-tail={caret >= text.length - 4 ? '' : undefined}>
+              <span className="ph-line-track">
+                {text ? (
+                  <ComposerMirror text={text} caret={caret} names={names} />
+                ) : (
+                  <>
+                    <span className="composer-caret" />
+                    <span className="ph-placeholder">{placeholder || 'Type math…'}</span>
+                  </>
+                )}
+              </span>
+              {field}
+            </div>
+            {liveAnswer && !(editingId && text.length > 14) ? (
+              <span className="ph-live"><span className="ph-live-eq">= </span>{liveAnswer}</span>
+            ) : liveError && !(editingId && text.length > 14) ? (
+              <span className="ph-live-err">{liveError.short}</span>
+            ) : null}
+            {canCancel && (
+              <button type="button" className="ph-cancel" onMouseDown={(e) => e.preventDefault()} onClick={onCancelEdit}>Cancel</button>
+            )}
+            <button
+              type="button"
+              className="ph-enter"
+              aria-label={commitLabel}
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => pulseKey(e.currentTarget, 'enter')}
+              onClick={handlePhoneCommit}
+            >
+              {commitLabel.toUpperCase()}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="ph-tray" data-abc={abc ? '' : undefined}>
+      <div className="ph-tabs" ref={tabsRef}>
+        <span className="ph-tab-ink" ref={inkRef} aria-hidden="true" />
+        <div role="radiogroup" aria-label="Keypad category" className="ph-tabstrip" onScroll={() => placeTabInk(true)} onKeyDown={handleChoiceKeys}>
+          {tabItems.map((tab, i) => {
+            const tint = i > 0 && phonePalette ? tabColorFor(phonePalette, i - 1) : undefined;
+            const style = tint ? ({ '--tab-tint': tint, '--tab-on': contrastingInk(tint) } as React.CSSProperties) : undefined;
+            return (
+              <Fragment key={tab.value}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!abc && tab.value === padTab}
+                  tabIndex={tab.value === padTab ? 0 : -1}
+                  className={cn('ph-tab', i === 0 && 'ph-tab-123')}
+                  style={style}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { pickTab(tab.value); setPageIdx(0); }}
+                >
+                  {tab.label}
+                </button>
+                {i === 0 && <span className="ph-rule" />}
+              </Fragment>
+            );
+          })}
+        </div>
+        <span className="ph-rule" />
+        {touchKeys && (
+          <button
+            type="button"
+            className="ph-tab"
+            aria-pressed={abc}
+            title="Type with the phone's keyboard"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setKeyboard(!abc)}
+          >
+            ABC
+          </button>
+        )}
+        <button
+          type="button"
+          className="ph-tab ph-tab-ac"
+          data-action="clearall"
+          aria-label="AC, clear all lines"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onClearAll}
+        >
+          AC
+        </button>
+      </div>
+
+      {abc ? null : padTab === 'Pad' || !selectedTab || !page ? (
+        <div className="ph-keys">{[...PAD_TOP, ...padRows(false).flat()].map(phoneKey)}</div>
+      ) : (
+        <div className="ph-deck" key={padTab}>
+          <div role="tablist" aria-label={`${selectedTab.name} pages`} className="ph-pages" onKeyDown={handleChoiceKeys}>
+            {selectedTab.pages.map((pg, i) => (
+              <button
+                key={pg.name}
+                type="button"
+                role="tab"
+                aria-selected={pg === page}
+                tabIndex={pg === page ? 0 : -1}
+                className="ph-page"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setPageIdx(i)}
+              >
+                {pg.name}
+              </button>
+            ))}
+          </div>
+          {page.tiles.some((t) => t.fluid) && (
+            <div className="ph-fluids">
+              <span>Refrigerant</span>
+              <Segmented
+                aria-label="Refrigerant"
+                items={FLUIDS.map((f, i) => ({ value: String(i), label: f.label }))}
+                value={String(fluidIdx)}
+                onValueChange={(v) => setFluidIdx(Number(v))}
+              />
+            </div>
+          )}
+          <div className="ph-tiles" key={`${padTab}:${page.name}`}>
+            {page.tiles.map((tile) => {
+              const caption = tileCaption(tile);
+              return (
+                <button
+                  key={`${tile.name}-${tile.face}`}
+                  type="button"
+                  className="ph-tile"
+                  title={tile.say}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => pulseKey(e.currentTarget, 'key')}
+                  onClick={() => {
+                    handleKeyPress(tileKey(tile, FLUIDS[fluidIdx]?.key.ins));
+                    // The next thing typed is the function's argument, so its digits come back.
+                    if (touchKeys) setPadTab('Pad');
+                  }}
+                >
+                  {faceText(tile.face)}
+                  {caption && <small>{caption}</small>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      </div>
+    </div>
+  );
 
   const body = (
     <>
@@ -161,211 +809,70 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
           {text.trim() ? (
             <ComposerMirror text={text} caret={caret} names={names} />
           ) : (
-            <span className="text-[11.5px] text-[var(--muted-foreground)]">Editing line</span>
+            <span className="text-[11.5px] text-[var(--muted-foreground)] pointer-coarse:text-[13px]">Editing line</span>
           )}
-          <div className="flex shrink-0 items-center gap-1.5">
-            {liveAnswer && <span className="font-mono text-[12.5px] font-semibold text-[var(--accent)]">= {liveAnswer}</span>}
-            {!liveAnswer && liveError && <span className="text-[11.5px] text-[var(--destructive)]">{liveError.short}</span>}
-            {editingId && (
+          <div className="flex min-w-0 max-w-[45%] items-center gap-1.5">
+            {liveAnswer && <span title={liveAnswer} className="truncate font-mono text-[12.5px] font-semibold text-[var(--accent-ink)] pointer-coarse:text-[15px]">= {liveAnswer}</span>}
+            {!liveAnswer && liveError && <span title={liveError.short} className="truncate text-[11.5px] text-[var(--destructive)] pointer-coarse:text-[13px]">{liveError.short}</span>}
+            {canCancel && (
               <button
                 type="button"
                 onClick={onCancelEdit}
-                className="rounded border border-[var(--border)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+                className="rounded border border-[var(--border)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer pointer-coarse:rounded-md pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:font-sans pointer-coarse:text-[13px]"
               >
-                Esc
+                {touchKeys ? 'Cancel' : 'Esc'}
               </button>
             )}
           </div>
         </div>
       )}
 
-      <div className="flex items-center gap-1.5">
+      <div
+        className={cn(
+          'flex items-center gap-1.5',
+          // In the phone's sheet the line is a field of its own, as on the phone app; a wide window's dock is the field.
+          embedded && 'rounded-[14px] border border-[var(--border-strong)] bg-[var(--input)] p-1 focus-within:border-[var(--accent)]',
+        )}
+      >
+        {!touchKeys && (
+          <Button
+            size="icon"
+            aria-label={keypadOpen ? 'Hide keypad' : 'Show keypad'}
+            aria-pressed={keypadOpen}
+            shortcut="Alt+Shift+K"
+            onClick={onToggleKeypad}
+            className={cn(keypadOpen && 'border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] text-[var(--accent-ink)] shadow-none hover:bg-[color-mix(in_srgb,var(--accent)_22%,transparent)]')}
+          >
+            <Grid3x3 className="size-4" />
+          </Button>
+        )}
+        {field}
         <Button
-          size="icon"
-          variant={keypadOpen ? 'primary' : 'default'}
-          aria-label={keypadOpen ? 'Hide keypad' : 'Show keypad'}
-          aria-pressed={keypadOpen}
-          onClick={onToggleKeypad}
+          variant="primary"
+          size="md"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onCommit}
+          className={cn(embedded && 'pointer-coarse:h-11 pointer-coarse:rounded-[10px] pointer-coarse:px-4 pointer-coarse:text-[15px] pointer-coarse:font-semibold')}
         >
-          <Grid3x3 className="size-4" />
-        </Button>
-        <input
-          ref={inputRef}
-          className="h-9 min-w-0 flex-1 bg-transparent px-2 font-mono text-[14px] text-[var(--foreground)] placeholder:font-sans placeholder:text-[var(--muted-foreground)] rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
-          type="text"
-          value={text}
-          placeholder={placeholder || (embedded ? 'Type math…' : 'Type math, sliders, or curves…')}
-          spellCheck={false}
-          autoComplete="off"
-          autoCapitalize="off"
-          autoCorrect="off"
-          aria-label="Math expression"
-          onChange={(e) => {
-            onTextChange(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
-            setCompIdx(0);
-          }}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-          onKeyDown={(e) => {
-            if (completions.length > 0) {
-              if (e.key === 'Tab') { e.preventDefault(); acceptCompletion(activeCompIdx); return; }
-              if (e.key === 'ArrowDown') { e.preventDefault(); setCompIdx((i) => (i + 1) % completions.length); return; }
-              if (e.key === 'ArrowUp') { e.preventDefault(); setCompIdx((i) => (i - 1 + completions.length) % completions.length); return; }
-            } else if (e.key === 'ArrowUp' && !text.trim()) {
-              e.preventDefault();
-              onEditPrev();
-              return;
-            }
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onCommit(); return; }
-            if (e.key === 'Escape' && editingId) { e.preventDefault(); onCancelEdit(); }
-          }}
-        />
-        <Button variant="primary" size="md" onClick={onCommit}>
           <CornerDownLeft className="size-3.5" />
-          <span>{editingId ? 'Done' : 'Enter'}</span>
+          <span>{commitLabel}</span>
         </Button>
       </div>
 
-      {keypadOpen && (
-        <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-2.5">
-          <div className="flex justify-center overflow-x-auto">
-            <Segmented
-              aria-label="Keypad category"
-              items={tabItems}
-              value={padTab}
-              onValueChange={setPadTab}
-            />
-          </div>
-
-          {padTab === 'Pad' ? (
-            <div className="flex flex-col gap-1.5">
-              <div className="grid grid-cols-7 gap-1.5">
-                {ROW1.map((k) => (
-                  <button
-                    key={k.label}
-                    type="button"
-                    data-key={k.label}
-                    title={k.title}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => handleKeyPress(k)}
-                    className="h-8.5 rounded-lg border border-[var(--border)] bg-[var(--control)] font-serif italic text-[14.5px] text-[var(--foreground)] hover:bg-[var(--control-hover)] active:scale-95 cursor-pointer"
-                  >
-                    {k.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  data-action="clearall"
-                  title="Clear all lines"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={onClearAll}
-                  className="h-8.5 rounded-lg border border-[color-mix(in_srgb,var(--destructive)_30%,var(--border))] bg-[color-mix(in_srgb,var(--destructive)_10%,var(--control))] text-[12.5px] font-semibold text-[var(--destructive)] hover:brightness-110 active:scale-95 cursor-pointer"
-                >
-                  AC
-                </button>
-              </div>
-              <div className="grid grid-cols-6 gap-1.5">
-                {padRows(false).flat().map((k, idx) => (
-                  <button
-                    key={`${k.label}-${idx}`}
-                    type="button"
-                    data-key={k.label}
-                    data-action={k.action}
-                    title={k.title}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => handleKeyPress(k)}
-                    className={cn(
-                      'h-9 rounded-lg border border-[var(--border)] bg-[var(--control)] text-[14px] font-medium hover:bg-[var(--control-hover)] active:scale-95 cursor-pointer',
-                      k.tone === 'op' ? 'font-semibold text-[var(--accent)]' : 'text-[var(--foreground)]',
-                    )}
-                  >
-                    {k.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : selectedTab ? (
-            <div className="flex flex-col gap-2">
-              {selectedTab.pages.some((p) => p.tiles.some((t) => t.fluid)) && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--muted-foreground)]">
-                    Refrigerant
-                  </span>
-                  <Segmented
-                    aria-label="Refrigerant"
-                    items={FLUIDS.map((f, i) => ({ value: String(i), label: f.label }))}
-                    value={String(fluidIdx)}
-                    onValueChange={(v) => setFluidIdx(Number(v))}
-                  />
-                </div>
-              )}
-              <div className="scroll-area flex max-h-[196px] flex-col gap-2.5 overflow-y-auto pr-1">
-                {selectedTab.pages.map((page) => (
-                  <div key={page.name}>
-                    <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--muted-foreground)]">
-                      {page.name}
-                    </div>
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(92px,1fr))] gap-1.5">
-                      {page.tiles.map((tile) => {
-                        const resolved = tileKey(tile, FLUIDS[fluidIdx]?.key.ins);
-                        return (
-                          <button
-                            key={`${page.name}-${tile.name}-${tile.face}`}
-                            type="button"
-                            title={tile.say}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => handleKeyPress(resolved)}
-                            className="flex flex-col items-start rounded-lg border border-[var(--border)] bg-[var(--control)] px-2.5 py-1.5 text-left hover:bg-[var(--control-hover)] active:scale-97 cursor-pointer"
-                          >
-                            <span className="text-[12.5px] font-medium text-[var(--foreground)]">{faceText(tile.face)}</span>
-                            <span className="font-mono text-[10px] text-[var(--muted-foreground)]">{tile.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      )}
+      {keys}
     </>
   );
 
+  if (phoneDock) return phoneDock;
+
   return (
     <div className={cn(embedded ? 'relative' : 'pointer-events-auto relative mx-auto w-full max-w-[720px]')}>
-      {completions.length > 0 && (
-        <div
-          role="listbox"
-          aria-label="Suggestions"
-          className="mb-1.5 flex flex-wrap gap-1.5 px-1"
-        >
-          {completions.map((c, idx) => (
-            <button
-              key={c.name}
-              type="button"
-              role="option"
-              aria-selected={idx === activeCompIdx}
-              onMouseDown={(e) => { e.preventDefault(); acceptCompletion(idx); }}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] cursor-pointer',
-                idx === activeCompIdx
-                  ? 'border-transparent bg-[var(--accent)] text-white'
-                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-hover)]',
-              )}
-            >
-              <span className="font-mono font-semibold">{c.name}{c.call ? '()' : ''}</span>
-              {USAGE.get(c.name) && <span className="text-[10.5px] opacity-75">{USAGE.get(c.name)}</span>}
-            </button>
-          ))}
-        </div>
-      )}
+      {suggestions}
 
       <div
         className={cn(
           embedded
-            ? 'flex flex-col gap-2 px-3 py-2.5'
+            ? 'flex flex-col gap-2 px-2.5 pt-2.5 pb-2'
             : 'surface-glass flex flex-col gap-2 rounded-2xl px-3 py-2.5',
         )}
       >
@@ -374,3 +881,85 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     </div>
   );
 });
+
+function Suggestions({ id, items, active, phone, accept }: {
+  id: string;
+  items: readonly Candidate[];
+  active: number;
+  phone: boolean;
+  accept: (index: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  // Measure the dock before paint so suggestions can use the space above it without moving the input or the keys.
+  useLayoutEffect(() => {
+    const list = ref.current;
+    const dock = list?.parentElement;
+    if (!list || !dock) return;
+    const phoneShell = dock.closest('.ph');
+    const header = phoneShell?.querySelector('header') ?? document.querySelector('header');
+    const viewport = window.visualViewport;
+    const place = () => {
+      const anchor = dock.getBoundingClientRect();
+      const shell = phoneShell?.getBoundingClientRect();
+      const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
+      const bounds = popoverBounds(anchor, {
+        left: x + 4,
+        right: x + (viewport?.width ?? window.innerWidth) - 4,
+        top: Math.max(y, header?.getBoundingClientRect().bottom ?? 0) + 4,
+        bottom: Math.min(y + (viewport?.height ?? window.innerHeight), shell?.bottom ?? Infinity) - 4,
+      }, 6);
+      list.style.left = `${bounds.left - anchor.left}px`;
+      list.style.bottom = `${anchor.bottom - bounds.bottom}px`;
+      list.style.width = `${bounds.right - bounds.left}px`;
+      list.style.maxHeight = `${bounds.bottom - bounds.top}px`;
+      list.style.visibility = bounds.bottom - bounds.top >= 32 && bounds.right > bounds.left ? 'visible' : 'hidden';
+      const option = list.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!option) return;
+      if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+      const bottom = option.offsetTop + option.offsetHeight;
+      if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    };
+    const observer = new ResizeObserver(place);
+    observer.observe(dock);
+    if (phoneShell) observer.observe(phoneShell);
+    if (header) observer.observe(header);
+    viewport?.addEventListener('resize', place);
+    viewport?.addEventListener('scroll', place);
+    window.addEventListener('resize', place);
+    place();
+    return () => {
+      observer.disconnect();
+      viewport?.removeEventListener('resize', place);
+      viewport?.removeEventListener('scroll', place);
+      window.removeEventListener('resize', place);
+    };
+  }, [active, items]);
+
+  return (
+    <div ref={ref} id={id} role="listbox" aria-label="Suggestions" className={cn('composer-suggestions', phone && 'ph-suggest')}>
+      {items.map((item, i) => {
+        const name = `${item.name}${item.call ? '()' : ''}`;
+        const usage = phone ? undefined : USAGE.get(item.name);
+        return (
+          <button
+            key={item.name}
+            type="button"
+            role="option"
+            id={`${id}-${i}`}
+            tabIndex={-1}
+            aria-selected={i === active}
+            title={usage ?? name}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => accept(i)}
+            style={{ minWidth: `min(100%, ${SUGGESTION_CELL_WIDTH}px)` }}
+            className={cn('composer-option', phone && 'ph-glass ph-word', phone && i === active && 'ph-act-main')}
+          >
+            <span className="font-mono font-semibold">{name}</span>
+            {usage && <span className="composer-usage">{usage}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

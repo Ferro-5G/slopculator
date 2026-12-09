@@ -1,6 +1,6 @@
 // The Thumb Index: every key the banks held has one home, and every tile says what it computes.
 import { describe, it, expect } from 'vitest';
-import { ANS, PAD, DIV, PANELS } from '../src/ui/keypad';
+import { PAD, DIV, PANELS } from '../src/ui/keypad';
 import { homeOf, faceRuns, faceText, COLUMNS, FLUIDS, ROW1, rowsOf, TABS, tileCaption, tileFor, tileHeight, tileKey, tileLabel, tileName, TILE_MAX } from '../src/ui/thumbindex';
 import { EDITORS, EDITOR_TILES } from '../src/ui/editors';
 
@@ -15,8 +15,8 @@ describe('the Thumb Index', () => {
     expect(TABS[1].pages.map((p) => p.name)).toEqual(['Normal', 'Data', 'Inference']);
     expect(TABS[3].pages.map((p) => p.name)).toEqual(['Matrix', 'Vectors']);
     expect(TABS[4].pages.map((p) => p.name)).toEqual(['Refrig', 'Air', 'Psych', 'Ducts', 'Water']);
-    expect(ROW1.map((k) => k.label)).toEqual(['x', 'y', 'π', 'e', '%', 'ans']);
-    expect(does(ROW1[5])).toBe(does(ANS));
+    expect(ROW1.map((k) => k.label)).toEqual(['xʸ', '√', '(', ')', '%', '÷']);
+    expect(ROW1[5]).toBe(DIV);
   });
 
   it('gives every bank key a home: row 1, the pad, a tile, a refrigerant chip, or the Matrix Builder', () => {

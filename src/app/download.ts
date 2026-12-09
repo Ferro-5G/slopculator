@@ -6,12 +6,21 @@ export function fileDate(withTime = false): string {
   return withTime ? `${day}-${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}` : day;
 }
 /** A sheet's name as the start of a file name, or the app's when it has none. */
-export const fileStem = (sheet: string | null): string => sheet?.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().replace(/\s+/g, '-') || 'slopculator';
+export function fileStem(sheet: string | null): string {
+  const clean = sheet?.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, ' ').trim().replace(/\s+/g, '-');
+  // Leave room for the date and extension within the usual 255-byte file-name limit.
+  const stem = Array.from(clean ?? '').slice(0, 50).join('').replace(/^[.-]+|[.-]+$/g, '');
+  return stem || 'slopculator';
+}
 
 export function downloadBlob(blob: Blob, name: string): void {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(blob);
+  a.href = url;
   a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  try {
+    a.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }

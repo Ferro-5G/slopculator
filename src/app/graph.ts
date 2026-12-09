@@ -2,10 +2,11 @@ import { sameGraphItem, type GraphItem } from '../engine/document';
 import { normPdf, binomPdf } from '../engine/numeric';
 import { probLabelPlacement } from '../ui/problabel';
 import { niceStep, tickValues } from '../ui/ticks';
-import { nameSpot, piLabel, yTickSpot } from '../ui/graphlabels';
+import { nameSpot, piLabel, plotBadgeArea, plotBadgeSpot, yTickSpot } from '../ui/graphlabels';
+import type { ViewportBox } from '../ui/viewportbox';
 import { downloadBlob, fileDate } from './download';
-import { findMarks, findTraceTarget, markText, type Mark, type TraceCurve, type TraceTarget } from '../ui/pois';
-import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, contourCrossings, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, NO_COVER, normalPdf, type PlotCover, type PiStep, piStep, type PlotView as View, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow } from '../ui/plotmodel';
+import { markFinder, findTraceTarget, markText, type Mark, type TraceCurve, type TraceTarget } from '../ui/pois';
+import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, contourCrossings, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, jumpAcross, NO_COVER, normalPdf, type PlotCover, type PiStep, piStep, plotCenter, type PlotView as View, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow, zoomPlotAt } from '../ui/plotmodel';
 
 /** The face of the graph's numbers and labels: a fixed stack on purpose, because canvas text doesn't follow the look. */
 const LABEL_FONT = '"Superscripts", "Geist Mono", ui-monospace, monospace';
@@ -44,6 +45,7 @@ interface Theme {
   gridMajor: string;
   axis: string;
   label: string;
+  mark: string;
   labelBg: string;
   chip: string;
   chipEdge: string;
@@ -66,10 +68,11 @@ function readTheme(el: HTMLElement): Theme {
     gridMajor: v('--graph-grid-major'),
     axis: v('--graph-axis'),
     label: v('--ink-2'),
+    mark: v('--graph-mark') || v('--ink-2'),
     labelBg: v('--graph-bg'),
     chip: v('--panel') || v('--graph-bg'),
     chipEdge: v('--rule-2') || v('--graph-grid-major'),
-    flat: !!document.documentElement.dataset.theme?.startsWith('contrast'),
+    flat: v('--graph-flat') === '1',
     hatch: v('--graph-hatch') === '1',
     glow: v('--graph-glow') === '1',
     weight: Number(v('--graph-weight')) || 2,
@@ -147,6 +150,7 @@ export class Graph {
   view: View = { xmin: -10, xmax: 10, ymin: -7, ymax: 7 };
   private placed = false;
   items: Drawable[] = [];
+  private pens = new Map<string, string>();
   private theme!: Theme;
   private hover: { px: number; py: number } | null = null;
   private pending = false;
@@ -159,6 +163,7 @@ export class Graph {
   private activeRowId: string | null = null;
   private pois: Mark[] = [];
   private pins: Target[] = [];
+  private badgeBoxes: ViewportBox[] = [];
   /** Shift+drag zoom rectangle, in CSS pixels, while it's being drawn. */
   private zoomBox: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private draggables: Draggable[] = [];
@@ -255,11 +260,14 @@ export class Graph {
   }
 
   private resize(): void {
+    // Print scales the screen bitmap as a whole. Resizing the backing canvas would also change the view.
+    if (window.matchMedia('print').matches) return;
     // Layout size, not the on-screen box: the graph block can sit on a zoomed canvas, and the plot works in its own
-    // pixels (pointer offsets are in them too). Clamp backing buffers so oversized imported blocks can't OOM the tab.
+    // pixels. Clamp backing buffers so oversized imported blocks can't OOM the tab.
     const r = { width: Math.min(this.host.clientWidth, 4096), height: Math.min(this.host.clientHeight, 4096) };
     if (r.width === 0 || r.height === 0) return;
     const oldW = this.w, oldH = this.h;
+    const atHome = oldW > 0 && (this.isHome || this.glideTarget && isHomeView(this.glideTarget, oldW, oldH, this.cover));
     this.w = r.width;
     this.h = r.height;
     const maxAxisDpr = Math.min(4096 / this.w, 4096 / this.h);
@@ -273,7 +281,9 @@ export class Graph {
     this.scene.width = this.canvas.width;
     this.scene.height = this.canvas.height;
     this.sceneKey = '';
-    if (oldW === 0) {
+    if (atHome) {
+      this.reset();
+    } else if (oldW === 0) {
       const v = this.view;
       if (!this.viewPlaced()) this.reset();
       else if (this.squareAxes) this.view = squareView(v, this.w, this.h);
@@ -287,10 +297,10 @@ export class Graph {
   }
 
   refreshTheme(): void {
-    // A graph block that isn't on the page (nothing draws yet, or it's hidden) reads the page's colors instead.
-    this.theme = readTheme(this.host.isConnected ? this.host : document.body);
+    this.theme = readTheme(this.host);
     this.sceneKey = '';
-    this.redraw();
+    // The graph and the page switch colors in the same commit.
+    this.draw();
   }
 
   pan(fx: number, fy: number): void {
@@ -302,15 +312,18 @@ export class Graph {
   }
 
   reset(animate = false): void {
+    // The first resize will apply Home with the real aspect ratio and cover.
+    if (!this.w || !this.h) return;
     this.moveTo(homeView(this.w, this.h, this.cover), true, animate);
   }
 
   /** How much of the plot the controls floating over it hide. A view still at home stays centered on what's left. */
   setCover(cover: PlotCover): void {
-    if (cover.top === this.cover.top && cover.bottom === this.cover.bottom) return;
-    const wasHome = this.isHome;
+    if (cover.top === this.cover.top && cover.bottom === this.cover.bottom && cover.left === this.cover.left) return;
+    const wasHome = this.isHome || this.glideTarget && isHomeView(this.glideTarget, this.w, this.h, this.cover);
     this.cover = cover;
-    if (wasHome && this.w) this.view = homeView(this.w, this.h, cover);
+    if (wasHome && this.w) this.reset();
+    this.sceneKey = '';
     this.redraw();
     this.onViewChange?.();
   }
@@ -327,22 +340,14 @@ export class Graph {
   }
 
   zoomStep(factor: number): void {
-    this.zoom(factor, this.w / 2, this.h / 2, true);
+    const [px, py] = plotCenter(this.w, this.h, this.cover);
+    this.zoom(factor, px, py, true);
   }
 
   zoom(factor: number, px = this.w / 2, py = this.h / 2, animate = false): void {
     const base = (animate && this.glideTarget) || this.view;
-    const x = base.xmin + (px / this.w) * (base.xmax - base.xmin);
-    const y = base.ymax - (py / this.h) * (base.ymax - base.ymin);
-    const { xmin, xmax, ymin, ymax } = base;
-    const next = { xmin: x - (x - xmin) * factor, xmax: x + (xmax - x) * factor, ymin: y - (y - ymin) * factor, ymax: y + (ymax - y) * factor };
-    // Zooming in stops while the span is still well above the spacing of doubles, where the view would collapse to a
-    // point that no zoom out can grow back from. Zooming out stops before the span overflows.
-    const span = (lo: number, hi: number) => hi - lo;
-    const tiny = (lo: number, hi: number) => !(span(lo, hi) > Math.max(1e-12 * Math.max(Math.abs(lo), Math.abs(hi)), 1e-300));
-    if (factor < 1 && (tiny(next.xmin, next.xmax) || tiny(next.ymin, next.ymax))) return;
-    if (factor > 1 && !(span(next.xmin, next.xmax) < 1e300 && span(next.ymin, next.ymax) < 1e300)) return;
-    this.moveTo(next, this.squareAxes, animate);
+    const next = zoomPlotAt(base, factor, this.w, this.h, px, py);
+    if (next !== base) this.moveTo(next, this.squareAxes, animate);
   }
 
   private glideFrame = 0;
@@ -436,9 +441,11 @@ export class Graph {
   }
 
   fitFunctions(fs: readonly ((x: number) => number)[], animate = false): boolean {
-    const v = fitCurves(fs, this.degreeWaves ? degreeWaves(this.view) : this.view);
+    const left = this.cover.left ?? 0;
+    const visible = left && left < this.w ? { ...this.view, xmin: this.toX(left) } : this.view;
+    const v = fitCurves(fs, this.degreeWaves ? degreeWaves(visible) : visible);
     if (!v) return false;
-    this.moveTo(clearOfCover(v, this.h, this.cover), false, animate);
+    this.moveTo(clearOfCover(v, this.h, this.cover, this.w), false, animate);
     return true;
   }
 
@@ -519,6 +526,7 @@ export class Graph {
     for (const id of [...this.born.keys()]) if (!live.has(id)) this.born.delete(id);
     this.pins = this.pins.filter((p) => p.rowId === null || live.has(p.rowId));
     this.items = items;
+    this.pens = new Map(items.map(({ rowId, color }) => [rowId, color]));
   }
 
   private progress(rowId: string): number {
@@ -552,19 +560,31 @@ export class Graph {
     let owner: number | null = null;
     // Fingers on the graph, for a pinch. Two down: the view scales about where they started and follows them, as on the phones.
     const fingers = new Map<number, { x: number; y: number }>();
-    let pinch: { d: number; cx: number; cy: number; view: View } | null = null;
-    let lastTap = { t: 0, x: 0, y: 0 };
+    let pinch: { ids: [number, number]; d: number; cx: number; cy: number; view: View } | null = null;
+    const startPinch = () => {
+      const [first, second] = fingers.entries();
+      if (!first || !second) return null;
+      const [one, a] = first, [two, b] = second;
+      return { ids: [one, two] as [number, number], d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, view: this.view };
+    };
+    const pixel = (e: MouseEvent) => {
+      const rect = c.getBoundingClientRect();
+      return { px: (e.clientX - rect.left) * this.w / rect.width, py: (e.clientY - rect.top) * this.h / rect.height };
+    };
+    let lastTap = { t: -Infinity, x: 0, y: 0 };
     // Where a finger's pan has been lately, for the speed it leaves with; a touch pan coasts after the finger lifts.
     let trail: { t: number; x: number; y: number }[] = [];
     c.addEventListener('pointerdown', (e) => {
+      const { px, py } = pixel(e);
       c.setPointerCapture(e.pointerId);
       this.cancelViewMotion();
       trail = [];
       if (e.pointerType === 'touch') {
-        fingers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+        fingers.set(e.pointerId, { x: px, y: py });
+        if (pinch) return;
         if (fingers.size === 2) {
-          const [a, b] = [...fingers.values()];
-          pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, view: { ...this.view } };
+          pinch = startPinch();
+          lastTap = { t: -Infinity, x: 0, y: 0 };
           owner = null;
           drag = null;
           down = null;
@@ -580,17 +600,17 @@ export class Graph {
       }
       if (owner !== null) return;
       owner = e.pointerId;
-      down = { px: e.offsetX, py: e.offsetY };
+      down = { px, py };
       this.hover = null;
       this.redraw();
       if (e.shiftKey) {
-        this.zoomBox = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY };
+        this.zoomBox = { x0: px, y0: py, x1: px, y1: py };
         return;
       }
-      moving = this.draggables.find((d) => Math.hypot(this.toPx(d.x) - e.offsetX, this.toPy(d.y) - e.offsetY) < GRAB_RADIUS) ?? null;
+      moving = this.draggables.find((d) => Math.hypot(this.toPx(d.x) - px, this.toPy(d.y) - py) < GRAB_RADIUS) ?? null;
       if (!moving) {
-        const hit = this.traceAt(e.offsetX, e.offsetY, []);
-        scrubbing = e.button === 0 && !!hit && Math.hypot(hit.px - e.offsetX, hit.py - e.offsetY) <= SCRUB_RADIUS;
+        const hit = this.traceAt(px, py, []);
+        scrubbing = e.button === 0 && !!hit && Math.hypot(hit.px - px, hit.py - py) <= SCRUB_RADIUS;
         if (scrubbing) this.hover = down;
         else drag = { ...down, view: { ...this.view } };
       }
@@ -598,6 +618,7 @@ export class Graph {
     });
     c.addEventListener('pointerup', (e) => {
       if (e.pointerId !== owner) return;
+      const { px, py } = pixel(e);
       const box = this.zoomBox;
       if (box) {
         this.zoomBox = null;
@@ -610,28 +631,28 @@ export class Graph {
         } else this.redraw();
         return;
       }
-      if (!moving && down && Math.hypot(e.offsetX - down.px, e.offsetY - down.py) < 4) {
+      if (!moving && down && Math.hypot(px - down.px, py - down.py) < 4) {
         const now = performance.now();
-        if (e.pointerType === 'touch' && now - lastTap.t < 300 && Math.hypot(e.offsetX - lastTap.x, e.offsetY - lastTap.y) < 24) {
-          lastTap = { t: 0, x: 0, y: 0 };
-          this.zoom(0.5, e.offsetX, e.offsetY, true);
+        if (e.pointerType === 'touch' && now - lastTap.t < 300 && Math.hypot(px - lastTap.x, py - lastTap.y) < 24) {
+          lastTap = { t: -Infinity, x: 0, y: 0 };
+          this.zoom(0.5, px, py, true);
           this.onViewChange?.();
         } else {
-          lastTap = { t: now, x: e.offsetX, y: e.offsetY };
-          this.togglePin(e.offsetX, e.offsetY);
+          if (e.pointerType === 'touch') lastTap = { t: now, x: px, y: py };
+          this.togglePin(px, py);
         }
       }
       down = null;
     });
     c.addEventListener('pointermove', (e) => {
-      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
-      if (pinch && fingers.size >= 2) {
-        const [a, b] = [...fingers.values()];
-        const k = pinch.d / (Math.hypot(a.x - b.x, a.y - b.y) || 1), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
-        const sx = pinch.view.xmax - pinch.view.xmin, sy = pinch.view.ymax - pinch.view.ymin;
-        const gx = pinch.view.xmin + (pinch.cx / this.w) * sx, gy = pinch.view.ymax - (pinch.cy / this.h) * sy;
-        const next = { xmin: gx - (cx / this.w) * sx * k, xmax: gx + (1 - cx / this.w) * sx * k, ymin: gy - (1 - cy / this.h) * sy * k, ymax: gy + (cy / this.h) * sy * k };
-        if (goodSpan(next.xmin, next.xmax) && goodSpan(next.ymin, next.ymax) && next.xmax - next.xmin > 1e-9 * Math.max(Math.abs(next.xmin), Math.abs(next.xmax), 1e-300)) {
+      const { px, py } = pixel(e);
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: px, y: py });
+      if (pinch) {
+        if (!pinch.ids.includes(e.pointerId)) return;
+        const a = fingers.get(pinch.ids[0])!, b = fingers.get(pinch.ids[1])!;
+        const k = pinch.d / Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+        const next = zoomPlotAt(pinch.view, k, this.w, this.h, pinch.cx, pinch.cy, (a.x + b.x) / 2, (a.y + b.y) / 2);
+        if (next !== pinch.view || k === 1) {
           this.view = next;
           this.placed = true;
           this.redraw();
@@ -641,32 +662,33 @@ export class Graph {
       }
       const mine = e.pointerId === owner;
       if (this.zoomBox && mine) {
-        this.zoomBox.x1 = e.offsetX;
-        this.zoomBox.y1 = e.offsetY;
+        this.zoomBox.x1 = px;
+        this.zoomBox.y1 = py;
         this.redraw();
         return;
       }
       if (moving) {
-        if (mine) moving.onMove(this.toX(e.offsetX), this.toY(e.offsetY));
+        if (mine) moving.onMove(this.toX(px), this.toY(py));
       } else if (!drag) {
-        const over = this.draggables.some((d) => Math.hypot(this.toPx(d.x) - e.offsetX, this.toPy(d.y) - e.offsetY) < GRAB_RADIUS);
+        const over = this.draggables.some((d) => Math.hypot(this.toPx(d.x) - px, this.toPy(d.y) - py) < GRAB_RADIUS);
         c.classList.toggle('grab', over);
       }
       if (drag && mine) {
-        trail.push({ t: performance.now(), x: e.offsetX, y: e.offsetY });
+        trail.push({ t: performance.now(), x: px, y: py });
         while (trail.length > 2 && trail[trail.length - 1].t - trail[0].t > 100) trail.shift();
-        const dx = ((e.offsetX - drag.px) / this.w) * (drag.view.xmax - drag.view.xmin);
-        const dy = ((e.offsetY - drag.py) / this.h) * (drag.view.ymax - drag.view.ymin);
+        const dx = ((px - drag.px) / this.w) * (drag.view.xmax - drag.view.xmin);
+        const dy = ((py - drag.py) / this.h) * (drag.view.ymax - drag.view.ymin);
         this.view = { xmin: drag.view.xmin - dx, xmax: drag.view.xmax - dx, ymin: drag.view.ymin + dy, ymax: drag.view.ymax + dy };
         this.onViewChange?.();
       }
-      if ((!moving && !drag && owner === null) || (scrubbing && mine)) this.hover = { px: e.offsetX, py: e.offsetY };
+      if ((!moving && !drag && owner === null) || (scrubbing && mine)) this.hover = { px, py };
       this.redraw();
     });
     const end = (e: PointerEvent) => {
       fingers.delete(e.pointerId);
       if (pinch) {
-        if (fingers.size < 2) pinch = null;
+        if (!pinch.ids.includes(e.pointerId)) return;
+        pinch = startPinch();
         // The finger that's left carries on as a pan from here.
         const left = fingers.size === 1 ? [...fingers.entries()][0] : null;
         if (left) {
@@ -707,7 +729,10 @@ export class Graph {
       'wheel',
       (e) => {
         e.preventDefault();
-        this.zoom(Math.pow(1.0015, e.deltaY), e.offsetX, e.offsetY);
+        const { px, py } = pixel(e);
+        const mode = e.deltaMode;
+        const delta = e.deltaY * (mode === 1 ? 16 : mode === 2 ? this.h : 1);
+        this.zoom(Math.pow(1.0015, delta), px, py);
       },
       { passive: false },
     );
@@ -854,16 +879,19 @@ export class Graph {
         this.sceneKey = '';
       }
     }
+    this.badgeBoxes.length = 0;
     for (const p of this.pins) this.drawLabel(p, true);
     const fm = this.focusMark;
     if (fm && this.pois.some((q) => q.x === fm.x && q.y === fm.y && q.kind === fm.kind)) {
       const ctx = this.ctx;
       ctx.beginPath();
       ctx.arc(this.toPx(fm.x), this.toPy(fm.y), 8, 0, Math.PI * 2);
-      ctx.strokeStyle = this.theme.axis;
+      ctx.strokeStyle = this.markColor(fm.rowId);
       ctx.lineWidth = 2;
       ctx.stroke();
-      this.drawLabel({ x: fm.x, y: fm.y, kind: fm.kind, color: this.theme.axis, rowId: fm.rowId ?? null }, false);
+      if (!this.pins.some((p) => p.x === fm.x && p.y === fm.y)) {
+        this.drawLabel({ x: fm.x, y: fm.y, kind: fm.kind, color: this.markColor(fm.rowId), rowId: fm.rowId ?? null }, false);
+      }
     }
     for (const d of this.draggables) {
       const px = this.toPx(d.x), py = this.toPy(d.y);
@@ -875,7 +903,7 @@ export class Graph {
       this.ctx.stroke();
       this.ctx.globalAlpha = 1;
     }
-    for (const p of this.pois) this.hollowDot(this.toPx(p.x), this.toPy(p.y));
+    for (const p of this.pois) this.hollowDot(this.toPx(p.x), this.toPy(p.y), this.markColor(p.rowId));
     this.drawTrace();
     if (this.zoomBox) {
       const b = this.zoomBox, ctx = this.ctx;
@@ -1077,6 +1105,7 @@ export class Graph {
     const limit = this.h * 4;
     const poles: number[] = [];
     let lastPx = NaN, lastY = NaN;
+    const unitsPerPixel = (this.view.ymax - this.view.ymin) / this.h;
     const pole = (px: number, y: number) => {
       const at = asymptoteAcross(f, this.toX(lastPx), lastY, this.toX(px), y);
       if (at !== null) poles.push(at);
@@ -1096,13 +1125,14 @@ export class Graph {
         run = [[px, y > 0 ? -limit : limit]];
       }
       let py = this.toPy(y);
-      const jump = prev !== null && Math.abs(py - prev) > this.h && (py < -limit || py > limit || prev < -limit || prev > limit || Math.sign(py - this.h / 2) !== Math.sign(prev - this.h / 2));
+      const delta = Math.abs(y - lastY);
+      const gap = prev !== null && jumpAcross(f, this.toX(lastPx), lastY, this.toX(px), y, unitsPerPixel);
       // The last sample before a pole can be well inside the plot, so each side runs on off the edge.
-      if (prev !== null && (jump || Math.abs(py - prev) > POLE_JUMP * this.h) && pole(px, y)) {
+      if (prev !== null && (gap || delta > POLE_JUMP * unitsPerPixel * this.h) && pole(px, y)) {
         run.push([lastPx, lastY > 0 ? -limit : limit]);
         runs.push(run);
         run = [[px, y > 0 ? -limit : limit]];
-      } else if (jump) {
+      } else if (gap) {
         if (run.length) runs.push(run);
         run = [];
       }
@@ -1423,7 +1453,7 @@ export class Graph {
     const SIZE = 13, PX = 6, PY = 3;
     const tagH = SIZE + 2 * PY + 2;
     ctx.font = `600 ${SIZE}px ${theme.nameFace}`;
-    const view: [number, number, number, number] = [0, 0, w - theme.toolCol, h];
+    const view: [number, number, number, number] = [this.cover.left ?? 0, this.cover.top, w - theme.toolCol, h - this.cover.bottom];
     if (view[2] <= view[0]) return;
     const segmentsOf = (own: { p0: number; p1: number; s0: number; s1: number }[]) => {
       const sg: number[] = [];
@@ -1540,26 +1570,36 @@ export class Graph {
     return Float32Array.from(out);
   }
 
-  private hollowDot(px: number, py: number): void {
+  private markColor(rowId?: string | null): string {
+    return (rowId && this.pens.get(rowId)) || this.theme.mark;
+  }
+
+  private hollowDot(px: number, py: number, color: string): void {
     const { ctx } = this;
     ctx.beginPath();
     ctx.arc(px, py, 4, 0, Math.PI * 2);
     ctx.fillStyle = this.theme.bg;
     ctx.fill();
     ctx.lineWidth = 1.5;
-    ctx.strokeStyle = this.theme.axis;
+    ctx.strokeStyle = color;
     ctx.stroke();
   }
+
+  private markGrid: { key: string; find: ReturnType<typeof markFinder> } | null = null;
 
   private findPOIs(): Mark[] {
     const curves = this.items
       .filter((d) => d.item.type === 'fx' && !(d.item as { ineq?: string }).ineq)
       .map((d) => ({ f: (d.item as { f: (x: number) => number }).f, rowId: d.rowId }));
     if (!curves.length) return [];
-    const xs: number[] = [];
     const step = curves.length > 4 ? 3 : 2;
-    for (let px = 0; px <= this.w; px += step) xs.push(this.toX(px));
-    return findMarks(curves, xs, this.view.ymax - this.view.ymin, true)
+    const key = `${this.viewKey()}|${this.w}|${step}`;
+    if (this.markGrid?.key !== key) {
+      const xs: number[] = [];
+      for (let px = 0; px <= this.w; px += step) xs.push(this.toX(px));
+      this.markGrid = { key, find: markFinder(xs, this.view.ymax - this.view.ymin, true) };
+    }
+    return this.markGrid.find(curves)
       .filter((p) => p.x >= this.view.xmin && p.x <= this.view.xmax && p.y >= this.view.ymin && p.y <= this.view.ymax)
       .slice(0, 200);
   }
@@ -1584,7 +1624,7 @@ export class Graph {
           if (Math.abs(this.toPx(fx) - hit.px) <= 1) x = fx;
         }
       }
-      return { x, y, kind: hit.mark?.kind, color: onRow[0]?.color ?? this.theme.axis, rowId: hit.rowId ?? null };
+      return { x, y, kind: hit.mark?.kind, color: onRow[0]?.color ?? this.theme.mark, rowId: hit.rowId ?? null };
     }
     let best: (Target & { dist: number }) | null = null;
     const x = this.toX(px);
@@ -1607,127 +1647,62 @@ export class Graph {
   }
 
   private drawLabel(t: Target, pinned: boolean): void {
-    const bx = this.toPx(t.x), by = this.toPy(t.y);
-    if (bx < -20 || bx > this.w + 20 || by < -20 || by > this.h + 20) return;
-    this.dot(bx, by, t.color, 4);
+    const px = this.toPx(t.x), py = this.toPy(t.y);
+    if (px < (this.cover.left ?? 0) || px > this.w || py < this.cover.top || py > this.h - this.cover.bottom) return;
+    const color = this.markColor(t.rowId);
+    this.dot(px, py, color, 4);
     const text = t.kind ? markText(t as Mark, shortNum) : `(${shortNum(t.x)}, ${shortNum(t.y)})`;
+    this.drawBadge(text, px, py, color, pinned);
+  }
+
+  private drawBadge(text: string, px: number, py: number, color: string, pinned = false): void {
+    // The phone's Fit and Reset controls float just above the bottom inset.
+    const bottom = this.cover.bottom + (this.isPhone() ? 52 : 0);
+    const area = plotBadgeArea(this.w, this.h, { ...this.cover, bottom });
+    if (!area) return;
     const { ctx } = this;
     ctx.font = `${pinned ? 600 : 400} 12px ${LABEL_FONT}`;
-    const tw = ctx.measureText(text).width + 12;
-    let lx = bx + 10, ly = by - 30;
-    if (lx + tw > this.w - 4) lx = bx - 10 - tw;
-    if (ly < 4) ly = by + 10;
-    this.chip(lx + 0.5, ly + 0.5, tw - 1, 21, pinned ? t.color : this.theme.chipEdge, pinned ? 1.5 : 1);
+    const w = Math.min(area.right - area.left, Math.ceil(ctx.measureText(text).width) + 16), h = 22;
+    const marks = [...this.pois, ...this.pins].map((p) => [this.toPx(p.x), this.toPy(p.y)] as const);
+    marks.push([px, py]);
+    const spot = plotBadgeSpot(area, px, py, w, h, marks, this.badgeBoxes);
+    if (!spot) return;
+    const { left, top } = spot;
+    this.badgeBoxes.push(spot);
+    this.chip(left + 0.5, top + 0.5, w - 1, h - 1, color, pinned ? 1.5 : 1);
     ctx.fillStyle = this.theme.label;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, lx + 6, ly + 11.5);
+    ctx.fillText(text, left + 8, top + h / 2, w - 16);
   }
 
   private drawTrace(): void {
     if (!this.hover) return;
-    const { ctx } = this;
+    const { ctx, theme } = this;
     const { px, py } = this.hover;
     if (px < 0 || py < 0 || px > this.w || py > this.h) return;
     const t = this.findTarget(px, py);
-    if (t) {
-      this.drawTraceBadge(t);
+    if (!t) {
+      const text = `x = ${shortNum(this.toX(px))}   y = ${shortNum(this.toY(py))}`;
+      this.drawBadge(text, (this.cover.left ?? 0), this.h - this.cover.bottom, theme.chipEdge);
       return;
     }
-    const text = `x = ${shortNum(this.toX(px))}   y = ${shortNum(this.toY(py))}`;
-    ctx.font = `11px ${LABEL_FONT}`;
-    this.chip(10.5, this.h - 32.5, ctx.measureText(text).width + 16, 22);
-    ctx.fillStyle = this.theme.label;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, 18, this.h - 21.5);
-  }
 
-  private drawTraceBadge(t: Target): void {
-    const { ctx, theme } = this;
-    const px = this.toPx(t.x), py = this.toPy(t.y);
+    const bx = this.toPx(t.x), by = this.toPy(t.y);
     ctx.save();
     ctx.beginPath();
-    ctx.arc(px, py, 6, 0, Math.PI * 2);
+    ctx.arc(bx, by, 6, 0, Math.PI * 2);
     ctx.strokeStyle = theme.bg;
     ctx.lineWidth = 4;
     ctx.stroke();
     ctx.strokeStyle = t.color;
     ctx.lineWidth = 2;
-    if (!theme.flat) {
-      ctx.shadowColor = t.color;
-      ctx.shadowBlur = 7;
-    }
     ctx.stroke();
     ctx.restore();
-    if (this.pins.some((p) => Math.hypot(this.toPx(p.x) - px, this.toPy(p.y) - py) < 2)) return;
+    if (this.pins.some((p) => Math.hypot(this.toPx(p.x) - bx, this.toPy(p.y) - by) < 2)) return;
 
-    ctx.save();
-    ctx.font = `12px ${LABEL_FONT}`;
-    const coords = `(${shortNum(t.x)}, ${shortNum(t.y)})`;
-    const { kind } = t;
-    const coordsWidth = ctx.measureText(coords).width;
-    const kindWidth = kind ? ctx.measureText(kind).width + 10 : 0;
-    const w = coordsWidth + 16 + (kind ? kindWidth + 6 : 0), h = 25;
-    const { left, top } = this.badgeSpot(px, py, w, h);
-    roundRect(ctx, left, top, w, h, 8);
-    ctx.fillStyle = theme.chip;
-    ctx.fill();
-    if (!theme.flat) {
-      ctx.fillStyle = withAlpha(t.color, 0.11);
-      ctx.fill();
-    }
-    ctx.strokeStyle = withAlpha(t.color, theme.flat ? 1 : 0.7);
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = theme.label;
-    ctx.fillText(coords, left + 8, top + h / 2);
-    if (kind) {
-      const x = left + coordsWidth + 14;
-      roundRect(ctx, x, top + 4, kindWidth, h - 8, 5);
-      ctx.fillStyle = withAlpha(t.color, 0.18);
-      ctx.fill();
-      ctx.fillStyle = theme.label;
-      ctx.fillText(kind, x + 5, top + h / 2);
-    }
-    ctx.restore();
-  }
-
-  /**
-   * Where the trace badge goes: the first of the four corners round the point (above right, above left, below right,
-   * below left) that stays 4 px inside the plot and 8 px clear of every other marker, so it never hides a nearby zero
-   * or extremum. On a dense curve, where the markers crowd all four, each corner is tried again drawn further from the
-   * point (up to 48 px more), and failing that the spot covering the fewest wins.
-   */
-  private badgeSpot(px: number, py: number, w: number, h: number): { left: number; top: number } {
-    const edge = 4, clear = 8;
-    const marks = this.pois
-      .map((p) => [this.toPx(p.x), this.toPy(p.y)] as const)
-      .filter(([mx, my]) => Math.hypot(mx - px, my - py) > 2 && mx >= 0 && mx <= this.w && my >= 0 && my <= this.h);
-    const spots = [0, 8, 16, 24, 32, 40, 48].flatMap((far) => [
-      { left: px + 12, top: py - h - 10 - far },
-      { left: px - w - 12, top: py - h - 10 - far },
-      { left: px + 12, top: py + 10 + far },
-      { left: px - w - 12, top: py + 10 + far },
-    ]);
-    let best: { left: number; top: number; score: number } | null = null;
-    for (const s of spots) {
-      const inside = s.left >= edge && s.top >= edge && s.left + w <= this.w - edge && s.top + h <= this.h - edge;
-      const left = Math.max(edge, Math.min(s.left, this.w - w - edge));
-      const top = Math.max(edge, Math.min(s.top, this.h - h - edge));
-      let hits = 0;
-      for (const [mx, my] of marks) {
-        const dx = Math.max(left - mx, 0, mx - (left + w)), dy = Math.max(top - my, 0, my - (top + h));
-        if (Math.hypot(dx, dy) < clear) hits++;
-      }
-      // A corner that has to be pushed back inside the plot counts as one more marker covered.
-      const score = hits + (inside ? 0 : 1);
-      if (score === 0) return { left, top };
-      if (!best || score < best.score) best = { left, top, score };
-    }
-    return best!;
+    const text = t.kind ? markText(t as Mark, shortNum) : `(${shortNum(t.x)}, ${shortNum(t.y)})`;
+    this.drawBadge(text, bx, by, t.color);
   }
 
   togglePin(px: number, py: number): boolean {
@@ -1759,7 +1734,9 @@ export class Graph {
   private focusMark: Mark | null = null;
 
   stepMark(dir: 1 | -1): string | null {
-    const marks = [...this.pois].sort((a, b) => a.x - b.x || a.y - b.y);
+    const marks = this.pois.filter((m) => this.toPx(m.x) >= (this.cover.left ?? 0) && this.toPx(m.x) <= this.w
+      && this.toPy(m.y) >= this.cover.top && this.toPy(m.y) <= this.h - this.cover.bottom)
+      .sort((a, b) => a.x - b.x || a.y - b.y);
     if (!marks.length) {
       this.focusMark = null;
       return null;
@@ -1767,6 +1744,7 @@ export class Graph {
     const f = this.focusMark;
     const at = f ? marks.findIndex((m) => m.x === f.x && m.y === f.y && m.kind === f.kind) : -1;
     const next = at < 0 ? (dir > 0 ? 0 : marks.length - 1) : (at + dir + marks.length) % marks.length;
+    this.hover = null;
     this.focusMark = marks[next];
     this.redraw();
     return markText(this.focusMark!, shortNum);
@@ -1779,7 +1757,7 @@ export class Graph {
   pinFocusedMark(): boolean {
     const f = this.focusMark;
     if (!f) return false;
-    if (!this.pins.some((p) => p.x === f.x && p.y === f.y)) this.pins.push({ x: f.x, y: f.y, kind: f.kind, color: this.theme.axis, rowId: f.rowId ?? null });
+    if (!this.pins.some((p) => p.x === f.x && p.y === f.y)) this.pins.push({ x: f.x, y: f.y, kind: f.kind, color: this.markColor(f.rowId), rowId: f.rowId ?? null });
     this.redraw();
     return true;
   }
@@ -1836,7 +1814,7 @@ export class Graph {
   }
 
   private snapshot(): Promise<Blob | null> {
-    return this.drawn(() => new Promise<Blob | null>((res) => this.canvas.toBlob(res)));
+    return this.drawn(() => new Promise<Blob | null>((res) => this.canvas.toBlob(res, 'image/png')));
   }
 
   toDataURL(): string {
@@ -1844,20 +1822,30 @@ export class Graph {
   }
 
   async copyImage(): Promise<boolean> {
-    const blob = await this.snapshot();
-    if (!blob || typeof ClipboardItem === 'undefined') return false;
     try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') return false;
+      const png = this.snapshot().then((blob) => {
+        if (!blob?.size) throw new Error('No graph image');
+        return blob;
+      });
+      // Start the write in the button's event. Waiting for PNG encoding first loses activation in Safari.
+      await Promise.all([png, new Promise<void>((resolve) => {
+        resolve(navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]));
+      })]);
       return true;
     } catch {
       return false;
     }
   }
 
-  exportPNG(): void {
-    void this.snapshot().then((blob) => {
-      if (!blob) return;
+  async exportPNG(): Promise<boolean> {
+    try {
+      const blob = await this.snapshot();
+      if (!blob?.size) return false;
       downloadBlob(blob, `slopculator-graph-${fileDate(true)}.png`);
-    });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

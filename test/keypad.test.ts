@@ -1,24 +1,30 @@
 import { describe, it, expect } from 'vitest';
-import { AC, ANS, bigOp, DIV, drawTone, ENTER, keyCaption, keyLines, LABEL_MIN, PAD, padRows, PANELS, phoneRows, keyLegend, legendText, textFits, type Key } from '../src/ui/keypad';
+import { AC, ANS, bigOp, DIV, drawTone, ENTER, keyCaption, keyLines, LABEL_MIN, PAD, PAD_TOP, padRows, padTop, PANELS, phoneRows, keyLegend, legendText, textFits, type Key } from '../src/ui/keypad';
 import { BUILTINS } from '../src/engine/builtins';
 import refiled from './fixtures/banks-before-refile.json';
 
 const labels = (r: Key[]) => r.map((k) => k.label).join(' ');
 // What a key does, spaces aside: , and = type no spaces now (round 4 of the UX), and are the same keys as ever.
 const does = (k: { action?: string; ins?: string; label: string }) => (k.action ? `action:${k.action}` : (k.ins ?? k.label).trim());
+/** Every key of the pad, its top row included. */
+const ALL_PAD = [...PAD_TOP, ...PAD.flat()];
 
 describe('the number pad', () => {
-  it('is four rows of six for a right thumb under the everyday row: digits in the middle, operators down the right edge, no enter', () => {
+  it('is five rows for a right thumb: a calculator\'s top row, the digits with × − + beside them, the editing keys along the foot, no enter', () => {
+    expect(labels(PAD_TOP)).toBe('xʸ √ ( ) % ÷');
     expect(PAD.length).toBe(4);
-    for (const r of PAD) expect(r.length, labels(r)).toBe(6);
-    // The caret keys up on the 7 row, out of the way; the parentheses down on the 1 row, where the thumb rests.
-    expect(PAD.map(labels)).toEqual(['← → 7 8 9 ÷', 'xʸ √ 4 5 6 ×', '( ) 1 2 3 −', ', = 0 . ⌫ +']);
+    expect(PAD.map(labels)).toEqual(['π e 7 8 9 ×', ', = 4 5 6 −', 'ans x 1 2 3 +', '← → 0 . ⌫']);
+    // ⌫ is two keys wide, so every row still spans six columns.
+    for (const r of [PAD_TOP, ...PAD]) expect(r.reduce((n, k) => n + (k.wide ? 2 : 1), 0), labels(r)).toBe(6);
+    expect(PAD_TOP[5]).toBe(DIV);
     expect(DIV).toMatchObject({ label: '÷', ins: '/' });
-    expect(PAD.flat().some((k) => k.action === 'enter' || k.action === 'clearall')).toBe(false);
+    expect(ALL_PAD.some((k) => k.action === 'enter' || k.action === 'clearall')).toBe(false);
+    // There is no y key: a line in x graphs without one, and Math › Graph has the letter.
+    expect(ALL_PAD.some((k) => k.ins === 'y')).toBe(false);
   });
 
   it('has every key the design asks for, with × ÷ − legends that type * / -; enter is the composer\'s', () => {
-    const keys = PAD.flat();
+    const keys = ALL_PAD;
     for (const digit of '0123456789.') expect(keys.some((k) => k.label === digit && k.ins === digit), digit).toBe(true);
     for (const ins of [',', '+', '-', '*', '/', '(', ')', '^', '√', '=']) expect(keys.some((k) => k.ins?.trim().startsWith(ins)), ins).toBe(true);
     for (const action of ['back', 'left', 'right']) expect(keys.some((k) => k.action === action), action).toBe(true);
@@ -30,7 +36,9 @@ describe('the number pad', () => {
 
   it('mirrors for a left hand group by group: operators down the left edge, order kept inside each group', () => {
     const rows = padRows(true);
-    expect(rows.map(labels)).toEqual(['÷ 7 8 9 ← →', '× 4 5 6 xʸ √', '− 1 2 3 ( )', '+ 0 . ⌫ , =']);
+    expect(rows.map(labels)).toEqual(['× 7 8 9 π e', '− 4 5 6 , =', '+ 1 2 3 ans x', '⌫ 0 . ← →']);
+    expect(labels(padTop(true))).toBe('÷ ( ) % xʸ √');
+    expect(padTop(false)).toBe(PAD_TOP);
     expect(padRows(false)).toBe(PAD);
     for (let i = 0; i < PAD.length; i++) expect([...rows[i]].sort((a, b) => a.label.localeCompare(b.label))).toEqual([...PAD[i]].sort((a, b) => a.label.localeCompare(b.label)));
   });
@@ -50,9 +58,12 @@ describe('bank rows', () => {
     }
   });
 
-  it('no bank key repeats a pad key, = included, or ÷', () => {
-    const pad = new Set([...PAD.flat(), DIV].map(does));
+  it('no bank key repeats a pad key, = included, or ÷; only x, π, e and %, which the pad took from the banks, are on both', () => {
+    const shared = new Set(['x', 'π', 'e', '%']);
+    const pad = new Set(ALL_PAD.map(does).filter((d) => !shared.has(d)));
     expect(pad.has('=')).toBe(true);
+    expect(pad.has(does(DIV))).toBe(true);
+    for (const d of shared) expect(ALL_PAD.some((k) => does(k) === d), d).toBe(true);
     for (const p of PANELS) for (const k of p.keys) expect(pad.has(does(k)), `${p.name}: ${k.label}`).toBe(false);
   });
 
@@ -66,9 +77,11 @@ describe('bank rows', () => {
   it('every key from the banks as they were before the re-filing (Nov 7) is still on the pad or a bank', () => {
     // By function, so a convert that starts on other units, or an ∫ that fills in x, is the same key.
     const fn = (d: string) => /^([A-Za-z_]\w*)\(/.exec(d)?.[1] ?? d.trim();
-    const now = new Set([...PAD.flat(), ANS, AC, DIV, ...PANELS.flatMap((p) => p.keys)].map((k) => fn(does(k))));
+    const now = new Set([...ALL_PAD, ANS, AC, DIV, ...PANELS.flatMap((p) => p.keys)].map((k) => fn(does(k))));
+    // y alone was taken off on 7 Dec 2026: a line in x graphs without it, "y =" keeps its tile, and ABC types the letter.
+    const retired = new Set(['y']);
     for (const p of refiled as { name: string; keys: { label: string; does: string }[] }[])
-      for (const k of p.keys) expect(now.has(fn(k.does)), `${p.name}: ${k.label} (${k.does})`).toBe(true);
+      for (const k of p.keys) if (!retired.has(k.does.trim())) expect(now.has(fn(k.does)), `${p.name}: ${k.label} (${k.does})`).toBe(true);
   });
 
   it('the old filler keys are gone: no bank borrows another bank\'s keys just to fill a row', () => {
@@ -95,8 +108,9 @@ describe('bank rows', () => {
     }
   });
 
-  it('Basic is the everyday extras, by use: x, y, π, e, x² first (= is on the pad)', () => {
-    expect(PANELS[0].keys.slice(0, 6).map((k) => k.label)).toEqual(['x', 'y', 'π', 'e', 'x²', 'x⁻¹']);
+  it('Basic is the everyday extras, by use: x, π, e, x² first (= is on the pad, and y has no key)', () => {
+    expect(PANELS[0].keys.slice(0, 6).map((k) => k.label)).toEqual(['x', 'π', 'e', 'x²', 'x⁻¹', '%']);
+    expect(PANELS.flatMap((p) => p.keys).some((k) => k.ins === 'y')).toBe(false);
     for (const label of ['%', '|x|']) expect(PANELS[0].keys.some((k) => k.label === label), label).toBe(true);
   });
 
@@ -110,8 +124,9 @@ describe('bank rows', () => {
         expect(does(k), `${p.name}: ${k.label}`).not.toBe(does(ANS));
       }
     const pad = new Set(PAD.flat().map(does));
-    expect(pad.has(does(AC)) || pad.has(does(ANS))).toBe(false);
-    expect(pad.has(does(DIV))).toBe(true);
+    expect(pad.has(does(AC))).toBe(false);
+    expect(pad.has(does(ANS))).toBe(true);
+    expect(does(PAD_TOP[5])).toBe(does(DIV));
   });
 
   it('the Graph bank types y = 2x + 1 with the pad, from keys that show before any sliding', () => {
@@ -163,11 +178,15 @@ describe('bank rows', () => {
 });
 
 describe('one-handed phone key heights', () => {
-  it('48 and 56 on a tall phone, never under 44 on a short one', () => {
-    expect(phoneRows(874)).toEqual({ bank: 48, pad: 56 });
+  it('slim top row over taller digit rows on a tall phone, stepping down on shorter screens', () => {
+    expect(phoneRows(874)).toEqual({ bank: 40, pad: 48 });
+    expect(phoneRows(736)).toEqual({ bank: 36, pad: 44 });
+    expect(phoneRows(667)).toEqual({ bank: 34, pad: 40 });
     for (const h of [568, 667, 736, 844, 932]) {
       const r = phoneRows(h);
-      expect(Math.min(r.bank, r.pad), String(h)).toBeGreaterThanOrEqual(44);
+      expect(r.bank, String(h)).toBeLessThan(r.pad);
+      expect(r.bank, String(h)).toBeGreaterThanOrEqual(34);
+      expect(r.pad, String(h)).toBeGreaterThanOrEqual(40);
     }
   });
 });
@@ -255,5 +274,24 @@ describe('bigOp', () => {
 
   it('leaves the asterisk mono', () => {
     expect(bigOp(key('*'), 'op')).toBe(false);
+  });
+});
+
+describe('left-handed pad mirroring', () => {
+  it('moves arithmetic operators and wide backspace to the left edge without dropping any key', () => {
+    const rightTop = padTop(false);
+    const leftTop = padTop(true);
+    expect(leftTop[0].label).toBe('÷');
+    expect(leftTop.map((k) => k.label).sort()).toEqual(rightTop.map((k) => k.label).sort());
+
+    const right = padRows(false);
+    const left = padRows(true);
+    expect(left.length).toBe(right.length);
+    expect(left[0][0].label).toBe('×');
+    expect(left[1][0].label).toBe('−');
+    expect(left[2][0].label).toBe('+');
+    expect(left[3][0].action).toBe('back');
+    expect(left[3][0].wide).toBe(true);
+    expect(left.flat().map((k) => k.label).sort()).toEqual(right.flat().map((k) => k.label).sort());
   });
 });

@@ -4,7 +4,7 @@
 import { lettersOf, isGraphVar, namesIn } from '../engine/ast';
 import { CONSTANTS } from '../engine/builtins';
 import { lineDefines, type RowInput, type RowResult } from '../engine/document';
-import { canonicalName } from '../engine/lexer';
+import { isIdentifier } from '../engine/lexer';
 import { isHeading, parse, type Node } from '../engine/parser';
 import { fitParams, portReads, rowPorts } from './ports';
 
@@ -51,22 +51,31 @@ function localNames(n: Node): Set<string> {
 
 /**
  * Which row defines each name on a sheet: variables, functions, sliders, table columns, and line letters when line
- * letters are on. A name defined twice belongs to its first line.
+ * letters are on. A name defined twice has no source.
  */
 export function sheetDefiners(rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], opts: { lineNames?: boolean } = {}): Map<string, string> {
   const definer = new Map<string, string>();
+  const duplicates = new Set<string>();
+  const define = (name: string, id: string) => {
+    if (definer.has(name)) duplicates.add(name);
+    else definer.set(name, id);
+  };
   rows.forEach((row, k) => {
     if (row.kind === 'table') {
-      for (const c of row.columns) if (c.header.trim()) definer.set(canonicalName(c.header.trim()), row.id);
+      for (const c of row.columns) {
+        const header = c.header.trim();
+        if (isIdentifier(header) && !isGraphVar(header)) define(header, row.id);
+      }
       return;
     }
     const r = results[k];
     const name = r?.defines ?? r?.slider?.name ?? lineDefines(row.text);
-    if (name && !definer.has(name)) definer.set(name, row.id);
+    if (name) define(name, row.id);
     // A fit defines its unknowns: y1 ~ m x1 + b defines m and b.
     if (rowPorts(row, r)?.kind === 'fit' && r?.value && typeof r.value === 'object' && r.value.t === 'record') for (const p of fitParams(r.value)) if (!definer.has(p)) definer.set(p, row.id);
     if (opts.lineNames && r?.lineName && !definer.has(r.lineName)) definer.set(r.lineName, row.id);
   });
+  for (const name of duplicates) definer.delete(name);
   return definer;
 }
 
@@ -88,7 +97,7 @@ export function namesRead(n: Node, isDefined: (name: string) => boolean, locals:
 
 /**
  * Every wire on a sheet. A line is wired from each line that defines a name it reads (see sheetDefiners and
- * namesRead). `ans` is wired from the line above it. A line with something drawn, and not hidden, is wired to the
+ * namesRead). `ans` is wired from the last earlier answer. A line with something drawn, and not hidden, is wired to the
  * graph it draws on: the example's own graph for the example's lines, the sheet's graph block for every other line.
  */
 export type PinInspector = (
@@ -119,7 +128,11 @@ export function sheetWires(rows: readonly CanvasRow[], results: readonly (RowRes
     const t = tree(d.row.text);
     return !!t && t.k === 'rel' && t.items[0]?.k === 'call';
   };
+  let lastAnswer: string | undefined;
   rows.forEach((row, k) => {
+    const above = lastAnswer;
+    const result = results[k];
+    if (!result?.error && result?.value !== undefined) lastAnswer = row.id;
     if (!isExpr(row) || isBlank(row)) return;
     for (const pin of inspect?.(row, results[k])?.inputs ?? []) {
       const source = pin.wiredFrom;
@@ -140,8 +153,7 @@ export function sheetWires(rows: readonly CanvasRow[], results: readonly (RowRes
         if ((pr.consumed.get(name) ?? 0) > 0 && pr.consumed.get(name) === pr.mentions.get(name)) continue;
         if (pr.fields.has(name) && !pr.mentions.has(name)) continue;
         if (name === 'ans') {
-          const above = rows.slice(0, k).reverse().find((r) => !isBlank(r));
-          if (above) add(above.id, row.id, 'ans');
+          if (above) add(above, row.id, 'ans');
           continue;
         }
         add(definer.get(name)!, row.id, name);
@@ -610,7 +622,6 @@ export function zoomAbout(v: CanvasView, factor: number, at: Point): CanvasView 
   const k = scale / v.scale;
   return { scale, dx: at.x - (at.x - v.dx) * k, dy: at.y - (at.y - v.dy) * k };
 }
-export const toWorld = (v: CanvasView, p: Point): Point => ({ x: (p.x - v.dx) / v.scale, y: (p.y - v.dy) / v.scale });
 
 /**
  * A phone's column: the sheet's lines in order, with each graph after the last line that draws on it (the example's

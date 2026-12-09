@@ -88,7 +88,10 @@ export function fromRat(n: bigint, d: bigint, p: number): Ball {
   if (d === 1n) return norm(n, 0, 0n, p);
   if ((d & (d - 1n)) === 0n) return norm(n, -(bitLength(d) - 1), 0n, p);
   const an = abs(n);
-  const k = p + 2 + bitLength(d) - bitLength(an);
+  const db = bitLength(d), nb = bitLength(an);
+  // Rounding the two integers first keeps division's shifted operand within Hermes's BigInt limit.
+  if (Math.max(db, nb) + p + 2 >= 65536) return div(fromInt(n, p + 8), fromInt(d, p + 8), p);
+  const k = p + 2 + db - nb;
   const q = k >= 0 ? (an << BigInt(k)) / d : an / (d << BigInt(-k));
   return norm(n < 0n ? -q : q, -k, 1n, p);
 }
@@ -259,11 +262,11 @@ export function exp(x: Ball, p: number): Ball {
 
 export function ln(x: Ball, p: number): Ball {
   if (x.m - x.r <= 0n) throw new Undecided('log of a ball reaching ≤ 0');
-  if (x.r === 0n && x.e <= 0 && x.m === 1n << BigInt(-x.e)) return ZERO;
+  const b = bitLength(x.m);
+  if (x.r === 0n && b === 1 - x.e && (x.m & (x.m - 1n)) === 0n) return ZERO;
   const w = p + 40;
   const W = BigInt(w);
   const one = 1n << W;
-  const b = bitLength(x.m);
   // x = y·2^E with y in [1/√2, √2).
   let Y = shiftFloor(x.m, w - b);
   let E = x.e + b;

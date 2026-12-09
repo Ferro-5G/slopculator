@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -12,14 +13,58 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+/** The print dialog can snapshot the DOM as soon as beforeprint returns. */
+export function usePrintMode(): boolean {
+  const [printing, setPrinting] = useState(() => window.matchMedia('print').matches);
+  useLayoutEffect(() => {
+    const media = window.matchMedia('print');
+    const sync = () => setPrinting(media.matches);
+    const before = () => flushSync(() => setPrinting(true));
+    const after = () => flushSync(sync);
+    media.addEventListener('change', sync);
+    window.addEventListener('beforeprint', before);
+    window.addEventListener('afterprint', after);
+    return () => {
+      media.removeEventListener('change', sync);
+      window.removeEventListener('beforeprint', before);
+      window.removeEventListener('afterprint', after);
+    };
+  }, []);
+  return printing;
+}
+
 const onResize = (changed: () => void) => {
   window.addEventListener('resize', changed);
   return () => window.removeEventListener('resize', changed);
 };
 
-/** The window's height, kept current through rotation and the on-screen keyboard. */
-export function useWindowHeight(): number {
-  return useSyncExternalStore(onResize, () => window.innerHeight);
+export function useWindowWidth(): number {
+  return useSyncExternalStore(onResize, () => window.innerWidth);
+}
+
+const onViewport = (changed: () => void) => {
+  const view = window.visualViewport;
+  if (!view) return () => {};
+  view.addEventListener('resize', changed);
+  view.addEventListener('scroll', changed);
+  return () => {
+    view.removeEventListener('resize', changed);
+    view.removeEventListener('scroll', changed);
+  };
+};
+
+/**
+ * How much of the window's foot an on-screen keyboard covers, in px. iOS lays its keyboard over the page without
+ * resizing it, so what is pinned to the bottom has to lift by this; Android resizes the page itself and reports 0.
+ */
+export function useKeyboardInset(): number {
+  return useSyncExternalStore(onViewport, () => {
+    const view = window.visualViewport;
+    // A pinch-zoom shrinks the visual viewport too, and is not a keyboard.
+    if (!view || view.scale > 1.01) return 0;
+    const covered = Math.round(window.innerHeight - view.height - view.offsetTop);
+    return covered > 80 ? covered : 0;
+  });
 }
 
 export interface Autosave {

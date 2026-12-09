@@ -15,17 +15,6 @@ const DELIM: Record<string, string> = {
 };
 const RADICAL = 'M0 60L2.6 53L5.2 98.5L10 0.5';
 
-function tallBox(b: MathBox): boolean {
-  return (
-    b.t === 'frac' ||
-    b.t === 'matrix' ||
-    b.t === 'cases' ||
-    (b.t === 'fence' && b.tall) ||
-    (b.t === 'sqrt' && b.body.some(tallBox)) ||
-    (b.t === 'sup' && b.base.some(tallBox))
-  );
-}
-
 function Stroke({ path, cls }: { path: string; cls: string }) {
   return (
     <span className={cls} aria-hidden="true">
@@ -42,7 +31,7 @@ function renderBox(b: MathBox, key: number): React.ReactNode {
       return <span key={key} className={`m-run m-${b.role}`}>{b.s}</span>;
     case 'sup':
       return (
-        <span key={key} className={b.base.some(tallBox) ? 'm-sup tall' : 'm-sup'}>
+        <span key={key} className="m-sup">
           {b.base.map(renderBox)}
           <span className="m-exp">{b.exp.map(renderBox)}</span>
         </span>
@@ -63,7 +52,7 @@ function renderBox(b: MathBox, key: number): React.ReactNode {
       );
     case 'sqrt':
       return (
-        <span key={key} className={b.index ? 'm-sqrt indexed' : 'm-sqrt'}>
+        <span key={key} className="m-sqrt">
           {b.index && <span className="m-index">{b.index.map(renderBox)}</span>}
           <Stroke path={RADICAL} cls="m-rad" />
           <span className="m-radicand">{b.body.map(renderBox)}</span>
@@ -131,7 +120,7 @@ export function ComposerMirror({ text, caret, names = NO_NAMES }: { text: string
       {before.map((r, i) => (
         <span key={`b-${i}`} className={`m-run m-${r.role}${r.raised ? ' m-raised' : ''}`}>{r.s}</span>
       ))}
-      <span className="composer-caret" />
+      <span key={`${text.length}:${caret}`} className="composer-caret" />
       {after.map((r, i) => (
         <span key={`a-${i}`} className={`m-run m-${r.role}${r.raised ? ' m-raised' : ''}`}>{r.s}</span>
       ))}

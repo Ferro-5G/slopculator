@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Privacy · Slopculator</title>
     <meta name="description" content="{{intro}}" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     {{head}}
     {{icon}}
     <style>
@@ -14,14 +15,17 @@
     </style>
   </head>
   <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
     <header class="nav">
       <div class="wrap">
         <a class="brand" href="./"><img src="{{logo}}" alt="" width="24" height="24" />Slopculator</a>
-        <a class="hide-narrow" href="https://github.com/Ferro-5G/slopculator">GitHub</a>
+        <nav class="nav-links" aria-label="Links">
+          <a href="https://github.com/Ferro-5G/slopculator">GitHub</a>
+        </nav>
         <a class="btn primary small" href="app">Open app</a>
       </div>
     </header>
-    <main class="wrap doc">
+    <main class="wrap doc" id="main-content" tabindex="-1">
       <h1>Privacy</h1>
 {{policy}}
     </main>

@@ -53,6 +53,11 @@ describe('prettyText', () => {
 });
 
 describe('typeset', () => {
+  it.each(['12.34 km to mi', '1,000 Btu/h to W', '32 °F → °C'])('preserves the conversion phrase %s', (src) => {
+    expect(typeset(src)).toEqual([{ t: 'run', s: src, role: 'text' }]);
+    expect(prettyText(src)).toBe(src);
+  });
+
   const kinds = (boxes: MathBox[] | null) => boxes?.map((b) => (b.t === 'run' ? b.s : b.t));
 
   it('has no form for empty lines, headings and errors', () => {
@@ -80,13 +85,19 @@ describe('typeset', () => {
     expect(kinds(typeset('x^2/4', { stack: false }))).toEqual(['sup', '/', '4']);
   });
 
-  it('keeps long fractions on one line, and never stacks inside a fraction or an exponent', () => {
+  it('stacks short nested fractions and keeps long fractions and exponents inline', () => {
     expect(kinds(typeset('(price + tax + shipping)/4'))).toEqual(['fence', '/', '4']);
     const f = typeset('(1/2)/3')![0];
     expect(f.t).toBe('frac');
-    if (f.t === 'frac') expect(kinds(f.num)).toEqual(['1', '/', '2']);
+    if (f.t === 'frac') expect(kinds(f.num)).toEqual(['frac']);
     const s = typeset('e^(1/2)')![0];
     if (s.t === 'sup') expect(kinds(s.exp)).toEqual(['1', '/', '2']);
+  });
+
+  it('lays out a long chain of divisions without repeatedly rebuilding its fractions', () => {
+    const boxes = typeset(`${'123456789 / '.repeat(500)}7`);
+    expect(boxes?.at(-1)).toMatchObject({ t: 'run', s: '7' });
+    expect(boxes?.filter((b) => b.t === 'run' && b.s === '/').length).toBeGreaterThan(490);
   });
 
   it('shows what the line means: 1/2x is over 2x, as in Desmos', () => {

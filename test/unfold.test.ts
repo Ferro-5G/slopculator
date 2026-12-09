@@ -162,11 +162,11 @@ describe('unfoldSteps', () => {
       ['2 + 3', '5'],
     ]);
   });
-  it('respects Exact mode and fixed decimal places in stepAnswer and stepCopyText', () => {
+  it('rounds steps for display and copies exact fractions', () => {
     const u = unfold('1/3 + 1/6');
     expect(u.steps.map((s) => stepAnswer(s, { places: null, exact: true, percent: false }))).toEqual(['1/3', '1/6']);
     expect(u.steps.map((s) => stepAnswer(s, { places: 2, exact: false, percent: false }))).toEqual(['0.33', '0.17']);
-    expect(u.steps.map((s) => stepCopyText(s, { places: null, exact: true, percent: false }))).toEqual(['1/3', '1/6']);
+    expect(u.steps.map(stepCopyText)).toEqual(['1/3', '1/6']);
   });
   it('keeps Steps available for failing lines whose x/y only lives inside a binder', () => {
     const text = 'r = solve(x^2 = -1, x) + 1';

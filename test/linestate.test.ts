@@ -54,19 +54,18 @@ describe('lineLabel', () => {
 
 describe('copyableValue', () => {
   const S = { deg: true, complex: false, sample: false };
-  const o: DisplayOpts = { places: null, exact: false, percent: false };
   const row = (text: string, dist?: { cdf: boolean; min: string; max: string }) => evaluateDocument([{ id: '0', kind: 'expr', text, ...(dist ? { dist } : {}) }], S)[0];
   it('takes a shaded curve\'s probability', () => {
-    const copy = copyableValue(row('normaldist(0, 1)', { cdf: true, min: '-1', max: '1' }), o);
+    const copy = copyableValue(row('normaldist(0, 1)', { cdf: true, min: '-1', max: '1' }));
     expect(Number(copy?.())).toBeCloseTo(0.6827, 3);
   });
   it('has nothing to take from an unshaded curve', () => {
-    expect(copyableValue(row('normaldist(0, 1)'), o)).toBeUndefined();
+    expect(copyableValue(row('normaldist(0, 1)'))).toBeUndefined();
   });
   it('takes any other line\'s value, and nothing from an error or a missing result', () => {
-    expect(copyableValue(row('2 + 3'), o)?.()).toBe('5');
-    expect(copyableValue(row('2 +'), o)).toBeUndefined();
-    expect(copyableValue(undefined, o)).toBeUndefined();
+    expect(copyableValue(row('2 + 3'))?.()).toBe('5');
+    expect(copyableValue(row('2 +'))).toBeUndefined();
+    expect(copyableValue(undefined)).toBeUndefined();
   });
 });
 
@@ -85,17 +84,56 @@ describe('isLongAnswer', () => {
 
 describe('selectedBlockActions', () => {
   const S = { deg: true, complex: false, sample: false };
-  const o: DisplayOpts = { places: null, exact: false, percent: false };
   const evalRow = (text: string) => evaluateDocument([{ id: '0', kind: 'expr', text }], S)[0];
   it('offers Edit, Copy, Delete and More for a value line', () => {
-    const acts = selectedBlockActions({ id: '0', kind: 'expr', text: '2 + 3' }, evalRow('2 + 3'), o);
+    const acts = selectedBlockActions({ id: '0', kind: 'expr', text: '2 + 3' }, evalRow('2 + 3'));
     expect(acts.map((a) => a.label)).toEqual(['Edit', 'Copy', 'Delete', '⋯']);
     expect(acts[0].primary).toBe(true);
   });
   it('offers Hide or Show on graph for a curve, and skips Edit on a table', () => {
     const curve = evalRow('y = sin(x)');
-    expect(selectedBlockActions({ id: '0', kind: 'expr', text: 'y = sin(x)', hidden: false }, curve, o).map((a) => a.label)).toEqual(['Edit', 'Hide', 'Delete', '⋯']);
-    expect(selectedBlockActions({ id: '0', kind: 'expr', text: 'y = sin(x)', hidden: true }, curve, o).map((a) => a.label)).toEqual(['Edit', 'Show', 'Delete', '⋯']);
-    expect(selectedBlockActions({ id: '0', kind: 'table', columns: [] }, undefined, o).map((a) => a.label)).toEqual(['Delete', '⋯']);
+    expect(selectedBlockActions({ id: '0', kind: 'expr', text: 'y = sin(x)', hidden: false }, curve).map((a) => a.label)).toEqual(['Edit', 'Hide', 'Delete', '⋯']);
+    expect(selectedBlockActions({ id: '0', kind: 'expr', text: 'y = sin(x)', hidden: true }, curve).map((a) => a.label)).toEqual(['Edit', 'Show', 'Delete', '⋯']);
+    expect(selectedBlockActions({ id: '0', kind: 'table', columns: [] }, undefined).map((a) => a.label)).toEqual(['Delete', '⋯']);
+  });
+});
+
+describe('answer clipboard round trips', () => {
+  const settings = { deg: true, complex: true, sample: false };
+  const evaluate = (text: string) => evaluateDocument([{ id: '0', kind: 'expr', text }], settings)[0];
+
+  it.each([
+    '[[1/3, -4/7], [sqrt(2), π/13]]',
+    '⟨1/3, 2π, -4/7⟩',
+    '(1/3, -4/7)',
+    '{1/3, 4/7, 2π, 2^80, "km"}',
+    '1/3 - 2/7*i',
+    'π/24',
+    'sqrt(2)/2',
+    '1/100000000000000000001',
+    '12.34 km to mi',
+    'convert(36000, "Btu/h", "ton")',
+    'normalcdf(-inf, 1/3)',
+    'subcool("R410A", 340, 95)',
+    'psych(75, 50)',
+  ])('pastes %s back as the same value', (source) => {
+    const result = evaluate(source);
+    expect(result.error).toBeUndefined();
+    const copy = copyableValue(result, source)?.();
+    expect(copy).toBeTruthy();
+    const pasted = evaluate(copy!);
+    expect(pasted.error).toBeUndefined();
+    expect(pasted.value).toEqual(result.value);
+    if (result.precise && 'k' in result.precise && result.precise.k !== 'r') {
+      expect(pasted.precise).toEqual(result.precise);
+    }
+  });
+
+  it('recalls a named unit report without redefining its variable', () => {
+    const input = 'report = psych(75, 50)';
+    const copy = copyableValue(evaluate(input), input)?.();
+    const rows = evaluateDocument([input, copy!].map((text, i) => ({ id: String(i), kind: 'expr', text })), settings);
+    expect(rows[1].error).toBeUndefined();
+    expect(rows[1].value).toEqual(rows[0].value);
   });
 });

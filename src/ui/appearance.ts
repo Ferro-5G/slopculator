@@ -45,6 +45,11 @@ export function contrast(a: string, b: string): number {
   const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m);
   return (x + 0.05) / (y + 0.05);
 }
+
+/** Text on an opaque accent fill. Black reaches AA wherever white falls short. */
+export function contrastingInk(fill: string): string {
+  return contrast('#ffffff', fill) >= 4.5 ? '#ffffff' : '#000000';
+}
 export function atLeast(fg: string, bg: string, ratio: number): string {
   const toward = luminance(bg) > 0.18 ? '#000000' : '#ffffff';
   let c = fg;
@@ -99,16 +104,12 @@ export const MODE_NAMES: [ModePref, string][] = [['system', 'System'], ['light',
 
 /** The choices a stored preference makes, reading the old `theme` when the new fields aren't there. Dark when nothing is stored. */
 export function appearanceOf(p: StoredAppearance): AppearanceChoice {
-  if (p.mode) return { mode: p.mode, pureBlack: !!p.pureBlack, contrast: !!p.contrast };
-  switch (p.theme) {
-    case 'paper': return { mode: 'light', pureBlack: false, contrast: false };
-    case 'ink': return { mode: 'dark', pureBlack: false, contrast: false };
-    case 'oled': return { mode: 'dark', pureBlack: true, contrast: false };
-    case 'contrast': return { mode: 'system', pureBlack: false, contrast: true };
-    case 'system': return { mode: 'system', pureBlack: false, contrast: false };
-    // Slopculator defaults to OLED pure black with Aurora Glow.
-    default: return { mode: 'dark', pureBlack: true, contrast: false };
-  }
+  const legacyMode = p.theme === 'paper' ? 'light' : p.theme === 'system' || p.theme === 'contrast' ? 'system' : 'dark';
+  return {
+    mode: p.mode ?? legacyMode,
+    pureBlack: p.pureBlack ?? (p.theme === 'oled' || (!p.theme && !p.mode)),
+    contrast: p.contrast ?? (p.theme === 'contrast'),
+  };
 }
 
 /** The old single value for these choices. System in pure black stays system: themeFor takes pureBlack too. */

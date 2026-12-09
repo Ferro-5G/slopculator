@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LINK_LINE_LENGTH_MAX, LINK_LINES_MAX, linkLines, linkLinesLabel, sheetNames } from '../src/ui/links';
+import { LINK_LINE_LENGTH_MAX, LINK_LINES_MAX, linkLines, linkLinesLabel, readLinkQueries, sheetNames } from '../src/ui/links';
 import type { RowInput } from '../src/engine/document';
 
 describe('lines a link adds', () => {
@@ -40,4 +40,19 @@ describe('lines a link adds', () => {
     expect(linkLines(['A = 100', 'k = 3'], sheetNames(rows, true)).clashes).toEqual(['A']);
     expect(linkLines(['A = 100'], sheetNames(rows, false)).clashes).toEqual([]);
   });
+});
+
+it('keeps usable queries, counts malformed encodings and refuses oversized links', () => {
+  expect(readLinkQueries('#other=2')).toBeNull();
+  expect(readLinkQueries('#q')).toEqual({ lines: [''], malformed: 0, oversized: false });
+  expect(readLinkQueries('#q=&q=1%2B2&%71=3+%2B+4&q=%ff&q=%xyz'))
+    .toEqual({ lines: ['', '1+2', '3 + 4'], malformed: 2, oversized: false });
+  expect(readLinkQueries('#q=' + '1'.repeat(1_000_000))).toEqual({ lines: [], malformed: 0, oversized: true });
+  expect(linkLines(['alpha = 1', 'α = 2', 'α + 1'])).toEqual({ lines: ['alpha = 1', 'α + 1'], dropped: 0, clashes: ['α'] });
+});
+
+it('keeps legacy space encoding and Unicode math beside unknown and truncated parameters', () => {
+  const math = 'π × √(4) − ½ + 2';
+  expect(readLinkQueries(`#version=20&q=2+%2B+2&future=%ZZ&%71=${encodeURIComponent(math)}&q=%E2%88&q=%`))
+    .toEqual({ lines: ['2 + 2', math], malformed: 2, oversized: false });
 });

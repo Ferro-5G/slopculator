@@ -9,10 +9,17 @@ export interface ToastState {
   message: string;
   /** Offered as a button while there is something of this toast's to take back. */
   onUndo?: () => void;
+  /** On a phone, show only the compact Undo pill (matching iOS AC clear toast). */
+  actionOnly?: boolean;
 }
 
-/** One notification under the top bar. It leaves by itself: a note quickly, one with Undo after time to reach it. */
-export function Toast({ toast, onDismiss }: { toast: ToastState; onDismiss: () => void }) {
+/** Keep the region mounted so assistive technology hears the update, including repeated messages. */
+export function ToastAnnouncement({ toast }: { toast: Pick<ToastState, 'id' | 'message'> | null }) {
+  return <div role="status" className="sr-only">{toast && <span key={toast.id}>{toast.message}</span>}</div>;
+}
+
+/** One notification: under the top bar on desktop, or over the composer on a phone (matching iOS and Android). */
+export function Toast({ toast, onDismiss, phone = false, inline = false }: { toast: ToastState; onDismiss: () => void; phone?: boolean; inline?: boolean }) {
   const { id, onUndo } = toast;
   const lifetime = onUndo ? TOAST_MS.action : TOAST_MS.note;
   useEffect(() => {
@@ -22,20 +29,42 @@ export function Toast({ toast, onDismiss }: { toast: ToastState; onDismiss: () =
   }, [id, lifetime, onDismiss]);
 
   return (
-    <div role="status" aria-live="polite" className="fixed top-[58px] left-1/2 z-40 max-w-[calc(100vw-24px)] -translate-x-1/2">
-      <div className="dropdown-glass flex max-w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-[12.5px] font-medium">
-        <span className="min-w-0 truncate">{toast.message}</span>
-        {onUndo && (
-          <Button size="sm" onClick={() => { onUndo(); onDismiss(); }}>Undo</Button>
+    <div
+      data-toast=""
+      className={inline ? 'w-full' : phone
+        ? 'absolute bottom-full left-1/2 z-40 mb-2 w-max max-w-[calc(100vw-24px)] -translate-x-1/2'
+        : 'fixed top-[58px] left-1/2 z-40 max-w-[calc(100vw-24px)] -translate-x-1/2'}
+    >
+      <div className={inline
+        ? 'flex items-center gap-2.5 text-[12.5px] font-medium'
+        : phone
+          ? 'ph-toast'
+          : 'dropdown-glass flex max-w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-[12.5px] font-medium'}>
+        {!(phone && toast.actionOnly && onUndo) && <span aria-hidden="true" className="min-w-0 truncate">{toast.message}</span>}
+        {onUndo && (phone ? (
+          <button
+            type="button"
+            aria-label={toast.actionOnly ? `Undo: ${toast.message}` : undefined}
+            className="ph-toast-undo ph-toast-btn"
+            onClick={() => { onDismiss(); onUndo(); }}
+          >
+            Undo
+          </button>
+        ) : (
+          <Button size="sm" onClick={() => { onDismiss(); onUndo(); }}>Undo</Button>
+        ))}
+        {!(phone && toast.actionOnly && onUndo) && (
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={onDismiss}
+            className={phone
+              ? 'ph-toast-close ph-toast-btn'
+              : 'inline-flex size-5 shrink-0 items-center justify-center rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer'}
+          >
+            <X className="size-3.5" />
+          </button>
         )}
-        <button
-          type="button"
-          aria-label="Dismiss notification"
-          onClick={onDismiss}
-          className="inline-flex size-5 shrink-0 items-center justify-center rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
-        >
-          <X className="size-3.5" />
-        </button>
       </div>
     </div>
   );

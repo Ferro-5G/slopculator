@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { evaluateDocument, type RowInput } from '../src/engine/document';
+import { readError } from '../src/engine/errors';
 import { BUILTINS } from '../src/engine/builtins';
 import { plainValue } from '../src/engine/format';
 import { REFRIGERANTS } from '../src/engine/refrigerants-data';
@@ -381,7 +382,7 @@ describe('metric input', () => {
     expect(n('enthalpy(24, 50, "si")')).toBe(n('enthalpy(24, 50, 0, "SI")'));
     expect(n('enthalpy(75, 50, "ip")')).toBe(n('enthalpy(75, 50)'));
     expect(err('enthalpy(75, 50, "metric")')).toMatch(/must be "SI" or "IP"/);
-    expect(err('enthalpy(75, "SI")')).toMatch(/Too few inputs/);
+    expect(readError(err('enthalpy(75, "SI")'))).toEqual({ k: 'arity', name: 'enthalpy', inputs: '2 to 3', got: 1 });
   });
   it('can come from a variable', () => {
     const rows = ['units = "SI"', 'enthalpy(24, 50, units)'].map((text, i) => ({ id: String(i), kind: 'expr', text }) as RowInput);
@@ -416,5 +417,28 @@ describe('registration', () => {
     for (const name of ['psych', 'coil', 'ductloss', 'superheat', 'refcycle', 'fanlaws']) {
       expect(BUILTINS[name].usage).toMatch(new RegExp(`^${name}\\(`));
     }
+  });
+});
+
+describe('moist-air limits', () => {
+  it('keeps zero and low relative humidity in cold air', () => {
+    expect(n('humratio(-100, 0)')).toBe(0);
+    expect(table('psych(-100, 0)')['Relative humidity (%)']).toBe(0);
+    expect(value('psych(-100, 0)')).toMatchObject({
+      rows: expect.arrayContaining([{ key: 'Tdp', label: 'Dew point (°F)', value: { t: 'text', s: 'No dew point' } }]),
+    });
+    expect(table('psych(-80, 0.02, "SI")')['Relative humidity (%)']).toBe(2);
+    expect(err('psych(24, 50, -1e308, "SI")')).toBeTruthy();
+  });
+
+  it('keeps valid high-temperature states and bounds the refrigeration inputs', () => {
+    const hot = table('psych(150, 0.01, "SI")');
+    expect(hot['Wet bulb (°C)']).toBeLessThan(100);
+    expect(hot['Relative humidity (%)']).toBe(1);
+    expect(Object.values(table('coil(200, 24, 50, 15, 90, "SI")')).every(Number.isFinite)).toBe(true);
+    expect(Object.values(table('refcycle("R410A", 45, 110)')).every(Number.isFinite)).toBe(true);
+    expect(n('superheat("R410A", 100, 60)')).toBeGreaterThan(0);
+    expect(n('subcool("R410A", 400, 90)')).toBeGreaterThan(0);
+    expect(err('refcycle("R410A", 200, -100)')).toBeTruthy();
   });
 });

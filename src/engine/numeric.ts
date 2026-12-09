@@ -18,11 +18,11 @@ function erfSeries(x: number): number {
   return (2 / SQRT_PI) * Math.exp(-x * x) * sum;
 }
 
-/** Continued fraction erfc(x) = e^(−x²)/√π · 1/(x + ½/(x + 1/(x + 3⁄2/(x + …)))), for x ≥ 3. */
-function erfcContinued(x: number): number {
+/** Denominator of the continued fraction for erfc(x), for x ≥ 3. */
+function erfcDenominator(x: number): number {
   let f = x;
   for (let n = 90; n >= 1; n--) f = x + n / 2 / f;
-  return Math.exp(-x * x) / (SQRT_PI * f);
+  return SQRT_PI * f;
 }
 
 export function erfc(x: number): number {
@@ -31,7 +31,7 @@ export function erfc(x: number): number {
   if (x === -Infinity) return 2;
   if (x < 0) return 2 - erfc(-x);
   if (x < 3) return 1 - erfSeries(x);
-  return erfcContinued(x);
+  return Math.exp(-x * x) / erfcDenominator(x);
 }
 
 export function erf(x: number): number {
@@ -45,6 +45,32 @@ export function normCdf(z: number): number {
 
 export function normPdf(z: number): number {
   return Math.exp(-0.5 * z * z) / SQRT_2PI;
+}
+
+/** Subtract first to preserve a small difference. Divide first when two large opposite signs overflow. */
+export function scaledDifference(x: number, mean: number, scale: number): number {
+  const diff = x - mean;
+  return Number.isFinite(diff) || !Number.isFinite(x) ? diff / scale : x / scale - mean / scale;
+}
+
+export function normalDensity(x: number, mean: number, scale: number): number {
+  const z = scaledDifference(x, mean, scale);
+  const density = normPdf(z) / scale;
+  const value = density === 0 && scale < 1 ? Math.exp(-0.5 * z * z - Math.log(SQRT_2PI) - Math.log(scale)) : density;
+  if (!Number.isFinite(value)) fail('Normal density is too large or undefined');
+  return value;
+}
+
+/** Position in a finite interval, even when its endpoints are more than Number.MAX_VALUE apart. */
+export function rangeFraction(x: number, lo: number, hi: number): number {
+  const width = hi - lo;
+  return Number.isFinite(width) ? (x - lo) / width : (x / 2 - lo / 2) / (hi / 2 - lo / 2);
+}
+
+/** One interval step without overflowing the full width. */
+export function rangeStep(lo: number, hi: number, n: number): number {
+  const width = hi - lo;
+  return Number.isFinite(width) ? width / n : hi / n - lo / n;
 }
 
 /** P(a ≤ Z ≤ b) without losing digits far out in either tail. */
@@ -78,6 +104,13 @@ export function invNormStd(p: number): number {
     x = -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5]) / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1);
   }
   for (let k = 0; k < 2; k++) {
+    if (p < 1e-300) {
+      // The tail density can be subnormal. Refine log(Φ(x)), whose derivative is φ(x)/Φ(x).
+      const z = -x / SQRT2;
+      const den = erfcDenominator(z);
+      x -= (-z * z - Math.log(2 * den) - Math.log(p)) * (SQRT_2PI / (2 * den));
+      continue;
+    }
     // Φ(x) − p, computed in whichever tail keeps precision.
     const e = x < 0 ? normCdf(x) - p : 1 - p - normCdf(-x);
     const u = e * SQRT_2PI * Math.exp((x * x) / 2);
@@ -114,6 +147,7 @@ export function isWhole(n: number): boolean {
 }
 
 export function factorial(n: number): number {
+  if (n === Infinity) failOverflow('The factorial is too large to calculate');
   if (!isWhole(n) || n < 0) fail(`Factorial needs a whole number ≥ 0, got ${n}`);
   if (n > 170) failOverflow(`${n}! is too large (170! is the largest a 64-bit float holds)`);
   return FACT[n];
@@ -125,6 +159,69 @@ export function gcdOf(p: number, q: number): number {
 }
 
 // Loops, not Math.max(...xs): spreading a list of more than about 120k items overflows the call stack.
+/** Work in exact powers of two, then center on the first sample before subtracting the mean. */
+export function centeredData(xs: readonly number[]): { scale: number; mean: number; centered: number[] } {
+  let largest = 0;
+  for (const x of xs) {
+    if (!Number.isFinite(x)) fail('Statistics need finite data');
+    largest = Math.max(largest, Math.abs(x));
+  }
+  const scale = 2 ** Math.min(1023, Math.floor(Math.log2(largest || 1)));
+  const first = xs[0] / scale;
+  const centered = xs.map((x) => x / scale - first);
+  const offset = centered.reduce((sum, v) => sum + v, 0) / xs.length;
+  for (let i = 0; i < centered.length; i++) centered[i] -= offset;
+  return { scale, mean: first + offset, centered };
+}
+
+/** Restore two scales without overflowing or underflowing an intermediate product. */
+export function unscaleProduct(x: number, a: number, b: number): number {
+  const scale = a * b;
+  if (Number.isFinite(scale) && scale >= 2 ** -1022) return x * scale;
+  return scale === Infinity ? (x * Math.min(a, b)) * Math.max(a, b) : (x * Math.max(a, b)) * Math.min(a, b);
+}
+
+export const binaryExponent = (x: number): number => Math.min(1023, Math.floor(Math.log2(Math.abs(x))));
+
+/** Apply a binary exponent to a mantissa without first rounding the scale to zero or infinity. */
+export function timesPowerOfTwo(x: number, exponent: number): number {
+  if (x === 0) return 0;
+  if (exponent > 1023) return (x * 2 ** 1023) * 2 ** (exponent - 1023);
+  if (exponent < -1022) return (x * 2 ** (exponent + 1022)) * 2 ** -1022;
+  return x * 2 ** exponent;
+}
+
+/** Sum finite products with separate exponents so opposing terms can cancel even outside the float range. */
+export function scaledProductSum(terms: readonly number[][]): { mantissa: number; exponent: number } {
+  const parts: { mantissa: number; exponent: number }[] = [];
+  for (const factors of terms) {
+    if (factors.includes(0)) continue;
+    let mantissa = 1, exponent = 0;
+    for (const x of factors) {
+      const e = binaryExponent(x);
+      mantissa *= x / 2 ** e;
+      exponent += e;
+    }
+    const shift = binaryExponent(mantissa);
+    parts.push({ mantissa: mantissa / 2 ** shift, exponent: exponent + shift });
+  }
+  parts.sort((a, b) => b.exponent - a.exponent);
+  let mantissa = 0, exponent = 0;
+  for (const part of parts) {
+    if (mantissa === 0) {
+      ({ mantissa, exponent } = part);
+      continue;
+    }
+    const base = Math.max(exponent, part.exponent);
+    mantissa = timesPowerOfTwo(mantissa, exponent - base) + timesPowerOfTwo(part.mantissa, part.exponent - base);
+    if (mantissa === 0) continue;
+    const shift = binaryExponent(mantissa);
+    mantissa /= 2 ** shift;
+    exponent = base + shift;
+  }
+  return { mantissa, exponent: mantissa === 0 ? 0 : exponent };
+}
+
 export function maxOf(xs: readonly number[]): number {
   let m = -Infinity;
   for (const x of xs) m = Math.max(m, x);
@@ -187,6 +284,8 @@ function bd0(x: number, np: number, d = x - np): number {
 }
 
 function checkNR(fn: string, n: number, r: number): void {
+  // An overflowing double input can still be a whole number in the exact evaluator.
+  if (n === Infinity && (r === Infinity || (isWhole(r) && r >= 0))) failOverflow(`${fn}(${n}, ${r}) is too large`);
   if (!isWhole(n) || !isWhole(r)) fail(`${fn} needs whole numbers, got ${fn}(${n}, ${r})`);
   if (n < 0 || r < 0) fail(`${fn} needs n ≥ 0 and r ≥ 0`);
   if (r > n) fail(`${fn}(${n}, ${r}): r can't be larger than n`);
@@ -198,7 +297,7 @@ export function nCr(n: number, r: number): number {
   let res = 1;
   // res only grows (k ≤ n/2), so once it overflows the rest of a loop up to 5e11 steps changes nothing.
   for (let i = 1; i <= k && Number.isFinite(res); i++) {
-    res = (res * (n - k + i)) / i;
+    res *= (n - k + i) / i;
   }
   if (!Number.isFinite(res)) failOverflow(`nCr(${n}, ${r}) is too large`);
   return res < Number.MAX_SAFE_INTEGER ? Math.round(res) : res;
@@ -246,6 +345,7 @@ export function binomRange(n: number, p: number, a: number, b: number): number {
   const lo = Math.max(0, Math.ceil(a));
   const hi = Math.min(n, Math.floor(b));
   if (!(lo <= hi)) return 0;
+  if (lo === 0 && hi === n) return 1;
   // Terms shrink on both sides of the mode, so the sum starts at the point of [lo, hi] nearest it and walks outward
   // until a term no longer changes it: about 9σ each way, not every k up to n (which hung for n = 1e15).
   const sd = Math.sqrt(n * p * (1 - p));
@@ -608,24 +708,39 @@ export function chi2Between(a: number, b: number, k: number): number {
   return gammaP(k / 2, hi / 2) - gammaP(k / 2, lo / 2);
 }
 
+/** x/(x+s) and s/(x+s), with s = d2/d1 and a ratio that stays at most one. */
+function fRatios(x: number, d1: number, d2: number): [number, number] {
+  const scale = d2 / d1;
+  if (x >= scale) {
+    const t = scale / x;
+    return [1 / (1 + t), t / (1 + t)];
+  }
+  const t = x / scale;
+  return [t / (1 + t), 1 / (1 + t)];
+}
+
 export function fPdf(x: number, d1: number, d2: number): number {
   if (x < 0) return 0;
+  if (x === Infinity) return 0;
   if (x === 0) return d1 < 2 ? Infinity : d1 === 2 ? 1 : 0;
   if (Math.max(d1, d2) > 32) {
     // The beta density at v = d1 x/(d1 x + d2), times dv/dx = v w / x.
-    const v = (d1 * x) / (d1 * x + d2), w = d2 / (d1 * x + d2);
+    const [v, w] = fRatios(x, d1, d2);
+    if (v === 0 || w === 0) return 0;
     const ln = d1 <= d2 ? lnBetaDensity(d1 / 2, d2 / 2)(v, w) : lnBetaDensity(d2 / 2, d1 / 2)(w, v);
     return (Math.exp(ln) * v * w) / x;
   }
   const lnB = lgamma(d1 / 2) + lgamma(d2 / 2) - lgamma((d1 + d2) / 2);
-  return Math.exp((d1 / 2) * Math.log(d1 / d2) + (d1 / 2 - 1) * Math.log(x) - ((d1 + d2) / 2) * Math.log1p((d1 * x) / d2) - lnB);
+  const ratio = x / (d2 / d1);
+  const logTerm = Number.isFinite(ratio) ? Math.log1p(ratio) : Math.log(x) + Math.log(d1) - Math.log(d2);
+  return Math.exp((d1 / 2) * Math.log(d1 / d2) + (d1 / 2 - 1) * Math.log(x) - ((d1 + d2) / 2) * logTerm - lnB);
 }
 
 /** [P(X ≤ x), P(X > x)] for F(d1, d2). */
 function fTails(x: number, d1: number, d2: number): [number, number] {
   if (x <= 0) return [0, 1];
   if (x === Infinity) return [1, 0];
-  return betaRegPair(d1 / 2, d2 / 2, (d1 * x) / (d1 * x + d2), d2 / (d1 * x + d2));
+  return betaRegPair(d1 / 2, d2 / 2, ...fRatios(x, d1, d2));
 }
 
 export function fBetween(a: number, b: number, d1: number, d2: number): number {
@@ -645,7 +760,7 @@ export function poissonPdf(lambda: number, k: number): number {
 /** P(X ≤ k) = Q(k + 1, λ). */
 export function poissonCdf(lambda: number, k: number): number {
   if (k < 0) return 0;
-  if (lambda === 0) return 1;
+  if (lambda === 0 || k === Infinity) return 1;
   return gammaQ(Math.floor(k) + 1, lambda);
 }
 
@@ -796,7 +911,7 @@ function poleNear(f: (x: number) => number, at: number, a: number, b: number): b
   const far = 1e-6 * span, near = Math.max(1024 * Number.EPSILON * Math.abs(c), far * 1e-20);
   for (const dir of [-1, 1]) {
     let top = 0, last = 0, probes = 0;
-    for (let d = far; d >= near; d /= 10) {
+    for (let d = far; d > 0 && d >= near; d /= 10) {
       const x = c + dir * d;
       if (x <= a || x >= b) continue;
       const g = size(x) * d;
@@ -816,14 +931,18 @@ function poleNear(f: (x: number) => number, at: number, a: number, b: number): b
  * end singularities like 1/√(x − a). An infinite end maps to u = 0 through x = c + (1 − u)/u past a unit-width
  * finite piece.
  */
-export function integrate(f: (x: number) => number, a: number, b: number): Integral {
+export function integrate(f: (x: number) => number, a: number, b: number, breaks: number[] = []): Integral {
   if (Number.isNaN(a) || Number.isNaN(b)) fail('integral bounds must be numbers');
   if (a === b) return { value: 0, err: 0 };
   if (a > b) {
-    const r = integrate(f, b, a);
+    const r = integrate(f, b, a, breaks);
     return { value: -r.value, err: r.err };
   }
   const add = (...rs: Integral[]): Integral => ({ value: rs.reduce((s, r) => s + r.value, 0), err: rs.reduce((s, r) => s + r.err, 0) });
+  if (breaks.length) {
+    const ends = [a, ...[...new Set(breaks)].filter((x) => a < x && x < b).sort((x, y) => x - y), b];
+    return settle(add(...ends.slice(1).map((end, i) => integrate(f, ends[i], end))));
+  }
   if (a === -Infinity && b === Infinity) return add(integrate(f, -Infinity, 0), integrate(f, 0, Infinity));
   if (b === Infinity) {
     const c = a + 1;
@@ -835,7 +954,15 @@ export function integrate(f: (x: number) => number, a: number, b: number): Integ
     const tail = adaptive((u) => f(c - (1 - u) / u) / u / u, (u) => c - (1 - u) / u, () => false, a, b);
     return settle(add(integrate(f, c, b), tail));
   }
-  const L = (b - a) / 2;
+  const width = b - a;
+  const L = Number.isFinite(width) ? width / 2 : b / 2 - a / 2;
+  if (a + L === a || b - L === b) {
+    // There are no usable double samples between adjacent bounds.
+    const fa = f(a), fb = f(b);
+    const v = Number.isFinite(fa) && Number.isFinite(fb) ? fa / 2 + fb / 2 : Number.isFinite(fa) ? fa : fb;
+    if (!Number.isFinite(v)) fail(NO_SETTLE);
+    return { value: v * width, err: 0 };
+  }
   // Where the integrand was largest, for the pole check below: refinement crowds samples around a pole.
   let peak = 0, peakAt = a;
   const seen = (x: number): number => {
@@ -843,13 +970,13 @@ export function integrate(f: (x: number) => number, a: number, b: number): Integ
     if (size > peak) { peak = size; peakAt = x; }
     return y;
   };
-  const left = adaptive((u) => seen(a + L * u * u) * 2 * L * u, (u) => a + L * u * u, (u) => a + L * u * u === a, a, b);
-  const right = adaptive((u) => seen(b - L * u * u) * 2 * L * u, (u) => b - L * u * u, (u) => b - L * u * u === b, a, b);
-  if (blowsUpAt(f, a, b) || blowsUpAt(f, b, a)) fail(NO_SETTLE);
+  const left = adaptive((u) => seen(a + L * u * u) * L * (2 * u), (u) => a + L * u * u, (u) => a + L * u * u === a, a, b);
+  const right = adaptive((u) => seen(b - L * u * u) * L * (2 * u), (u) => b - L * u * u, (u) => b - L * u * u === b, a, b);
+  if (Number.isFinite(width) && (blowsUpAt(f, a, b) || blowsUpAt(f, b, a))) fail(NO_SETTLE);
   const sum = settle(add(left, right));
   // A pole inside the interval, like 1/(x − 0.1)² over −1 to 1: the sum of what the grid reached is a huge finite
   // number, but the integral has no value. Only a peak far taller than the answer is worth the look.
-  if (peakAt > a && peakAt < b && peak * (b - a) > 1e6 * Math.abs(sum.value) && poleNear(f, peakAt, a, b)) fail(NO_SETTLE);
+  if (Number.isFinite(width) && peakAt > a && peakAt < b && peak * (b - a) > 1e6 * Math.abs(sum.value) && poleNear(f, peakAt, a, b)) fail(NO_SETTLE);
   return sum;
 }
 
@@ -902,8 +1029,23 @@ export function polyRoots(coeffs: number[]): C2[] {
   const n = c.length - 1;
   if (n === 0) return zeros;
   const lead = c[0];
-  c = c.map((x) => x / lead);
-  if (n === 1) return [[-c[1], 0], ...zeros];
+  if (n === 1) return [[-c[1] / lead, 0], ...zeros];
+  // Scale the root variable by a power of two before Horner iteration. Large coefficients can otherwise
+  // overflow both the polynomial and the squared magnitude in complex division at the initial guesses.
+  const exponent = (x: number) => Math.min(1023, Math.floor(Math.log2(Math.abs(x))));
+  const leadExp = exponent(lead);
+  let rootExp = -1074;
+  for (let i = 1; i <= n; i++) if (c[i]) rootExp = Math.max(rootExp, Math.ceil((exponent(c[i]) - leadExp) / i));
+  if (Math.abs(rootExp) <= 4) rootExp = 0;
+  rootExp = Math.min(rootExp, 1023);
+  const rootScale = 2 ** rootExp;
+  const leadMantissa = lead / 2 ** leadExp;
+  c = c.map((x, i) => {
+    if (!x) return 0;
+    const e = exponent(x);
+    return ((x / 2 ** e) / leadMantissa) * 2 ** (e - leadExp - rootExp * i);
+  });
+  if (c.some((x) => !Number.isFinite(x))) fail('The polynomial coefficients are too far apart to find its roots');
   const center = -c[1] / n;
   let radius = 0;
   for (let i = 1; i <= n; i++) radius = Math.max(radius, Math.pow(Math.abs(c[i]), 1 / i));
@@ -912,6 +1054,7 @@ export function polyRoots(coeffs: number[]): C2[] {
     return [center + radius * Math.cos(th), radius * Math.sin(th)];
   });
   for (let iter = 0; iter < 1000; iter++) {
+    chargeWork(n * n);
     let moved = 0;
     for (let k = 0; k < n; k++) {
       const [p, dp] = hornerC(c, z[k]);
@@ -976,5 +1119,5 @@ export function polyRoots(coeffs: number[]): C2[] {
     if (Math.abs(r[1]) <= 1e-10 * Math.max(unit, Math.abs(r[0]))) r[1] = 0;
     if (Math.abs(r[0]) <= 1e-14 * Math.max(unit, Math.abs(r[1]))) r[0] = 0;
   }
-  return [...z, ...zeros];
+  return [...z.map(([re, im]): C2 => [re * rootScale, im * rootScale]), ...zeros];
 }

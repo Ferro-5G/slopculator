@@ -63,7 +63,7 @@ export function composerRuns(text: string, names: SheetNames = NO_NAMES): Inline
       let k = j;
       while (k < text.length && text[k] === ' ') k++;
       const call = text[k] === '(';
-      if (WORDS[word]) push({ from: i, to: j, s: WORDS[word], role: word === 'sqrt' ? 'fn' : 'name' });
+      if (Object.hasOwn(WORDS, word)) push({ from: i, to: j, s: WORDS[word], role: word === 'sqrt' ? 'fn' : 'name' });
       else if (call && (word in BUILTINS || names.funcs.has(word)) && word.length > 1) push({ from: i, to: j, s: word, role: 'fn' });
       else if ([...word].length === 1) push({ from: i, to: j, s: word, role: 'var' });
       else if (names.vars.has(word) || word in CONSTANTS || word === 'ans' || names.funcs.has(word)) push({ from: i, to: j, s: word, role: 'name' });

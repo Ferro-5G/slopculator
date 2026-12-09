@@ -23,6 +23,9 @@ export function fail(message: string): never {
 /** A line that ran past its budget. Code that turns errors into "no value here" (integrands, root finders) rethrows it. */
 export class BudgetError extends CalcError {}
 
+/** A call failure that a sampler must report while evaluating a line. */
+export class FunctionCallError extends CalcError {}
+
 /**
  * ans in a definition that would read the line asking for the definition. It depends on which line asked first, not on
  * the definition, so the definition's own line still gets its value.
@@ -38,11 +41,11 @@ export function failOverflow(message: string): never {
 }
 
 /**
- * What to show for anything thrown while a line is read or worked out. The JavaScript engine's own limits (a stack too
- * deep for ten thousand nested brackets, a number or a list past its size limit) arrive as a RangeError whose words
- * mean nothing to someone doing math, so they become a sentence about the line.
+ * The parser checks its own limits. If another calculation reaches a JavaScript size limit, show the same diagnostic.
  */
-export const TOO_BIG = 'This line is too long or too deeply nested to work out. Split it into shorter lines';
+export const TOO_BIG = 'This line is too long or too deeply nested. Split it into shorter lines';
+export const MAX_EXPR_LENGTH = 20_000;
+export const MAX_EXPR_DEPTH = 256;
 export const errorText = (e: unknown): string => (e instanceof RangeError ? TOO_BIG : e instanceof Error ? e.message : String(e));
 
 /**
@@ -75,8 +78,8 @@ const LINE_BUDGET_MS = 2000;
 const SHEET_BUDGET_MS = 6000;
 const ITEM_LIMIT = 10_000_000;
 
-const TOO_SLOW = `This line takes more than ${LINE_BUDGET_MS / 1000} seconds to work out, so it was stopped`;
-const SHEET_TOO_SLOW = `The whole sheet takes more than ${SHEET_BUDGET_MS / 1000} seconds to work out, so this line was stopped`;
+const TOO_SLOW = `This line takes more than ${LINE_BUDGET_MS / 1000} seconds. Split it into shorter lines`;
+const SHEET_TOO_SLOW = `The whole sheet takes more than ${SHEET_BUDGET_MS / 1000} seconds. Split the sheet into smaller sheets`;
 
 /** When the sheet being evaluated runs out of time, and which of the two limits the open deadline is. */
 let sheetEnd = Infinity;
@@ -124,7 +127,7 @@ export function withLineBudget<T>(fn: () => T): T {
 
 export function charge(count = 0): void {
   if (deadline === Infinity) return;
-  if (count && (items += count) > ITEM_LIMIT) throw new BudgetError('This line builds more than 10 million values, so it was stopped');
+  if (count && (items += count) > ITEM_LIMIT) throw new BudgetError('This line builds more than 10 million values. Reduce the range');
   if ((++ticks & 1023) === 0 && Date.now() > deadline) throw new BudgetError(stopText);
 }
 
@@ -217,6 +220,9 @@ export const unknownFunctionText = (name: string, hint: string | null = null): s
   `Unknown function "${name}"${hint ? `. Did you mean ${hint}?` : ''}`;
 export const emptyLineText = (name: string): string => `Line ${name} is empty`;
 export const varErrorText = (name: string, message: string): string => `"${name}" has an error: ${message}`;
+export const FUNCTION_DEPTH = 'Too many nested function calls. Check for recursion or shorten the call chain';
+const FUNCTION_CYCLE = 'Circular function calls follow ';
+export const functionCycleText = (path: string[]): string => FUNCTION_CYCLE + path.join(' → ');
 /** Every division by zero says this first; some say why after it ("…: total heat is 0"). */
 export const DIVISION_BY_ZERO = 'Division by zero';
 export const divisionByZeroText = (why = ''): string => `${DIVISION_BY_ZERO}${why}`;
@@ -229,10 +235,13 @@ export const warningNote = (text: string): string => `${WARNING}${text}`;
 export const isWarningNote = (note: string): boolean => note.startsWith(WARNING);
 
 export type ErrorForm =
-  | { k: 'endsEarly' | 'emptyParens' | 'other' }
+  | { k: 'endsEarly' | 'emptyParens' | 'tooBig' | 'other' }
   | { k: 'unmatched' | 'unexpected'; token: string }
+  | { k: 'unexpectedChar'; character: string }
   | { k: 'unclosed'; close: string; what: string; got: string | null }
   | { k: 'arity'; name: string; inputs: string; got: number }
+  | { k: 'functionDepth' }
+  | { k: 'functionCycle'; path: string[] }
   | { k: 'unknown'; name: string; hint: string | null; example: string | null }
   | { k: 'emptyLine'; name: string }
   | { k: 'divZero' }
@@ -243,6 +252,9 @@ export type ErrorForm =
 export function readError(message: string): ErrorForm {
   if (message === ENDS_EARLY) return { k: 'endsEarly' };
   if (message === EMPTY_PARENS) return { k: 'emptyParens' };
+  if (message === TOO_BIG) return { k: 'tooBig' };
+  if (message === FUNCTION_DEPTH) return { k: 'functionDepth' };
+  if (message.startsWith(FUNCTION_CYCLE)) return { k: 'functionCycle', path: message.slice(FUNCTION_CYCLE.length).split(' → ') };
   let m = /^"([^"]+)" has an error: ([\s\S]*)$/.exec(message);
   if (m) return { k: 'inVar', name: m[1], inner: readError(m[2]) };
   m = /^Expected "(.+?)" to close (.+?), got (.+)$/.exec(message);
@@ -251,6 +263,8 @@ export function readError(message: string): ErrorForm {
   if (m) return { k: 'unmatched', token: m[1] };
   m = /^Unexpected "(.+)"$/.exec(message);
   if (m) return { k: 'unexpected', token: m[1] };
+  m = /^Unexpected character (.+)$/.exec(message);
+  if (m) return { k: 'unexpectedChar', character: m[1] };
   m = /^(.+?) takes ([^:]*?) inputs?(?:: .*)?, got (\d+)$/.exec(message);
   if (m) return { k: 'arity', name: m[1], inputs: m[2], got: Number(m[3]) };
   m = /^Unknown (function|name) "([^"]+)"([\s\S]*)$/.exec(message);

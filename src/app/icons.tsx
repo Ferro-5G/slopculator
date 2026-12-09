@@ -1,7 +1,13 @@
+import { MARK } from '../ui/mark';
+
+/**
+ * Slopculator's mark as the phone app draws it: the bell curve in the text colour on its axis, the left tail shaded
+ * with the accent. The view box is the mark's own square, so it fills the size it is given.
+ */
 export const BrandMark = ({ size = 22 }: { size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <rect width="24" height="24" rx="6" fill="var(--accent, #3b82f6)" />
-    <path d="M4.2 17.2c2.2-.2 4.3-2.5 5.8-6.4 1.3-3.4 2.7-3.4 4 0 1.5 3.9 3.6 6.2 5.8 6.4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-    <path d="M4.2 17.2h15.6" stroke="rgba(255,255,255,0.45)" strokeWidth="1.4" strokeLinecap="round" />
+  <svg width={size} height={size} viewBox="1.2 1.3 13.6 13.6" fill="none" aria-hidden="true" className="brand-mark shrink-0">
+    <path d={MARK.tail} className="brand-mark-tail" />
+    <path d={MARK.curve} stroke="currentColor" strokeWidth={MARK.curveWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <path d={MARK.axis} stroke="currentColor" strokeOpacity={MARK.axisAlpha} strokeWidth={MARK.axisWidth} strokeLinecap="round" />
   </svg>
 );

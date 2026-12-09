@@ -1,18 +1,24 @@
 import { evaluateDocument, type RowInput } from '../engine/document';
+import { paletteCurve, paletteFor } from '../ui/palettes';
 import type { Settings } from '../engine/evaluator';
 import type { DisplayOpts } from '../engine/format';
 import {
   blankBody,
+  asObject,
   cleanAppearance,
+  cleanSheetName,
   cleanBody,
   cleanSheetView,
   CURRENT_SHEET_KEY,
+  hasSheetRows,
   nextColor,
   restoreDoc,
   restoredSheetName,
+  saveFailureReporter,
   SAVED_SHEETS_FAILED,
   sheetAsText,
   sheetStore,
+  storedSheetName,
   type AppearancePrefs,
   type DocBody,
   type DocRow,
@@ -32,6 +38,7 @@ import {
 import { EXAMPLE_LINES } from '../ui/canvas';
 import { appearanceOf, motionOf, type ColorPref, type ModePref, type MotionPref } from '../ui/appearance';
 import { ROUND_MAX } from '../ui/rounding';
+import { pushRecent } from '../ui/search';
 
 export interface WebDoc extends DocBody<DocRow> {
   ui: AppearancePrefs & SheetView;
@@ -45,6 +52,17 @@ export const STORAGE_KEYS = {
   firstRun: 'slopculator:first-run',
   history: HISTORY_KEY,
 } as const;
+
+const heldStorageLocks = new Set<string>();
+
+/** Serialize a read and write across tabs. A sheet action can flush its own autosave while holding the lock. */
+export async function withStorageLock<T>(key: string, change: () => T): Promise<T> {
+  if (!navigator.locks || heldStorageLocks.has(key)) return change();
+  return navigator.locks.request(key, () => {
+    heldStorageLocks.add(key);
+    try { return change(); } finally { heldStorageLocks.delete(key); }
+  });
+}
 
 let seq = 0;
 export const newRowId = (): string => `r${Date.now().toString(36)}_${++seq}`;
@@ -96,13 +114,13 @@ export function reportStorageTroubleTo(report: (message: string) => void): void 
 export function blankWebDoc(): WebDoc {
   return {
     ...blankBody(makeExprRow('', 0)),
-    ui: { mode: 'dark', pureBlack: false, color: 'default' },
+    ui: { mode: 'dark', pureBlack: true, color: 'default' },
   };
 }
 
 export function normalizeWebDoc(raw: unknown): WebDoc {
-  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-  const uiRaw = (typeof obj.ui === 'object' && obj.ui !== null ? obj.ui : {}) as Record<string, unknown>;
+  const obj = asObject(raw);
+  const uiRaw = asObject(obj.ui);
   const body = cleanBody(obj, newRowId, () => makeExprRow('', 0));
   return {
     ...body,
@@ -126,37 +144,41 @@ function exampleWebDoc(): WebDoc {
     rows,
     settings: blankWebDoc().settings,
     display: blankWebDoc().display,
-    ui: { mode: 'dark', pureBlack: false, color: 'default', graph: true },
+    ui: { mode: 'dark', pureBlack: true, color: 'default', graph: true },
   };
 }
 
-export function loadInitialDoc(): { doc: WebDoc; sheetName: string | null } {
-  const { doc, restored } = restoreDoc(
+export function loadInitialDoc(fromLink = false): { doc: WebDoc; sheetName: string | null; restored: boolean } {
+  const { doc, restored, name } = restoreDoc(
     () => storage.getItem(STORAGE_KEYS.document),
     normalizeWebDoc,
     blankWebDoc,
   );
-  const sheetName = restoredSheetName(storage, restored);
+  const sheetName = name === undefined ? restoredSheetName(storage, restored) : name;
   const seenFirstRun = read(STORAGE_KEYS.firstRun) !== null;
   const hasContent = filledRows(doc.rows).length > 0;
   if (!restored && !seenFirstRun && !hasContent) {
     write(STORAGE_KEYS.firstRun, '1');
-    return { doc: exampleWebDoc(), sheetName: null };
+    if (!fromLink) return { doc: exampleWebDoc(), sheetName: null, restored: false };
   }
-  return { doc, sheetName };
+  return { doc, sheetName, restored };
 }
 
-/** Whether the working sheet was stored. */
-export function saveDocToStorage(doc: WebDoc): boolean {
-  return write(STORAGE_KEYS.document, JSON.stringify(doc));
+export function saveDocToStorage(doc: WebDoc, sheetName: string | null): boolean {
+  return write(STORAGE_KEYS.document, JSON.stringify({ ...doc, sheetName }));
 }
 
-/** The name the open sheet was last given, in this tab or another. */
-export const loadCurrentSheetName = (): string | null => read(STORAGE_KEYS.current) || null;
-
-export function saveCurrentSheetName(name: string | null): void {
-  write(STORAGE_KEYS.current, name || null);
+/** Both files and storage events must contain a sheet before they can replace the working one. */
+export function parseWebSheet(raw: string): { doc: WebDoc; name?: string | null } | null {
+  try {
+    const parsed: unknown = JSON.parse(raw.trim());
+    return hasSheetRows(parsed) ? { doc: normalizeWebDoc(parsed), name: storedSheetName(parsed) } : null;
+  } catch {
+    return null;
+  }
 }
+
+export const loadCurrentSheetName = (): string | null => cleanSheetName(read(STORAGE_KEYS.current));
 
 const sessionsApi = sheetStore(storage, STORAGE_KEYS.sessions, normalizeWebDoc);
 export type WebSavedSheet = SavedSheet<WebDoc>;
@@ -167,10 +189,17 @@ export function loadSavedSheets(): WebSavedSheet[] {
 
 export function writeSavedSheet(name: string, doc: WebDoc, drop?: string): boolean {
   try {
-    sessionsApi.write(name, doc, drop);
-    return true;
+    return (drop === undefined ? sessionsApi.write(name, doc) : sessionsApi.update(name, doc, drop)) !== null;
   } catch {
     return false;
+  }
+}
+
+export function updateSavedSheet(name: string, doc: WebDoc): 'saved' | 'missing' | 'failed' {
+  try {
+    return sessionsApi.update(name, doc) ? 'saved' : 'missing';
+  } catch {
+    return 'failed';
   }
 }
 
@@ -184,19 +213,34 @@ export function deleteSavedSheet(name: string): boolean {
   }
 }
 
-export function loadRecentFunctions(): string[] {
+function readRecentFunctions(): string[] {
+  const raw = storage.getItem(STORAGE_KEYS.recentFunctions);
+  if (!raw) return [];
   try {
-    const raw = read(STORAGE_KEYS.recentFunctions);
-    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 12) : [];
   } catch {
     return [];
   }
 }
 
-export function saveRecentFunctions(names: string[]): void {
-  write(STORAGE_KEYS.recentFunctions, JSON.stringify(names.slice(0, 12)));
+export function loadRecentFunctions(): string[] {
+  try { return readRecentFunctions(); } catch { return []; }
+}
+
+const reportRecentSave = saveFailureReporter((message) => reportTrouble(message),
+  "Recent functions couldn't be saved. This device's storage may be full or turned off.");
+
+export function recordRecentFunction(name: string, recent: readonly string[]): string[] {
+  try {
+    const next = pushRecent(readRecentFunctions(), name);
+    const saved = write(STORAGE_KEYS.recentFunctions, JSON.stringify(next));
+    reportRecentSave(saved);
+    return saved ? next : pushRecent(recent, name);
+  } catch {
+    reportRecentSave(false);
+    return pushRecent(recent, name);
+  }
 }
 
 const histApi = historyStore(storage, (message) => reportTrouble(message), undefined, true);
@@ -225,7 +269,7 @@ export function deleteHistoryEntry(entry: HistoryEntry): HistoryEntry[] {
 }
 
 export function clearHistoryEntries(): HistoryEntry[] {
-  return histApi.change(() => []) ?? [];
+  return histApi.change(() => []) ?? loadHistoryEntries();
 }
 
 export { sheetAsText };
@@ -240,17 +284,8 @@ export function displayPatch(patch: Partial<DisplayOpts>): Partial<DisplayOpts> 
   };
 }
 
-const CURVE_COLORS_DARK = [
-  '#0a84ff', '#ff9f0a', '#30d158', '#bf5af2', '#ff375f', '#64d2ff', '#ffd60a', '#ff6961',
-];
-
-const CURVE_COLORS_LIGHT = [
-  '#007aff', '#d97706', '#16a34a', '#9333ea', '#e11d48', '#0284c7', '#ca8a04', '#dc2626',
-];
-
 export function curveColor(index: number, isDark: boolean): string {
-  const list = isDark ? CURVE_COLORS_DARK : CURVE_COLORS_LIGHT;
-  return list[((index % list.length) + list.length) % list.length];
+  return paletteCurve(paletteFor(undefined, isDark ? 'ink' : 'paper'), index);
 }
 
 export const ACCENT_SWATCHES: { id: ColorPref; label: string; light: string; dark: string }[] = [

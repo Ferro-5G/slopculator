@@ -1,3 +1,6 @@
+import type { PlotCover } from './plotmodel';
+import type { ViewportBox } from './viewportbox';
+
 /** How far the segment from (x1, y1) to (x2, y2) is from the box l, t, r, b; 0 when it crosses or touches it. */
 export function segToBox(x1: number, y1: number, x2: number, y2: number, l: number, t: number, r: number, b: number): number {
   const dx = x2 - x1, dy = y2 - y1;
@@ -198,3 +201,48 @@ export function yTickSpot(o: YTickSpotInput): YTickPlacement {
   return primary;
 }
 
+
+/** Keep badges inside the uncovered plot. Returns null when there is no room for a legible line. */
+export function plotBadgeArea(w: number, h: number, cover: PlotCover): ViewportBox | null {
+  const edge = 4;
+  const area = { left: (cover.left ?? 0) + edge, right: w - edge, top: cover.top + edge, bottom: h - cover.bottom - edge };
+  return area.right - area.left >= 24 && area.bottom - area.top >= 22 ? area : null;
+}
+
+/** Try corners near the point first, then move farther away to clear other markers and badges. */
+export function plotBadgeSpot(
+  area: ViewportBox, px: number, py: number, w: number, h: number,
+  marks: readonly (readonly [number, number])[], badges: readonly ViewportBox[] = [],
+): ViewportBox | null {
+  const right = area.right - w, bottom = area.bottom - h;
+  if (right < area.left || bottom < area.top) return null;
+  let best: ViewportBox | undefined;
+  let bestScore = Infinity;
+  for (const far of [0, 8, 16, 24, 32, 40, 48]) {
+    const xs = [px + 12 + far, px - w - 12 - far, px - w / 2];
+    const ys = [py - h - 10 - far, py + 10 + far, py - h / 2];
+    if (far === 48) {
+      xs.push(area.left, right, ...badges.flatMap((b) => [b.left - w - 4, b.right + 4]));
+      ys.push(area.top, bottom, ...badges.flatMap((b) => [b.top - h - 4, b.bottom + 4]));
+    }
+    for (const y of ys) {
+      for (const x of xs) {
+        const left = Math.max(area.left, Math.min(x, right));
+        const top = Math.max(area.top, Math.min(y, bottom));
+        const box = { left, top, right: left + w, bottom: top + h };
+        let hits = 0;
+        for (const [mx, my] of marks) {
+          if (mx < area.left - 8 || mx > area.right + 8 || my < area.top - 8 || my > area.bottom + 8) continue;
+          const dx = Math.max(left - mx, 0, mx - box.right), dy = Math.max(top - my, 0, my - box.bottom);
+          if (dx * dx + dy * dy < 64) hits++;
+        }
+        if (badges.some((b) => left < b.right + 4 && box.right > b.left - 4 && top < b.bottom + 4 && box.bottom > b.top - 4)) continue;
+        // Prefer a clamped position to hiding even one marker.
+        const score = hits * 2 + (x === left && y === top ? 0 : 1);
+        if (score === 0) return box;
+        if (score < bestScore) { best = box; bestScore = score; }
+      }
+    }
+  }
+  return best ?? null;
+}

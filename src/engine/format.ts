@@ -47,7 +47,7 @@ export function plainNumber(x: number, places: number | null, sig = FULL_SIG, fu
   if (r === 0) return '0';
   const abs = Math.abs(r);
   if (abs >= X.DIGITS.above || abs < X.DIGITS.below) {
-    const [m, e] = r.toExponential().split('e');
+    const [m, e] = (Number.isFinite(r) ? r : x).toExponential().split('e');
     return `${m}E${Number(e)}`;
   }
   // Between 1e-6 and 1e15 JS never uses exponent form.
@@ -265,7 +265,8 @@ export function plainValue(v: Value, o: DisplayOpts, prob = false, ex?: Precise)
       const exactMag = z && (z.im.n < 0n ? X.neg(z.im) : z.im);
       const re = (o.exact && z && fractionText(v.re, z.re)) || plainNum(v.re, o.places, z?.re);
       const im = (o.exact && z && fractionText(mag, exactMag)) || plainNum(mag, o.places, exactMag);
-      return `${re}${v.im < 0 ? '-' : '+'}${im}i`;
+      const term = im.includes('/') ? `(${im})*i` : im === 'inf' ? 'inf*i' : `${im}i`;
+      return `${re}${v.im < 0 ? '-' : '+'}${term}`;
     }
     case 'list': return `{${v.items.map((it, i) => plainValue(it, o, prob, part(ex, i))).join(', ')}}`;
     case 'point': return `(${v.c.map((c, i) => plainNum(c, o.places, numOf(part(ex, i)))).join(', ')})`;
@@ -274,6 +275,32 @@ export function plainValue(v: Value, o: DisplayOpts, prob = false, ex?: Precise)
     case 'record': return v.rows.map((r) => `${r.label}: ${v.alongside ? recordCell(v, r.value, o) : plainValue(r.value, recordOpts(v, o))}`).join('\n');
     case 'text': return v.s;
     default: return formatValue(v, o, prob);
+  }
+}
+
+/** The value as an expression for the composer, at the precision the engine holds. */
+export function valueExpression(v: Value, ex?: Precise): string | undefined {
+  const number = (x: number, e?: Num): string => {
+    if (e?.k === 'q') return e.d === 1n ? String(e.n) : `${e.n}/${e.d}`;
+    if (e?.k === 'pi') return e.d === 1n ? `${e.n}π` : `${e.n}π/${e.d}`;
+    if (e) return exactText(x, e) ?? (Number.isFinite(x) ? String(x) : plainNum(x, null, e));
+    return Number.isFinite(x) ? String(x) : plainNumber(x, null);
+  };
+  if (typeof v === 'number') return Number.isNaN(v) ? undefined : number(v, numOf(ex));
+  switch (v.t) {
+    case 'complex': {
+      const z = ex && !isNum(ex) && ex.t === 'complex' ? ex : undefined;
+      return `${number(v.re, z?.re)} + (${number(v.im, z?.im)})*i`;
+    }
+    case 'list': {
+      const values = v.items.map((item, i) => valueExpression(item, part(ex, i)));
+      return values.some((item) => item === undefined) ? undefined : `{${values.join(', ')}}`;
+    }
+    case 'point': return `(${v.c.map((x, i) => number(x, numOf(part(ex, i)))).join(', ')})`;
+    case 'vector': return `⟨${v.c.map((x, i) => number(x, numOf(part(ex, i)))).join(', ')}⟩`;
+    case 'matrix': return `[${v.m.map((row, i) => `[${row.map((x, j) => number(x, cell(ex, i, j))).join(', ')}]`).join(', ')}]`;
+    case 'text': return /["“”\\\r\n]/.test(v.s) ? undefined : `"${v.s}"`;
+    default: return undefined;
   }
 }
 

@@ -32,7 +32,7 @@ export function tagNumber(x: number, sig = TAG_SIG): string {
   if (r === 0) return '0';
   const a = Math.abs(r);
   if (a >= 1e6 || a < 1e-4) {
-    const [m, e] = r.toExponential(sig - 1).split('e');
+    const [m, e] = x.toExponential(sig - 1).split('e');
     return `${String(Number(m)).replace('-', MINUS)} × 10${superscript(String(Number(e)))}`;
   }
   return String(r).replace('-', MINUS);

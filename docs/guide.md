@@ -112,7 +112,7 @@ The empirical rule and exact CDF differ slightly (`0.815` vs. `0.8186`); use whi
 | Rotate (1, 0) by 90° | `rotation(90) * (1, 0)` | (0, 1) |
 | Reflect (2, 3) over x-axis | `reflectx * (2, 3)` | (2, −3) |
 
-The **Mat** keypad tab has the matrix and vector functions. `polygon((0,0), (2,0), (1,2))` draws a shape, and `dilation(2) * polygon(...)` draws its scaled image.
+The **Matrix** keypad tab has the matrix and vector functions. `polygon((0,0), (2,0), (1,2))` draws a shape, and `dilation(2) * polygon(...)` draws its scaled image.
 
 ## Unit 13: Trigonometry
 

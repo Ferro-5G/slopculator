@@ -104,8 +104,9 @@ export function createPageApi(host: PageApiHost) {
     },
     clear: () => host.clear(),
     text: () => {
-      const { rows, results } = evaluated();
-      return sheetAsText(rows, results, host.doc().display);
+      const { results } = evaluated();
+      const { rows, display } = host.doc();
+      return sheetAsText(rows, results, display);
     },
     settings,
     setSettings(patch: Partial<Settings & DisplayOpts & { theme: string }>) {
@@ -115,7 +116,7 @@ export function createPageApi(host: PageApiHost) {
         ...doc,
         settings: cleanSettings({ ...doc.settings, ...modes }),
         display: { ...doc.display, ...displayPatch({ exact, percent, places }) },
-        ui: { ...doc.ui, ...(theme !== undefined ? MODE_OF_THEME[theme] : undefined) },
+        ui: { ...doc.ui, ...(typeof theme === 'string' && Object.hasOwn(MODE_OF_THEME, theme) ? MODE_OF_THEME[theme] : undefined) },
       });
       return settings();
     },

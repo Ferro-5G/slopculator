@@ -65,7 +65,7 @@ describe('a sheet copied as text', () => {
       row('c', ''),
     ];
     const text = sheetAsText(rows, evaluateDocument(rows, settings), { places: null, exact: false, percent: false });
-    expect(text).toBe('1. 2+2  -> 4\n2. \n3. [table] E(X) = 1.5');
+    expect(text).toBe('1. 2+2  -> 4\n2. \n3. [table] E(X) = 1.5\nx\tP\n1\t0.5\n2\t0.5');
   });
   it('says a line\'s error in the words the line shows, not the parser\'s', () => {
     const rows = [row('a', '3 m + 2 s'), row('b', '12*3')];

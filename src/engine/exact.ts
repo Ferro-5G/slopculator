@@ -39,6 +39,19 @@ export function gcd(a: bigint, b: bigint): bigint {
 
 const SIZE_LIMIT = 1n << BigInt(MAX_BITS);
 const NEG_LIMIT = -SIZE_LIMIT;
+const HALF_SIZE = 1n << BigInt(MAX_BITS / 2);
+
+function productFits(a: bigint, b: bigint): boolean {
+  if (a === 0n || b === 0n) return true;
+  if (a < HALF_SIZE && a > -HALF_SIZE && b < HALF_SIZE && b > -HALF_SIZE) return true;
+  return bitLength(a) + bitLength(b) <= MAX_BITS;
+}
+
+/** Check before multiplying. A later check on the result is too late on runtimes with a fixed BigInt limit. */
+export function multiplyInt(a: bigint, b: bigint): bigint {
+  if (!productFits(a, b)) throw new Undecided('number too large to keep exact');
+  return a * b;
+}
 
 function checkSize(n: bigint, d: bigint): void {
   if (n >= SIZE_LIMIT || n <= NEG_LIMIT || d >= SIZE_LIMIT) throw new Undecided('number too large to keep exact');
@@ -101,8 +114,8 @@ const COMPLEX_POW_BITS = 8192;
 /** base^n for a whole n. One shared denominator keeps the squarings in integers, so only the result is reduced. */
 export function complexPow(base: ComplexNum, n: bigint, p: number): Rat | ComplexNum {
   if (n < 0n) return complexPow(asComplex(complexOp('/', asComplex(ONE), base, p)), -n, p);
-  const d = (base.re.d / gcd(base.re.d, base.im.d)) * base.im.d;
-  let re = base.re.n * (d / base.re.d), im = base.im.n * (d / base.im.d);
+  const d = multiplyInt(base.re.d / gcd(base.re.d, base.im.d), base.im.d);
+  let re = multiplyInt(base.re.n, d / base.re.d), im = multiplyInt(base.im.n, d / base.im.d);
   // Neither part of the result outgrows (|re| + |im|)^n.
   if (n > 4096n || Math.max(bits(abs(re) + abs(im)), bits(d)) * Number(n) > COMPLEX_POW_BITS) throw new Undecided('complex power too large');
   let rr = 1n, ri = 0n;
@@ -124,7 +137,11 @@ export function fromDecimal(s: string): Rat {
   const frac = m[2] ?? '';
   const exp = Number(m[3] ?? 0) - frac.length;
   if (!(Math.abs(exp) <= 20000)) throw new Undecided('exponent too large to keep exact');
-  const digits = BigInt((m[1] || '0') + frac);
+  const text = (m[1] + frac).replace(/^0+/, '');
+  if (!text) return ZERO;
+  const expDigits = exp >= 0 ? text.length + exp : Math.max(text.length, -exp + 1);
+  if (expDigits * Math.log2(10) > MAX_BITS) throw new Undecided('number too large to keep exact');
+  const digits = BigInt(text);
   return exp >= 0 ? rat(digits * 10n ** BigInt(exp)) : rat(digits, 10n ** BigInt(-exp));
 }
 
@@ -150,9 +167,27 @@ export function neg(x: Num): Num {
   return { ...x, n: -x.n };
 }
 
+function addRat(a: Rat | PiRat, b: Rat | PiRat): Rat {
+  if (a.d === b.d) return rat(a.n + b.n, a.d);
+  if (productFits(a.n, b.d) && productFits(b.n, a.d) && productFits(a.d, b.d)) return rat(a.n * b.d + b.n * a.d, a.d * b.d);
+  const g = gcd(a.d, b.d);
+  const ad = a.d / g, bd = b.d / g;
+  const n = multiplyInt(a.n, bd) + multiplyInt(b.n, ad);
+  const common = gcd(n, g);
+  return rat(n / common, multiplyInt(ad, b.d / common));
+}
+
+function mulRat(a: bigint, b: bigint, c: bigint, d: bigint): Rat {
+  if (productFits(a, c) && productFits(b, d)) return rat(a * c, b * d);
+  const g = gcd(a, d), h = gcd(c, b);
+  return rat(multiplyInt(a / g, c / h), multiplyInt(b / h, d / g));
+}
+
+const withPi = (q: Rat): Num => q.n === 0n ? q : { ...q, k: 'pi' };
+
 export function add(a: Num, b: Num, p: number): Num {
-  if (a.k === 'q' && b.k === 'q') return rat(a.n * b.d + b.n * a.d, a.d * b.d);
-  if (a.k === 'pi' && b.k === 'pi') return piRat(a.n * b.d + b.n * a.d, a.d * b.d);
+  if (a.k === 'q' && b.k === 'q') return addRat(a, b);
+  if (a.k === 'pi' && b.k === 'pi') return withPi(addRat(a, b));
   if (isZeroNum(a)) return b;
   if (isZeroNum(b)) return a;
   return real(R.add(toBall(a, p), toBall(b, p), p));
@@ -164,18 +199,18 @@ export function sub(a: Num, b: Num, p: number): Num {
 
 export function mul(a: Num, b: Num, p: number): Num {
   if (isZeroNum(a) || isZeroNum(b)) return ZERO;
-  if (a.k === 'q' && b.k === 'q') return rat(a.n * b.n, a.d * b.d);
-  if (a.k === 'q' && b.k === 'pi') return piRat(a.n * b.n, a.d * b.d);
-  if (a.k === 'pi' && b.k === 'q') return piRat(a.n * b.n, a.d * b.d);
+  if (a.k === 'q' && b.k === 'q') return mulRat(a.n, a.d, b.n, b.d);
+  if (a.k === 'q' && b.k === 'pi') return withPi(mulRat(a.n, a.d, b.n, b.d));
+  if (a.k === 'pi' && b.k === 'q') return withPi(mulRat(a.n, a.d, b.n, b.d));
   return real(R.mul(toBall(a, p), toBall(b, p), p));
 }
 
 export function div(a: Num, b: Num, p: number): Num {
   if (isZeroNum(b)) throw new Undecided('division by zero');
   if (isZeroNum(a)) return ZERO;
-  if (a.k === 'q' && b.k === 'q') return rat(a.n * b.d, a.d * b.n);
-  if (a.k === 'pi' && b.k === 'q') return piRat(a.n * b.d, a.d * b.n);
-  if (a.k === 'pi' && b.k === 'pi') return rat(a.n * b.d, a.d * b.n);
+  if (a.k === 'q' && b.k === 'q') return mulRat(a.n, a.d, b.d, b.n);
+  if (a.k === 'pi' && b.k === 'q') return withPi(mulRat(a.n, a.d, b.d, b.n));
+  if (a.k === 'pi' && b.k === 'pi') return mulRat(a.n, a.d, b.d, b.n);
   return real(R.div(toBall(a, p), toBall(b, p), p));
 }
 
@@ -200,7 +235,7 @@ function intRoot(n: bigint, k: number): bigint | null {
   }
   // Newton from above for the floor of the k-th root.
   const K = BigInt(k);
-  let x = 1n << BigInt(Math.ceil(bitLength(n) / k) + 1);
+  let x = 1n << BigInt(Math.ceil(bitLength(n) / k));
   for (;;) {
     const y = ((K - 1n) * x + n / x ** (K - 1n)) / K;
     if (y >= x) break;
@@ -231,14 +266,16 @@ export function powInt(a: Num, n: bigint, p: number): Num {
   if (n < 0n) return div(ONE, powInt(a, -n, p), p);
   if (a.k === 'q') {
     if (a.d === 1n && a.n >= -1n && a.n <= 1n) return rat(n % 2n === 0n ? a.n * a.n : a.n);
-    if (n <= BigInt(MAX_BITS) && Math.max(bits(a.n), bits(a.d)) * Number(n) <= MAX_BITS + 64) return rat(a.n ** n, a.d ** n);
+    if (n <= BigInt(MAX_BITS) && Math.max(bits(a.n), bits(a.d)) * Number(n) <= MAX_BITS) return rat(a.n ** n, a.d ** n);
     if (a.n === 0n) return ZERO;
   }
   if (n === 1n) return a;
   if (n > 4096n) {
     // Large powers by e^(n ln|a|), with the sign from the parity of n. Multiplying by n scales the log's error, so carry n's bits.
+    const exponentBits = bitLength(n);
+    if (exponentBits > 4096) throw new Undecided('exponent too large to keep exact');
     const s = sign(a);
-    const q = p + 64 + bitLength(n);
+    const q = p + 64 + exponentBits;
     const mag = R.exp(R.mul(R.ln(R.mul(toBall(a, q), R.fromInt(BigInt(s), q), q), q), R.fromInt(n, q), q), p);
     return real(s < 0 && n % 2n === 1n ? R.neg(mag) : mag);
   }
@@ -274,7 +311,7 @@ function matchesPow(b: Rat, x: Rat, k: number): boolean {
   const K = BigInt(Math.abs(k));
   const [n, d] = k > 0 ? [b.n, b.d] : [b.d, b.n];
   const bits = Math.max(bitLength(n), bitLength(d)) * Math.abs(k);
-  if (bits > MAX_BITS + 64) return false;
+  if (bits > MAX_BITS) return false;
   return n ** K === x.n && d ** K === x.d;
 }
 
@@ -445,18 +482,23 @@ function toPlaces(x: Num, places: number): bigint {
 function terminating(x: Rat): Decimal | null {
   const maxSig = 60;
   if (x.n === 0n) return { neg: false, digits: '0', exp: 0 };
-  let d = x.d, twos = 0, fives = 0;
-  while ((d & 1n) === 0n) { d >>= 1n; twos++; }
+  const n = abs(x.n);
+  if (digitCount(n) > maxSig) return null;
+  const twos = bitLength(x.d & -x.d) - 1;
+  let d = x.d >> BigInt(twos), fives = 0;
+  while (d % FIVE_TO_64 === 0n) { d /= FIVE_TO_64; fives += 64; }
   while (d % 5n === 0n) { d /= 5n; fives++; }
   if (d !== 1n) return null;
-  const k = Math.max(twos, fives);
-  const N = abs(x.n) * pow10(k) / x.d;
-  let s = N.toString();
-  const len = s.length;
-  s = s.replace(/0+$/, '');
+  // Cancel the denominator before scaling. A 200-bit multiplier already has more than 60 digits, and a
+  // reduced fraction's scaled numerator cannot have trailing zeroes.
+  const diff = twos - fives;
+  if (Math.abs(diff) >= 200) return null;
+  const s = (n * (diff >= 0 ? 5n ** BigInt(diff) : 2n ** BigInt(-diff))).toString();
   if (s.length > maxSig) return null;
-  return { neg: x.n < 0n, digits: s, exp: len - 1 - k };
+  return { neg: x.n < 0n, digits: s, exp: s.length - 1 - Math.max(twos, fives) };
 }
+
+const FIVE_TO_64 = 5n ** 64n;
 
 function decimalString(dec: Decimal): string {
   const digits = dec.digits.replace(/0+$/, '') || '0';

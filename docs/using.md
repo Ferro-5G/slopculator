@@ -45,16 +45,18 @@ To make `%` always mean `/ 100` (`80 + 15% = 80.15`), set **Adding a Percent** t
 
 ## Answers
 
-- The copy button on a card copies its answer as plain text.
+- The copy button on a card copies an expression you can paste into the composer. For a report, it copies the calculation or the variable that holds it.
 - **Answers** (in Modes) switches between **Decimal** and **Exact** (`3/8`, `√3/2`, `π/6`).
-- **Decimal Places** sets how many places answers show and copy with (Auto, or 0 through 15).
+- **Decimal Places** sets how many places answers show (Auto, or 0 through 15). Copy keeps the underlying value.
 - **Percent Probabilities** displays probabilities as percentages.
 - A whole number shows every digit however large it is: `2^64` is `18446744073709551616`.
 - The steps button on a card shows the line worked through piece by piece.
 
 ## Sheets, undo, and history
 
-Work saves automatically in your browser. Click the sheet's name in the top bar for **Sheets & Examples**: your saved sheets, the examples, and the sheet's variables. Once you name a sheet (**Save Sheet…** in the `⋯` menu, or `Ctrl+S`), edits save straight into it. The `⋯` menu also has **Copy Sheet as Text**, **Export JSON**, **Import JSON…** and **Clear Sheet**.
+Work saves automatically in your browser. Click the sheet's name in the top bar for **Sheets & Examples**. Once you name a sheet with **Save Sheet…** or `Ctrl+S`, edits save to that sheet. Open the `⋯` menu to copy the sheet as text, export or import JSON, or print and save as PDF.
+
+Use **Copy Expression Link** to share up to 50 lines of source. Opening the link adds the expressions to the recipient's sheet and uses their calculation modes. Use **Export JSON** to keep tables, modes, slider ranges, and hidden plots. For a single table, use its **Export table as CSV** button. CSV includes the typed cells and the results of computed columns.
 
 - **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`, or the arrows in the top bar) covers new lines, edits, deletes, fixes, slider, point and figure drags, clears, and opening or starting another sheet. Clearing a sheet also shows an Undo button for ten seconds. While you are typing in a field, `Ctrl+Z` undoes the typing.
 - **History** (`Ctrl+Alt+Y`) keeps every finished calculation with full precision across clears and reloads.
@@ -63,7 +65,7 @@ Work saves automatically in your browser. Click the sheet's name in the top bar 
 
 Press `Ctrl+K` (`⌘K` on Mac) or click the magnifier to search functions by name or what they do (like "percentile", "area between", or "miles to km"), or to load an example.
 
-The grid button beside the composer opens the keypad: the number pad, and five tabs of functions, **Math**, **Stats**, **Prob**, **Mat**, and **HVAC**. Pick **123** to get the number pad back. **AC** clears the sheet.
+The grid button beside the composer opens the keypad: the number pad, and five tabs of functions, **Math**, **Stats**, **Chance**, **Matrix**, and **HVAC**. Pick **123** to get the number pad back. **AC** clears the sheet. On a phone the keypad is already up; see below.
 
 ## Graphing
 
@@ -78,16 +80,18 @@ The grid button beside the composer opens the keypad: the number pad, and five t
 
 ## Phone and narrow windows
 
-At `760 px` and below the graph fills the screen, and the sheet is a panel over its lower part.
+At `760 px` and below the app looks and works like the phone app: your lines on a canvas, with the composer and the keypad under it.
 
-- Drag the panel by its top edge, or flick it, to one of three heights. **Map** drops it out of the graph's way and **Sheet** brings it back.
-- The panel's top row has **Deg / Rad** and undo. Find and Modes are in the top bar, and the `⋯` menu has the rest.
-- Opening the keypad raises the panel to its full height.
+- A phone types with the app's own keypad, which is always up. Tap **ABC** for the phone's keyboard, to type a name like `r = 4`, and **123** to come back.
+- Each line is a pill. A line that reads another steps right, with a wire dropping into it from the line it reads.
+- Tap a line to pick it: **Edit**, **Copy** and **Delete** hang under it (and **Steps**, or **Hide**, where they apply). Tap it again to let go.
+- The graph is a block under the last line it draws. Tap it to open the graph over the whole screen, where it pans and zooms; **Done** closes it.
+- The top bar has the mark (your sheets and the examples), **Deg / Rad**, **Modes**, Find, **File** (save, undo and redo, export, clear) and History.
 - Add the page to your phone's home screen to open it full screen.
 
 ## Keyboard shortcuts
 
-On Mac, read `Ctrl` as `⌘` and `Ctrl+Alt` as `⌘+Option`.
+Open **Keyboard Shortcuts** in the `⋯` menu to see the keys for your platform. On Mac, read `Ctrl` as `⌘` and `Ctrl+Alt` as `⌘+Option`.
 
 | Keys | Action |
 | --- | --- |
@@ -101,6 +105,8 @@ On Mac, read `Ctrl` as `⌘` and `Ctrl+Alt` as `⌘+Option`.
 | Ctrl+Alt+Shift+N | New sheet |
 | Ctrl+Alt+Backspace | Clear sheet |
 | Ctrl+Alt+Y | History |
+| Ctrl+Alt+Shift+E | Export JSON |
+| Ctrl+P | Print or save as PDF |
 | Ctrl+Alt+D / E / M / P / L | Deg/Rad, Exact, Sample SD, Percent, Line letters |
 
 ## Modes and accessibility

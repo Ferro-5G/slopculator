@@ -2,6 +2,7 @@ import { isGraphVar, lettersOf } from '../engine/ast';
 import { BUILTINS, CONSTANTS, readsAsValue } from '../engine/builtins';
 import type { RowInput, RowResult } from '../engine/document';
 import { isHeading, parse, type Node } from '../engine/parser';
+import { unitPhrase } from '../engine/units';
 
 export type MathRole =
   /** 2, 0.0825 */
@@ -97,6 +98,8 @@ const REL: Record<string, string> = { '=': '=', '<': '<', '>': '>', '<=': '≤',
 // Read with Object.hasOwn: a name a line types, like constructor, would otherwise find Object.prototype's.
 const CONST: Record<string, string> = { pi: 'π', inf: '∞', infinity: '∞', tau: 'τ', phi: 'φ' };
 const STACK_MAX = 12;
+const FRACTION_DEPTH = 3;
+const SUBSCRIPT_DEPTH = 3;
 
 function prec(n: Node): P {
   switch (n.k) {
@@ -125,8 +128,9 @@ function prec(n: Node): P {
 type Call = Extract<Node, { k: 'call' }>;
 const sameName = (a: Node | undefined, b: Node | undefined): boolean => !!a && !!b && a.k === 'id' && b.k === 'id' && a.name === b.name;
 /** sum(n^2, n, 1, 10) and its kind: written with the bounds on the sign. */
+const BIG_OPERATORS: Record<string, string> = { sum: 'Σ', Σ: 'Σ', prod: 'Π', Π: 'Π', integral: '∫' };
 const bigOperator = (n: Call): string | null =>
-  n.args.length === 4 && n.args[1].k === 'id' && !n.base ? ({ sum: 'Σ', Σ: 'Σ', prod: 'Π', Π: 'Π', integral: '∫' } as Record<string, string>)[n.name] ?? null : null;
+  n.args.length === 4 && n.args[1].k === 'id' && !n.base && Object.hasOwn(BIG_OPERATORS, n.name) ? BIG_OPERATORS[n.name] : null;
 /** deriv(x^2, x, x), which is what d/dx x^2 means: the derivative along x, at x. */
 const derivativeAlong = (n: Call): boolean => n.name === 'deriv' && n.args.length === 3 && sameName(n.args[1], n.args[2]);
 /** deriv(f(x), x, 2), which is what f'(2) means. The marks to write after f, or null. */
@@ -138,15 +142,23 @@ function primes(n: Call): string | null {
 
 const run = (s: string, role: MathRole): MathBox => ({ t: 'run', s, role });
 
-function plainLength(n: Node): number {
-  return prettyNode(n).length;
+function fractionWidth(boxes: MathBox[]): number {
+  let width = 0;
+  for (const box of boxes) {
+    if (box.t === 'frac') width += Math.max(fractionWidth(box.num), fractionWidth(box.den)) + 1;
+    else if (box.t === 'fence') width += fractionWidth(box.body) + 2;
+    else width += prettyBoxes([box]).length;
+    if (width > STACK_MAX) break;
+  }
+  return width;
 }
 
 function isTall(boxes: MathBox[]): boolean {
   return boxes.some((b) =>
     b.t === 'frac' || b.t === 'sqrt' || b.t === 'matrix' || b.t === 'cases' ? true
     : b.t === 'fence' ? b.tall
-    : b.t === 'sup' ? isTall(b.base)
+    : b.t === 'sup' ? isTall(b.base) || b.exp.some((part) => part.t !== 'run')
+    : b.t === 'sub' ? isTall(b.base) || isTall(b.sub)
     : false,
   );
 }
@@ -158,8 +170,15 @@ function fence(open: string, close: string, body: MathBox[]): MathBox {
 function idBoxes(name: string): MathBox[] {
   if (Object.hasOwn(CONST, name)) return [run(CONST[name], 'name')];
   // x_1 and x1 are both x with a 1 below it.
-  const sub = /^(\p{L})_([\p{L}\p{N}]+)$/u.exec(name) ?? /^(\p{L})(\d+)$/u.exec(name);
-  if (sub) return [{ t: 'sub', base: [run(sub[1], 'var')], sub: [run(sub[2], /^\d+$/.test(sub[2]) ? 'num' : 'name')] }];
+  const sub = /^(\p{L})_([\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)*)$/u.exec(name) ?? /^(\p{L})(\d+)$/u.exec(name);
+  if (sub) {
+    const scripts = sub[2].split('_');
+    const script = (i: number): MathBox[] => {
+      const base = [run(scripts[i], /^\d+$/.test(scripts[i]) ? 'num' : 'name')];
+      return i + 1 === scripts.length ? base : [{ t: 'sub', base, sub: script(i + 1) }];
+    };
+    if (scripts.length <= SUBSCRIPT_DEPTH) return [{ t: 'sub', base: [run(sub[1], 'var')], sub: script(0) }];
+  }
   return [run(name, [...name].length === 1 ? 'var' : 'name')];
 }
 
@@ -206,9 +225,13 @@ function endsWithLetter(n: Node): boolean {
 }
 
 class Setter {
+  // An inline fraction can revisit boxes that were first measured for a stacked layout.
+  private readonly boxes = new WeakMap<Node, MathBox[]>();
+  private nestedFraction?: Setter;
+
   constructor(
     private stack: boolean,
-    private inFrac = false,
+    private fractionDepth = 0,
     /** Inside a regression, where mx1 is m times x1 whatever else the sheet holds. */
     private fit = false,
     private names: SheetNames = NO_NAMES,
@@ -217,8 +240,8 @@ class Setter {
     private listMax = Infinity,
   ) {}
 
-  private sub(stack: boolean, inFrac: boolean): Setter {
-    return new Setter(stack, inFrac, this.fit, this.names, this.locals, this.listMax);
+  private sub(stack: boolean, fractionDepth: number): Setter {
+    return new Setter(stack, fractionDepth, this.fit, this.names, this.locals, this.listMax);
   }
 
   /** A list's items, its first few and "…" when it's longer than listMax. */
@@ -249,6 +272,14 @@ class Setter {
   }
 
   node(n: Node): MathBox[] {
+    const cached = this.boxes.get(n);
+    if (cached) return cached;
+    const boxes = this.layout(n);
+    this.boxes.set(n, boxes);
+    return boxes;
+  }
+
+  private layout(n: Node): MathBox[] {
     switch (n.k) {
       case 'num':
         return numBoxes(n);
@@ -269,10 +300,10 @@ class Setter {
       case 'rel': {
         const head = n.items[0];
         if (n.ops.length === 1 && n.ops[0] === '=' && head.k === 'call' && !head.base && head.args.every((a) => a.k === 'id')) {
-          const inner = new Setter(this.stack, this.inFrac, this.fit, this.names, new Set([...this.locals, ...head.args.map((a) => (a as { name: string }).name)]));
+          const inner = new Setter(this.stack, this.fractionDepth, this.fit, this.names, new Set([...this.locals, ...head.args.map((a) => (a as { name: string }).name)]));
           return [...inner.node(head), run('=', 'op'), ...inner.node(n.items[1])];
         }
-        const out = this.node(head);
+        const out = [...this.node(head)];
         n.ops.forEach((op, i) => out.push(run(REL[op], 'op'), ...this.node(n.items[i + 1])));
         return out;
       }
@@ -322,12 +353,12 @@ class Setter {
     if (sign) {
       const v = this.node(a[1]);
       const low = sign === '∫' ? this.node(a[2]) : [...v, run('=', 'text'), ...this.node(a[2])];
-      const head: MathBox = { t: 'sup', base: [{ t: 'sub', base: [run(sign, 'fn')], sub: low }], exp: this.sub(false, true).node(a[3]) };
+      const head: MathBox = { t: 'sup', base: [{ t: 'sub', base: [run(sign, 'fn')], sub: low }], exp: this.sub(false, 0).node(a[3]) };
       return sign === '∫' ? [head, ...this.at(a[0], P.Add), run(' d', 'fn'), ...v] : [head, ...this.at(a[0], P.Mul)];
     }
     if (derivativeAlong(n)) {
       const v = this.node(a[1]);
-      const d: MathBox[] = this.stack && !this.inFrac ? [{ t: 'frac', num: [run('d', 'fn')], den: [run('d', 'fn'), ...v] }] : [run('d', 'fn'), run('/', 'text'), run('d', 'fn'), ...v, run(' ', 'text')];
+      const d: MathBox[] = this.stack && this.fractionDepth === 0 ? [{ t: 'frac', num: [run('d', 'fn')], den: [run('d', 'fn'), ...v] }] : [run('d', 'fn'), run('/', 'text'), run('d', 'fn'), ...v, run(' ', 'text')];
       return [...d, ...this.at(a[0], P.Mul)];
     }
     const marks = primes(n);
@@ -371,13 +402,14 @@ class Setter {
           return [{ t: 'sup', base: [head], exp: numBoxes(n.b) }, args];
         }
         // The exponent never stacks: a fraction up there is too small to read.
-        const exp = this.sub(false, true).node(n.b);
+        const exp = this.sub(false, 0).node(n.b);
         return [{ t: 'sup', base: this.at(n.a, P.Atom), exp }];
       }
       case '/': {
-        if (this.stack && !this.inFrac && plainLength(n.a) <= STACK_MAX && plainLength(n.b) <= STACK_MAX) {
-          const inner = this.sub(this.stack, true);
-          return [{ t: 'frac', num: inner.node(n.a), den: inner.node(n.b) }];
+        if (this.stack && this.fractionDepth < FRACTION_DEPTH) {
+          const inner = (this.nestedFraction ??= this.sub(this.stack, this.fractionDepth + 1));
+          const num = inner.node(n.a), den = inner.node(n.b);
+          if (fractionWidth(num) <= STACK_MAX && fractionWidth(den) <= STACK_MAX) return [{ t: 'frac', num, den }];
         }
         return [...this.at(n.a, P.Mul), run('/', 'text'), ...this.at(n.b, P.Unary)];
       }
@@ -418,13 +450,14 @@ const NESTING_MAX = 100;
 export function typeset(src: string, opts: TypesetOptions = {}): MathBox[] | null {
   const text = src.trim();
   if (!text || isHeading(text)) return null;
+  if (unitPhrase(text)) return [run(text, 'text')];
   let tree: Node;
   try {
     tree = parse(text);
   } catch {
     return null;
   }
-  const boxes = new Setter(opts.stack ?? true, false, tree.k === 'rel' && tree.ops.includes('~'), opts.names, new Set(), opts.listMax ?? Infinity).node(tree);
+  const boxes = new Setter(opts.stack ?? true, 0, tree.k === 'rel' && tree.ops.includes('~'), opts.names, new Set(), opts.listMax ?? Infinity).node(tree);
   return nesting(boxes) > NESTING_MAX ? null : boxes;
 }
 
@@ -474,10 +507,6 @@ function prettyBoxes(boxes: MathBox[]): string {
     }
   }
   return out;
-}
-
-function prettyNode(n: Node): string {
-  return prettyBoxes(new Setter(false, true).node(n));
 }
 
 export function prettyText(src: string): string {

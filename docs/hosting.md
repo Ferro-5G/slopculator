@@ -18,9 +18,13 @@ Without `SITE_URL`, `npm run build` outputs only `dist/index.html` (the standalo
 | `app.html` | The app, with canonical and Open Graph tags pointing at `SITE_URL` |
 | `privacy.html` | Privacy policy built from `site/privacy.html` and `src/ui/privacy.ts` |
 | `_headers` | Security headers in Cloudflare's format |
+| `offline-worker.js` | Service worker that caches `/app` and its install assets |
+| `manifest.webmanifest`, `apple-touch-icon.png` | Home-screen installation metadata and icon |
 | `preview.png`, `sitemap.xml`, `robots.txt` | Link preview image and crawler files |
 
-The landing and privacy pages run no scripts and inline their fonts and WebP screenshots. They share the calculator's strict content security policy (CSP). `_headers` pins the exact SHA-256 hash of `app.html`'s module script, so always deploy the whole output directory together.
+The landing and privacy pages run no scripts and inline their fonts and WebP screenshots. The calculator's content security policy in `_headers` pins the SHA-256 hash of `app.html`'s module script. Deploy the whole output directory together.
+
+Open `/app` once on HTTPS to prepare it for offline reloads. The worker checks the network first and uses the cached app when the network fails. Sheets stay in browser storage. The landing page and privacy page require a connection.
 
 `npm run e2e` runs `scripts/site-e2e.mjs` at the end to test the built site in Chrome under its real CSP headers. The screenshots in `site/` are Modern Dark WebPs (`1440x900` at 2x and `390x844` at 3x); retake them after major visual changes.
 

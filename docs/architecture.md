@@ -52,12 +52,11 @@ The web app is one React tree. `src/app/App.tsx` owns the sheet (its lines, mode
 | `GraphPane.tsx`, `graph.ts` | The plot: a React wrapper over the canvas renderer |
 | `Figures.tsx` | Interactive SVG figures and the psychrometric chart |
 | `Overlays.tsx` | The dialogs: Find, Modes, History, Sheets, Save, Privacy |
-| `BottomSheet.tsx` | The phone's sheet over the graph |
 | `store.ts` | Reading and writing `localStorage`, and the document's shape (`WebDoc`) |
 | `pageapi.ts` | `window.slopculator`, for scripts ([page-api.md](page-api.md)) |
 | `ui.tsx`, `app.css` | The small component kit (button, menu, modal, slider) and the stylesheet |
 
-- **Layouts.** A window at least 761 px wide shows the sheet centered until a line plots, then floating over a full-window graph; a button in the top bar cycles sheet, both and graph. Narrower, the graph fills the window and the sheet rides in a bottom sheet with three stops.
+- **Layouts.** A window at least 761 px wide shows the sheet centered until a line plots, then floating over a full-window graph; a button in the top bar cycles sheet, both and graph. Narrower, the window gets the phone app's screen: the lines as pills on a canvas with wires between them, the graph as a block under the last line it draws, and the composer and keypad under the canvas. Its colours come from the shared palette (`paletteFor` in `src/ui/palettes.ts`), set as `--ph-*` on the screen.
 - **Evaluation.** `App.tsx` drops empty lines (`filledRows`), calls `evaluateDocument`, and derives everything else from the results in `useMemo`s: line names, which lines read which (`sheetWires`), completions, and what the graph draws.
 - **Figures and psychrometrics (`src/ui/figures.ts`, `readouts.ts`, `psych.ts`, `blockcontrols.ts`, `src/app/Figures.tsx`).** `unitcircle`, `tangent`, `riemann`, `normalcdf`, 2x2 matrices, histograms, scatter plots and the psychrometric chart are drawn as SVG from scenes the shared code builds. Dragging a handle rewrites the line, or the lines its values come from.
 - **Graph (`src/app/graph.ts`).** Samples curves per pixel, uses marching squares for implicit curves, uses coarser cells while panning/zooming (sharpening 150 ms after rest), and caches markers per view.

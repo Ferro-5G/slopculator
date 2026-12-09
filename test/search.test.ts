@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findInsert, functionCatalog, searchFunctions, searchScore, SYNONYMS } from '../src/ui/search';
+import { findDefaults, findInsert, functionCatalog, pushRecent, searchFunctions, searchScore, SYNONYMS } from '../src/ui/search';
 import { BUILTINS } from '../src/engine/builtins';
 
 const top = (q: string, n = 3) => searchFunctions(q).slice(0, n).map((e) => e.name);
@@ -136,4 +136,17 @@ describe('whole phrases find functions by their content words', () => {
     expect(top('find x', 1)).toEqual(['solve']);
     expect(searchFunctions('find where it qqqzzz')).toEqual([]);
   });
+});
+
+it('treats punctuation literally and bounds a burst of recent functions', () => {
+  const catalog = functionCatalog();
+  for (const query of ['(', '[', '^', '$', String.fromCharCode(92), 'qqqwzx', '   ']) {
+    expect(searchFunctions(query, catalog)).toEqual([]);
+  }
+  const names = catalog.slice(0, 12).map((entry) => entry.name);
+  const recent = names.reduce((list, name) => pushRecent(list, name), [] as string[]);
+  expect(recent).toEqual(names.slice(-6).reverse());
+  const newest = recent.at(-1)!;
+  expect(findDefaults(catalog, pushRecent(recent, newest)).slice(0, 6).map((entry) => entry.name))
+    .toEqual([newest, ...recent.slice(0, -1)]);
 });

@@ -1,5 +1,5 @@
-import { charge, chargeWork, divisionByZeroText, fail, failEdge, failLazy, failOverflow } from './errors';
-import { hypotOf, isWhole, maxOf } from './numeric';
+import { charge, chargeWork, divisionByZeroText, fail, failEdge, failLazy, failOverflow, MAX_EXPR_DEPTH, TOO_BIG } from './errors';
+import { binaryExponent, isWhole, scaledProductSum, timesPowerOfTwo } from './numeric';
 
 interface Complex { t: 'complex'; re: number; im: number }
 interface ListV { t: 'list'; items: Value[] }
@@ -25,11 +25,32 @@ export type Value = number | Complex | ListV | PointV | VectorV | MatrixV | Norm
 
 export const isDist = (v: Value): v is NormalDist | BinomDist => typeof v === 'object' && (v.t === 'normal' || v.t === 'binom');
 
-export const list = (items: Value[]): ListV => ({ t: 'list', items });
+const listShapes = new WeakMap<ListV, { size: number; depth: number }>();
+
+/** Count repeated sublists as often as they would appear in a formatted answer. */
+export function list(items: Value[]): ListV {
+  let size = items.length, depth = 1;
+  if (size > 1e6) fail('That list contains more than a million items');
+  for (const item of items) {
+    if (typeof item !== 'object' || item.t !== 'list') continue;
+    const child = listShapes.get(item);
+    if (!child) continue;
+    size += child.size;
+    depth = Math.max(depth, child.depth + 1);
+    if (size > 1e6) fail('That list contains more than a million items');
+    if (depth > MAX_EXPR_DEPTH) fail(TOO_BIG);
+  }
+  const value: ListV = { t: 'list', items };
+  listShapes.set(value, { size, depth });
+  return value;
+}
 export const point = (c: number[]): PointV => ({ t: 'point', c });
 export const vector = (c: number[]): VectorV => ({ t: 'vector', c });
 export const matrix = (m: number[][]): MatrixV => ({ t: 'matrix', m });
-export const complex = (re: number, im: number): Value => (im === 0 ? re : { t: 'complex', re, im });
+export function complex(re: number, im: number): Value {
+  if (Number.isNaN(re) || Number.isNaN(im)) failOverflow('A complex calculation exceeded the 64-bit float range');
+  return im === 0 ? re || 0 : { t: 'complex', re: re || 0, im };
+}
 export const record = (title: string, rows: RecordRow[]): RecordV => ({ t: 'record', title, rows });
 export const text = (s: string): TextV => ({ t: 'text', s });
 
@@ -101,28 +122,60 @@ function cPow(a: { re: number; im: number }, b: { re: number; im: number }): Val
     if (b.re < 0) fail(divisionByZeroText(' (0 to a negative power)'));
     fail('0 to an imaginary power is undefined');
   }
-  // Integer powers by repeated multiplication stay exact for small cases like i².
+  if (b.im === 0 && b.re === 0.5) return rootComplex(a.re, a.im);
+  // Invert before squaring for negative powers. The positive power can overflow even when its reciprocal fits.
   if (b.im === 0 && Number.isInteger(b.re) && Math.abs(b.re) <= 64) {
     let n = Math.abs(b.re);
-    let rr = 1, ri = 0, br = a.re, bi = a.im;
+    let result = { re: 1, im: 0 };
+    let base = b.re < 0 ? cx(cDiv({ re: 1, im: 0 }, a))! : a;
     while (n > 0) {
-      if (n & 1) [rr, ri] = [rr * br - ri * bi, rr * bi + ri * br];
-      [br, bi] = [br * br - bi * bi, 2 * br * bi];
+      if (n & 1) result = cMul(result, base);
       n >>= 1;
+      if (n > 0) base = cMul(base, base);
     }
-    return b.re < 0 ? cDiv({ re: 1, im: 0 }, { re: rr, im: ri }) : complex(rr, ri);
+    return complex(finiteLinear(result.re, 'A complex power component'), finiteLinear(result.im, 'A complex power component'));
   }
-  const r = Math.hypot(a.re, a.im);
+  const lnr = logMagnitude(a.re, a.im);
   const th = Math.atan2(a.im, a.re);
-  const lnr = Math.log(r);
-  const mag = Math.exp(b.re * lnr - b.im * th);
-  const ang = b.im * lnr + b.re * th;
-  return complex(clean(mag * Math.cos(ang), mag), clean(mag * Math.sin(ang), mag));
+  return expComplex(b.re * lnr - b.im * th, b.im * lnr + b.re * th);
 }
 
-/** A part that is rounding noise next to the whole number's size mag: the 1.2e-16i of e^(iπ). e^(−40 + i) keeps both. */
-function clean(x: number, mag: number): number {
-  return Math.abs(x) < 1e-15 * mag ? 0 : x;
+export function logMagnitude(re: number, im: number): number {
+  const length = Math.hypot(re, im);
+  if (Number.isFinite(length) && length >= 2 ** -1022) return Math.log(length);
+  const scale = Math.max(Math.abs(re), Math.abs(im));
+  if (scale === 0 || scale === Infinity) return Math.log(scale);
+  return Math.log(scale) + Math.log(Math.hypot(re / scale, im / scale));
+}
+
+function rootComplex(re: number, im: number): Value {
+  if (im === 0) return complexSqrt(re);
+  const scale = Math.max(Math.abs(re), Math.abs(im));
+  if (!Number.isFinite(scale)) failOverflow('A complex square root needs finite components');
+  const root = Math.sqrt(scale) * Math.sqrt((Math.hypot(re / scale, im / scale) + Math.abs(re) / scale) / 2);
+  const minor = (im / 2 / root) || (im / (2 * root));
+  return re >= 0 ? complex(root, minor) : complex(Math.abs(minor), Math.sign(im) * root);
+}
+
+export function expComplex(re: number, im: number): Value {
+  const quarter = Math.PI / 2;
+  const quadrant = im / quarter;
+  const axis = Number.isSafeInteger(quadrant) && quadrant * quarter === im ? ((quadrant % 4) + 4) % 4 : -1;
+  const magnitude = Math.exp(re);
+  const component = (factor: number) => {
+    if (factor === 0) return 0;
+    const x = magnitude >= 2 ** -1022 && Number.isFinite(magnitude)
+      ? magnitude * factor : Math.sign(factor) * Math.exp(re + Math.log(Math.abs(factor)));
+    return finiteLinear(x, 'A complex exponential component');
+  };
+  const cos = axis < 0 ? Math.cos(im) : [1, 0, -1, 0][axis];
+  const sin = axis < 0 ? Math.sin(im) : [0, 1, 0, -1][axis];
+  return complex(component(cos), component(sin));
+}
+
+function cMul(a: { re: number; im: number }, b: { re: number; im: number }) {
+  const sum = (p: number, q: number, r: number, t: number) => dotProduct(2, (i) => i === 0 ? p : r, (i) => i === 0 ? q : t, false);
+  return { re: sum(a.re, b.re, -a.im, b.im), im: sum(a.re, b.im, a.im, b.re) };
 }
 
 const CDIV_HI = 2 ** 1020; // well under MAX_VALUE / 2 so x + y·r can't overflow
@@ -141,20 +194,20 @@ function cDiv(a: { re: number; im: number }, b: { re: number; im: number }): Val
   else if (sb < CDIV_LO) { br *= CDIV_UP; bi *= CDIV_UP; shift += 128; }
   let qr: number, qi: number;
   if (Math.abs(br) >= Math.abs(bi)) {
-    const r = bi / br, d = br + bi * r;
-    qr = (ar + ai * r) / d;
-    qi = (ai - ar * r) / d;
+    const d = br + ratioProduct(bi, bi, br);
+    qr = (ar + ratioProduct(ai, bi, br)) / d;
+    qi = (ai - ratioProduct(ar, bi, br)) / d;
   } else {
-    const r = br / bi, d = br * r + bi;
-    qr = (ar * r + ai) / d;
-    qi = (ai * r - ar) / d;
+    const d = ratioProduct(br, br, bi) + bi;
+    qr = (ratioProduct(ar, br, bi) + ai) / d;
+    qi = (ratioProduct(ai, br, bi) - ar) / d;
   }
   if (shift !== 0) {
     const s = Math.pow(2, shift);
     qr *= s;
     qi *= s;
   }
-  return complex(qr, qi);
+  return complex(finiteLinear(qr, 'A complex quotient component'), finiteLinear(qi, 'A complex quotient component'));
 }
 
 export function complexSqrt(x: number): Value {
@@ -163,42 +216,58 @@ export function complexSqrt(x: number): Value {
 
 function complexOp(op: string, a: { re: number; im: number }, b: { re: number; im: number }): Value {
   switch (op) {
-    case '+': return complex(a.re + b.re, a.im + b.im);
-    case '-': return complex(a.re - b.re, a.im - b.im);
-    case '*': return complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
+    case '+': return complex(finiteLinear(a.re + b.re, 'A complex sum component'), finiteLinear(a.im + b.im, 'A complex sum component'));
+    case '-': return complex(finiteLinear(a.re - b.re, 'A complex difference component'), finiteLinear(a.im - b.im, 'A complex difference component'));
+    case '*': {
+      const { re, im } = cMul(a, b);
+      return complex(finiteLinear(re, 'A complex product component'), finiteLinear(im, 'A complex product component'));
+    }
     case '/': return cDiv(a, b);
     case '^': return cPow(a, b);
   }
   return fail(`Can't use ${op} with complex numbers`);
 }
 
-/** A pivot this far under the largest entry reads as zero (matInverse, rref). */
-export const PIVOT_TOL = 1e-12;
+/** Small pivots count when their entries did not cancel, regardless of the rest of the matrix's scale. */
+const PIVOT_TOL = 8 * Number.EPSILON;
 
-export function matMulTidy(a: number[][], b: number[][]): number[][] {
-  return matMul(a, b).map((row, i) => row.map((x, j) => {
-    chargeWork(b.length);
-    let size = 0;
-    for (let t = 0; t < b.length; t++) size += Math.abs(a[i][t] * b[t][j]);
-    return tidy(x, size);
-  }));
+export function finiteLinear(x: number, what: string): number {
+  if (!Number.isFinite(x)) failOverflow(`${what} is outside the 64-bit float range`);
+  return x === 0 ? 0 : x;
 }
 
-export function matMul(a: number[][], b: number[][]): number[][] {
+export function dotProduct(n: number, left: (i: number) => number, right: (i: number) => number, clean = true): number {
+  let sum = 0, correction = 0, size = 0;
+  let subnormal = false;
+  for (let i = 0; i < n; i++) {
+    const a = left(i), b = right(i);
+    const product = a * b;
+    if (Math.abs(product) < 2 ** -1022 && a !== 0 && b !== 0) subnormal = true;
+    const next = sum + product;
+    // Recover a term rounded away by the running sum, such as 1 in 1e20 + 1 - 1e20.
+    if (Number.isFinite(next)) {
+      correction += Math.abs(sum) >= Math.abs(product) ? (sum - next) + product : (product - next) + sum;
+    }
+    sum = next;
+    size = sum === 0 && correction === 0 ? 0 : size + Math.abs(product);
+  }
+  const total = sum + correction;
+  if (Number.isFinite(total) && !subnormal) {
+    return clean ? tidy(total, Math.abs(correction) >= Math.abs(sum) ? 0 : size) : total;
+  }
+  const terms = Array.from({ length: n }, (_, i) => [left(i), right(i)]);
+  if (terms.some((factors) => !factors.every(Number.isFinite))) return total;
+  const { mantissa, exponent } = scaledProductSum(terms);
+  return timesPowerOfTwo(mantissa, exponent);
+}
+
+export function matMulTidy(a: number[][], b: number[][]): number[][] {
   const n = a.length, m = b[0].length, k = b.length;
   if (a[0].length !== k) fail(`Can't multiply ${n}×${a[0].length} by ${k}×${m}: inner sizes must match`);
-  const out: number[][] = [];
-  for (let i = 0; i < n; i++) {
+  return a.map((row) => {
     chargeWork(m * k);
-    const row = new Array<number>(m).fill(0);
-    for (let j = 0; j < m; j++) {
-      let s = 0;
-      for (let t = 0; t < k; t++) s += a[i][t] * b[t][j];
-      row[j] = s;
-    }
-    out.push(row);
-  }
-  return out;
+    return b[0].map((_, j) => finiteLinear(dotProduct(k, (t) => row[t], (t) => b[t][j]), 'A matrix product entry'));
+  });
 }
 
 export function identity(n: number): number[][] {
@@ -207,70 +276,117 @@ export function identity(n: number): number[][] {
 
 export const INVERSE_SINGULAR = 'Matrix is singular (determinant 0), so it has no inverse';
 
-/** Gauss–Jordan with partial pivoting. Returns null when singular. */
-export function matInverse(a: number[][]): number[][] | null {
-  const n = a.length;
-  if (a.some((r) => r.length !== n)) fail(`Only square matrices have inverses (this one is ${n}×${a[0].length})`);
-  const id = identity(n);
-  const m = a.map((r, i) => [...r, ...id[i]]);
-  // What each entry's size would be with no cancellation, for telling noise from a tiny true entry.
-  const size = m.map((r) => r.map(Math.abs));
-  for (let c = 0; c < n; c++) {
-    // Pick the largest candidate that isn't cancellation noise next to what made it, rather than taking the largest
-    // raw entry and giving up if that row cancelled: [[1, 1e16, 0], [1, 1e16 + 2, 1], [0, 1, 0]] has pivot 1 in row 3.
+function ratioProduct(x: number, numerator: number, denominator: number): number {
+  if (x === 0 || numerator === 0) return 0;
+  const ratio = numerator / denominator;
+  if (Math.abs(ratio) >= 2 ** -1022 && Number.isFinite(ratio)) return x * ratio;
+  const ne = binaryExponent(numerator), de = binaryExponent(denominator);
+  const xe = binaryExponent(x);
+  const mantissa = (x / 2 ** xe) * (numerator / 2 ** ne) / (denominator / 2 ** de);
+  return timesPowerOfTwo(mantissa, xe + ne - de);
+}
+
+/** Forward elimination with partial pivoting. Track cancellation in each entry independently. */
+function echelon(m: number[][], cols: number) {
+  const size = m.map((r) => r.map((x) => Math.abs(finiteLinear(x, 'A matrix entry'))));
+  const pivots: number[] = [];
+  let sign = 1, scaleExponent = 0;
+  for (let c = 0; c < cols && pivots.length < m.length; c++) {
+    const row = pivots.length;
     let p = -1;
-    for (let r = c; r < n; r++) {
+    for (let r = row; r < m.length; r++) {
       const v = Math.abs(m[r][c]);
-      if (v > 0 && v >= PIVOT_TOL * size[r][c] && (p < 0 || v > Math.abs(m[p][c]))) p = r;
+      if (v <= PIVOT_TOL * size[r][c]) m[r][c] = 0;
+      else if (p < 0 || v > Math.abs(m[p][c])) p = r;
     }
-    if (p < 0) return null;
-    [m[c], m[p]] = [m[p], m[c]];
-    [size[c], size[p]] = [size[p], size[c]];
-    chargeWork(2 * n * n);
-    const pv = m[c][c];
-    for (let j = 0; j < 2 * n; j++) { m[c][j] /= pv; size[c][j] /= Math.abs(pv); }
-    for (let r = 0; r < n; r++) {
-      if (r === c) continue;
-      const f = m[r][c];
-      if (f === 0) continue;
-      for (let j = 0; j < 2 * n; j++) { m[r][j] -= f * m[c][j]; size[r][j] += Math.abs(f) * size[c][j]; }
+    if (p < 0) continue;
+    if (p !== row) {
+      [m[row], m[p]] = [m[p], m[row]];
+      [size[row], size[p]] = [size[p], size[row]];
+      sign = -sign;
+    }
+    pivots.push(c);
+    chargeWork((m.length - row) * (m[0].length - c));
+    for (let r = row + 1; r < m.length; r++) {
+      const factor = m[r][c];
+      m[r][c] = 0;
+      if (factor === 0) continue;
+      const update = (j: number) => ratioProduct(m[row][j], factor, m[row][c]);
+      // Scaling this row by a power of two leaves its equations unchanged and keeps the subtraction finite.
+      const exceedsRange = m[r].some((x, j) => j > c && !Number.isFinite(x - update(j)));
+      const scale = exceedsRange ? 0.5 : 1;
+      if (exceedsRange) scaleExponent++;
+      for (let j = c + 1; j < m[r].length; j++) {
+        const term = update(j) * scale;
+        const original = m[r][j] * scale;
+        if (original === 0 && m[r][j] !== 0) failOverflow('Matrix elimination needs more precision for these entries');
+        m[r][j] = original - term;
+        size[r][j] = Math.max(size[r][j] * scale, Math.abs(term));
+      }
     }
   }
-  return m.map((r, i) => r.slice(n).map((x, j) => tidy(x, size[i][n + j])));
+  return { pivots, sign, scaleExponent };
+}
+
+function reduceRows(m: number[][], cols: number, requiredRank = 0): boolean {
+  const { pivots } = echelon(m, cols);
+  if (pivots.length < requiredRank) return false;
+  // Finish from the bottom so a tiny pivot need not divide coefficients of other pivot columns.
+  for (let r = pivots.length - 1; r >= 0; r--) {
+    const c = pivots[r];
+    const pivot = m[r][c];
+    m[r][c] = 1;
+    for (let j = c + 1; j < m[r].length; j++) {
+      m[r][j] = finiteLinear(m[r][j] / pivot, 'A reduced matrix entry');
+    }
+    chargeWork((r + 1) * (m[0].length - c));
+    for (let k = 0; k < r; k++) {
+      const factor = m[k][c];
+      m[k][c] = 0;
+      if (factor === 0) continue;
+      for (let j = c + 1; j < m[r].length; j++) {
+        m[k][j] = finiteLinear(dotProduct(2, (i) => i === 0 ? m[k][j] : -factor, (i) => i === 0 ? 1 : m[r][j], false),
+          'A matrix elimination entry');
+      }
+    }
+  }
+  return true;
+}
+
+export function matRref(a: number[][]): number[][] {
+  const m = a.map((r) => r.slice());
+  reduceRows(m, m[0].length);
+  return m;
+}
+
+export function matRank(a: number[][]): number {
+  return echelon(a.map((r) => r.slice()), a[0].length).pivots.length;
+}
+
+/** Solve AX=B directly so the entries of A⁻¹ need not fit in a float. */
+export function matSolve(a: number[][], b: number[][]): number[][] | null {
+  const n = a.length;
+  const m = a.map((r, i) => [...r, ...b[i]]);
+  if (!reduceRows(m, n, n)) return null;
+  return m.map((r) => r.slice(n).map((x) => tidy(x)));
+}
+
+export function matInverse(a: number[][]): number[][] | null {
+  const n = a.length;
+  if (a.some((r) => r.length !== n)) fail(`Inverse needs a square matrix. This one is ${n}×${a[0].length}`);
+  return matSolve(a, identity(n));
 }
 
 export function determinant(a: number[][]): number {
   const n = a.length;
-  if (a.some((r) => r.length !== n)) fail(`Only square matrices have determinants (this one is ${n}×${a[0].length})`);
-  if (n === 1) return a[0][0];
-  if (n === 2) return a[0][0] * a[1][1] - a[0][1] * a[1][0];
-  if (n === 3)
-    return (
-      a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
-      a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
-      a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
-    );
+  if (a.some((r) => r.length !== n)) fail(`Determinant needs a square matrix. This one is ${n}×${a[0].length}`);
+  if (n === 1) return finiteLinear(a[0][0], 'The determinant');
+  if (n === 2) return finiteLinear(dotProduct(2, (i) => a[0][i], (i) => i === 0 ? a[1][1] : -a[1][0], false), 'The determinant');
   const m = a.map((r) => r.slice());
-  let det = 1;
-  for (let c = 0; c < n; c++) {
-    let p = c;
-    for (let r = c + 1; r < n; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
-    if (m[p][c] === 0) return 0;
-    if (p !== c) {
-      [m[c], m[p]] = [m[p], m[c]];
-      det = -det;
-    }
-    det *= m[c][c];
-    chargeWork((n - c) * (n - c));
-    for (let r = c + 1; r < n; r++) {
-      const f = m[r][c] / m[c][c];
-      for (let j = c; j < n; j++) m[r][j] -= f * m[c][j];
-    }
-  }
-  // The largest a determinant of these rows can be (Hadamard), so a matrix of tiny entries keeps its tiny determinant.
-  let scale = 1;
-  for (const r of a) scale *= hypotOf(r);
-  return tidy(det, scale);
+  const { pivots, sign, scaleExponent } = echelon(m, n);
+  if (pivots.length < n) return 0;
+  const { mantissa, exponent } = scaledProductSum([[sign, ...m.map((r, i) => r[i])]]);
+  return finiteLinear(tidy(timesPowerOfTwo(mantissa, exponent + scaleExponent)), 'The determinant');
 }
 
 /**
@@ -367,7 +483,7 @@ export function arith(op: '+' | '-' | '*' | '/' | '^', a: Value, b: Value): Valu
     }
     if (o.t === 'matrix') {
       if (op === '^' && !scalarFirst) return matPow(o.m, s);
-      return matrix(o.m.map((r) => r.map(f)));
+      return matrix(o.m.map((r) => r.map((x) => finiteLinear(f(x), 'A matrix entry'))));
     }
     if (o.t === 'vector') return vector(o.c.map(f));
     if (o.t === 'point') return point(o.c.map(f));
@@ -377,7 +493,7 @@ export function arith(op: '+' | '-' | '*' | '/' | '^', a: Value, b: Value): Valu
   if (A.t === 'matrix' && B.t === 'matrix') {
     if (op === '+' || op === '-') {
       sameDims(A.m, B.m, op === '+' ? 'add' : 'subtract');
-      return matrix(A.m.map((r, i) => r.map((x, j) => (op === '+' ? x + B.m[i][j] : x - B.m[i][j]))));
+      return matrix(A.m.map((r, i) => r.map((x, j) => finiteLinear(op === '+' ? x + B.m[i][j] : x - B.m[i][j], 'A matrix sum entry'))));
     }
     if (op === '*') return matrix(matMulTidy(A.m, B.m));
     if (op === '/') fail('Matrices don\'t divide. Use A*inv(B) or inv(A)*B');
@@ -414,18 +530,14 @@ function matPow(m: number[][], p: number): Value {
     base = inv;
     p = -p;
   }
-  // The product of p copies of the largest row sum bounds every entry of the power.
-  const scale = maxOf(base.map((r) => r.reduce((s, x) => s + Math.abs(x), 0))) ** p;
   let res = identity(m.length);
   // Arithmetic, not & and >>=: those work on 32 bits, so A^(2^32) came out as the identity.
   while (p > 0) {
-    if (p % 2 === 1) res = matMul(res, base);
-    base = matMul(base, base);
+    if (p % 2 === 1) res = matMulTidy(res, base);
     p = Math.floor(p / 2);
+    if (p > 0) base = matMulTidy(base, base);
   }
-  // Past a double's range, ∞ · 0 turns whole rows into NaN; say so, as other overflows do.
-  if (res.some((r) => r.some((x) => !Number.isFinite(x)))) failOverflow('That matrix power is too large for a 64-bit float');
-  return matrix(res.map((r) => r.map((x) => tidy(x, scale))));
+  return matrix(res);
 }
 
 export function negate(v: Value): Value {

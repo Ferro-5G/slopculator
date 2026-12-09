@@ -1,4 +1,4 @@
-/* Slopculator website (/ and /privacy): plain OLED dark mode matching the app, no marketing chrome. */
+/* Colors for the landing page and privacy policy. */
 :root {
   color-scheme: dark;
   --bg: #000;
@@ -8,13 +8,37 @@
   --ink-3: #767882;
   --rule: rgb(255 255 255 / 0.1);
   --rule-2: rgb(255 255 255 / 0.18);
+  --nav-bg: rgb(0 0 0 / 0.88);
+  --button-edge: #626571;
+  --button-hover: #18191d;
   --accent: #2563eb;
+  --accent-hover: #326be6;
   --on-accent: #fff;
   --link: #8aadff;
   --sans: 'Schibsted Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'Geist Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
   --gutter: 20px;
   --page: 1080px;
+  --nav-height: 56px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #fff;
+    --surface: #f3f4f6;
+    --ink: #17181c;
+    --ink-2: #464952;
+    --ink-3: #595c67;
+    --rule: rgb(0 0 0 / 0.12);
+    --rule-2: rgb(0 0 0 / 0.18);
+    --nav-bg: rgb(255 255 255 / 0.94);
+    --button-edge: #7b7e8a;
+    --button-hover: #eff0f4;
+    --accent: #2056cd;
+    --accent-hover: #1947ae;
+    --link: #174db6;
+  }
 }
 
 * {
@@ -23,6 +47,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  scroll-padding-top: calc(var(--nav-height) + 9px);
 }
 
 body {
@@ -55,6 +80,20 @@ code {
   border-radius: 4px;
 }
 
+.skip-link {
+  position: fixed;
+  z-index: 11;
+  top: 8px;
+  left: var(--gutter);
+  padding: 8px 12px;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.skip-link:not(:focus) {
+  clip-path: inset(50%);
+}
+
 .wrap {
   max-width: var(--page);
   margin: 0 auto;
@@ -66,7 +105,7 @@ code {
   position: sticky;
   top: 0;
   z-index: 10;
-  background: rgb(0 0 0 / 0.88);
+  background: var(--nav-bg);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--rule);
@@ -76,7 +115,7 @@ code {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 56px;
+  min-height: var(--nav-height);
 }
 
 .brand {
@@ -107,7 +146,11 @@ code {
   margin-right: 6px;
 }
 
-.nav a:not(.brand):not(.btn) {
+.brand + .nav-links {
+  margin-left: auto;
+}
+
+.nav-links a {
   display: inline-flex;
   align-items: center;
   min-height: 34px;
@@ -119,9 +162,9 @@ code {
   transition: color 0.14s ease, background-color 0.14s ease;
 }
 
-.nav a:not(.brand):not(.btn):hover {
+.nav-links a:hover {
   color: var(--ink);
-  background: rgb(255 255 255 / 0.06);
+  background: var(--button-hover);
 }
 
 /* Buttons */
@@ -134,15 +177,14 @@ code {
   border-radius: 10px;
   font: 500 14px/1 var(--sans);
   text-decoration: none;
-  border: 1px solid var(--rule-2);
+  border: 1px solid var(--button-edge);
   color: var(--ink);
   background: transparent;
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .btn:hover {
-  background: rgb(255 255 255 / 0.07);
-  border-color: rgb(255 255 255 / 0.3);
+  background: var(--button-hover);
 }
 
 .btn.primary {
@@ -153,7 +195,7 @@ code {
 }
 
 .btn.primary:hover {
-  background: #3b74f0;
+  background: var(--accent-hover);
   border-color: transparent;
 }
 
@@ -319,14 +361,20 @@ footer a:hover {
   margin-top: 36px;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .nav-links a,
+  .btn {
+    transition: none;
+  }
+}
+
 @media (max-width: 720px) {
   :root {
     --gutter: 16px;
   }
 
   .ver,
-  .nav-links,
-  .hide-narrow {
+  .nav-links {
     display: none;
   }
 
@@ -338,6 +386,11 @@ footer a:hover {
     padding: 28px 0 48px;
   }
 
+  .doc {
+    padding-top: 30px;
+    padding-bottom: 48px;
+  }
+
   .shot.desktop {
     display: none;
   }
@@ -346,5 +399,11 @@ footer a:hover {
     display: block;
     max-width: 390px;
     margin: 0 auto;
+  }
+}
+
+@media (max-width: 360px) {
+  .cta .btn {
+    padding-inline: 12px;
   }
 }

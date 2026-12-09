@@ -25,7 +25,7 @@ describe('0.4.0-alpha security hardening', () => {
     let threw = false;
     try {
       quietSample(() => {
-        for (let i = 0; i < 10; i++) binomRange(1e6, 0.5, 0, 1e6);
+        for (let i = 0; i < 10; i++) binomRange(1e6, 0.5, 0, 5e5);
       }, 0, Date.now() - 1);
     } catch (e) {
       if (e instanceof BudgetError) threw = true;

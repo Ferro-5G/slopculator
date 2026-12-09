@@ -12,6 +12,43 @@ import { linesLabel } from './document';
  */
 export const LINK_LINES_MAX = 50;
 export const LINK_LINE_LENGTH_MAX = 1000;
+export const PUBLIC_APP_URL = 'https://slopculator.com/app';
+
+const MAX_LINK_LENGTH = 1_000_000;
+
+/** Expression links carry source lines. The receiver evaluates them with their current sheet's modes. */
+export function expressionLink(rows: readonly RowInput[], base = PUBLIC_APP_URL): { url: string } | { message: string } {
+  if (rows.some((row) => row.kind === 'table')) return { message: 'Expression links only include sheets without data tables' };
+  const lines = rows.flatMap((row) => row.kind === 'expr' && row.text.trim() ? [row.text] : []);
+  if (!lines.length) return { message: 'Nothing on the sheet to link' };
+  const { dropped, clashes } = linkLines(lines);
+  if (dropped) return { message: 'Use a sheet export for more than 50 expressions or lines over 1,000 characters' };
+  if (clashes.length) return { message: `An expression link can't redefine ${orList([...new Set(clashes)])}` };
+  try {
+    const hash = lines.map((line) => `q=${encodeURIComponent(line)}`).join('&');
+    return { url: `${base.split('#')[0]}#${hash}` };
+  } catch {
+    return { message: 'An expression contains invalid Unicode' };
+  }
+}
+
+export function readLinkQueries(hash: string): { lines: string[]; malformed: number; oversized: boolean } | null {
+  const query = hash.slice(1);
+  // Recognize an oversized link without splitting or decoding its contents.
+  if (query.length > MAX_LINK_LENGTH) {
+    return /(?:^|&)(?:q|%71)(?:=|&|$)/.test(query) ? { lines: [], malformed: 0, oversized: true } : null;
+  }
+  const lines: string[] = [];
+  let malformed = 0;
+  for (const [, value = ''] of query.matchAll(/(?:^|&)(?:q|%71)(?:=([^&]*)|(?=&|$))/g)) {
+    try {
+      lines.push(decodeURIComponent(value.replace(/\+/g, ' ')));
+    } catch {
+      malformed++;
+    }
+  }
+  return lines.length || malformed ? { lines, malformed, oversized: false } : null;
+}
 
 /** The names a sheet's lines and table columns define, and with line letters on, each line's letter. */
 export function sheetNames(rows: readonly RowInput[], lineNames = false): Set<string> {
@@ -59,11 +96,16 @@ export function linkLines(asked: string[], taken: ReadonlySet<string> = new Set(
   const wanted = asked.filter((q) => q.trim());
   const fit = wanted.filter((q) => q.length <= LINK_LINE_LENGTH_MAX).slice(0, LINK_LINES_MAX);
   const clashes: string[] = [];
+  const defined = new Set(taken);
   const lines = fit.filter((q) => {
     const name = lineDefines(q);
-    const clash = name !== null && (taken.has(name) || isReservedLinkName(name));
-    if (clash) clashes.push(name);
-    return !clash;
+    if (name === null) return true;
+    if (defined.has(name) || isReservedLinkName(name)) {
+      clashes.push(name);
+      return false;
+    }
+    defined.add(name);
+    return true;
   });
   return { lines, dropped: wanted.length - fit.length, clashes };
 }

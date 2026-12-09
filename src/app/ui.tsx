@@ -1,11 +1,16 @@
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useImperativeHandle, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Slider as BaseSlider } from '@base-ui/react/slider';
 import { Switch as BaseSwitch } from '@base-ui/react/switch';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { twMerge } from 'tailwind-merge';
-import { MoreHorizontal, Search, X } from 'lucide-react';
+import { Check, MoreHorizontal, Search, X } from 'lucide-react';
+import { useKeyboardInset } from './hooks';
+import { formatShortcut, shortcutAria } from './shortcuts';
+
+const appleKeyboard = /Mac|iPhone|iPad/.test(navigator.platform);
+export const shortcutLabel = (keys: string) => formatShortcut(keys, appleKeyboard);
 
 export function cn(...inputs: (string | false | null | undefined)[]) {
   return twMerge(inputs.filter((x): x is string => typeof x === 'string' && x.length > 0).join(' '));
@@ -26,10 +31,10 @@ const buttonVariants = cva(
           'border border-[color-mix(in_srgb,var(--destructive)_35%,transparent)] bg-[color-mix(in_srgb,var(--destructive)_12%,transparent)] text-[var(--destructive)] hover:bg-[color-mix(in_srgb,var(--destructive)_20%,transparent)]',
       },
       size: {
-        sm: 'h-7 px-2.5 text-[12px]',
-        md: 'h-8 px-3 text-[13px]',
-        icon: 'size-8 p-0',
-        'icon-sm': 'size-7 p-0',
+        sm: 'h-7 px-2.5 text-[12px] pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:px-3 pointer-coarse:text-[13px]',
+        md: 'h-8 px-3 text-[13px] pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:px-3.5 pointer-coarse:text-[14px]',
+        icon: 'size-8 p-0 pointer-coarse:size-11',
+        'icon-sm': 'size-7 p-0 pointer-coarse:size-11',
       },
     },
     defaultVariants: {
@@ -41,14 +46,49 @@ const buttonVariants = cva(
 
 interface ButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
+    VariantProps<typeof buttonVariants> {
+  shortcut?: string;
+}
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, variant, size, type = 'button', ...props },
+  { className, variant, size, type = 'button', shortcut, ...props },
   ref,
 ) {
-  return <button ref={ref} type={type} className={cn(buttonVariants({ variant, size }), className)} {...props} />;
+  return <button
+    ref={ref} type={type} data-variant={variant ?? 'default'} className={cn(buttonVariants({ variant, size }), className)}
+    title={shortcut ? `${props['aria-label']} (${shortcutLabel(shortcut)})` : undefined}
+    aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined}
+    {...props}
+  />;
 });
+
+export function handleChoiceKeys(e: KeyboardEvent<HTMLElement>) {
+  if (!(e.target instanceof HTMLButtonElement)) return;
+  const role = e.target.getAttribute('role');
+  if (role !== 'radio' && role !== 'tab') return;
+  const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>(`button[role="${role}"]:enabled`));
+  const at = buttons.indexOf(e.target);
+  const key = e.key;
+  const move = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 0;
+  if (!move && key !== 'Home' && key !== 'End') return;
+  const next = buttons[key === 'Home' ? 0 : key === 'End' ? buttons.length - 1 : (at + move + buttons.length) % buttons.length];
+  e.preventDefault();
+  next?.focus();
+  next?.click();
+}
+
+/** Wrap before the browser can reach the portal's focus guards or the page behind it. */
+export function wrapDialogTab(e: KeyboardEvent<HTMLElement>) {
+  if (e.key !== 'Tab' || e.defaultPrevented || !(e.target instanceof Element) || e.target.closest('[role=dialog]') !== e.currentTarget) return;
+  const stops = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
+    'button:enabled, input:enabled, select:enabled, textarea:enabled, a[href], [tabindex="0"]',
+  )).filter((el) => el.tabIndex >= 0 && el.getClientRects().length && !el.closest('[inert], [aria-hidden="true"]'));
+  const first = stops[0], last = stops.at(-1);
+  const at = document.activeElement;
+  if (at !== e.currentTarget && at !== (e.shiftKey ? first : last)) return;
+  e.preventDefault();
+  (e.shiftKey ? last : first)?.focus();
+}
 
 export function Segmented({
   items,
@@ -56,19 +96,22 @@ export function Segmented({
   onValueChange,
   'aria-label': ariaLabel,
   className,
+  itemClassName,
 }: {
   items: { value: string; label: ReactNode }[];
   value: string;
   onValueChange: (value: string) => void;
   'aria-label': string;
   className?: string;
+  itemClassName?: string;
 }) {
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel}
+      onKeyDown={handleChoiceKeys}
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--well)] p-0.5',
+        !itemClassName && 'inline-flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--well)] p-0.5',
         className,
       )}
     >
@@ -80,11 +123,12 @@ export function Segmented({
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={active ? 0 : -1}
             onClick={() => onValueChange(item.value)}
-            className={cn(
-              'inline-flex h-6.5 items-center justify-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors cursor-pointer select-none',
+            className={itemClassName ?? cn(
+              'inline-flex h-6.5 items-center justify-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors cursor-pointer select-none outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] pointer-coarse:h-8.5 pointer-coarse:px-3 pointer-coarse:text-[13px]',
               active
-                ? 'bg-[var(--control-active)] text-[var(--foreground)] shadow-[0_1px_2px_rgb(0_0_0/14%)]'
+                ? 'bg-[var(--control-active)] text-[var(--foreground)] shadow-[0_1px_2px_rgb(0_0_0/18%)]'
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
             )}
           >
@@ -119,8 +163,8 @@ export function Switch({
     >
       <BaseSwitch.Thumb
         className={cn(
-          'block size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150',
-          checked ? 'translate-x-[17px]' : 'translate-x-[3px]',
+          'block size-3.5 rounded-full shadow-sm transition-transform duration-150',
+          checked ? 'translate-x-[17px] bg-[var(--accent-foreground)]' : 'translate-x-[3px] bg-white',
         )}
       />
     </BaseSwitch.Root>
@@ -153,12 +197,12 @@ export function Slider({
       step={step}
       onValueChange={(v) => onValueChange(Array.isArray(v) ? v[0] : v)}
       onValueCommitted={(v) => onValueCommitted?.(Array.isArray(v) ? v[0] : v)}
-      className="relative flex w-full touch-none select-none items-center py-2"
+      className="relative flex w-full select-none items-center"
     >
-      <BaseSlider.Control className="flex w-full items-center cursor-pointer">
-        <BaseSlider.Track className="relative h-1.5 w-full rounded-full bg-[var(--well)]">
+      <BaseSlider.Control className="flex w-full touch-none items-center cursor-pointer py-2 pointer-coarse:min-h-11">
+        <BaseSlider.Track className="relative h-1.5 w-full rounded-full bg-[var(--track)]">
           <BaseSlider.Indicator className="h-full rounded-full bg-[var(--accent)]" />
-          <BaseSlider.Thumb aria-label={ariaLabel} className="size-4 rounded-full border border-[var(--border-strong)] bg-white shadow-[0_1px_4px_rgb(0_0_0/35%)] transition-transform hover:scale-110 active:scale-115 outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]" />
+          <BaseSlider.Thumb aria-label={ariaLabel} className="slider-thumb size-4 rounded-full border border-[var(--border-strong)] bg-white shadow-[0_1px_4px_rgb(0_0_0/35%)] transition-transform hover:scale-110 active:scale-115 outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] pointer-coarse:size-6" />
         </BaseSlider.Track>
       </BaseSlider.Control>
     </BaseSlider.Root>
@@ -220,17 +264,19 @@ export const SearchField = forwardRef<
     inputProps?: InputHTMLAttributes<HTMLInputElement>;
   }
 >(function SearchField({ value, onValueChange, placeholder, 'aria-label': ariaLabel, onKeyDown, className, inputProps }, ref) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useImperativeHandle(ref, () => inputRef.current!, []);
   return (
     <div
       className={cn(
-        'flex h-9 items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--input)] px-3 focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)]',
+        'dialog-field flex h-9 items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--input)] px-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--ring)]',
         className,
       )}
     >
       <Search className="size-4 shrink-0 text-[var(--muted-foreground)]" />
       <input
         {...inputProps}
-        ref={ref}
+        ref={inputRef}
         type="text"
         value={value}
         placeholder={placeholder}
@@ -243,7 +289,7 @@ export const SearchField = forwardRef<
         <button
           type="button"
           aria-label="Clear search"
-          onClick={() => onValueChange('')}
+          onClick={() => { onValueChange(''); inputRef.current?.focus(); }}
           className="inline-flex size-5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
         >
           <X className="size-3.5" />
@@ -254,51 +300,61 @@ export const SearchField = forwardRef<
 });
 
 type MenuEntry =
-  | { label: string; icon?: ReactNode; onSelect?: () => void; destructive?: boolean; disabled?: boolean }
+  | { label: string; icon?: ReactNode; onSelect?: () => void; destructive?: boolean; disabled?: boolean; shortcut?: string; checked?: boolean }
   | 'separator';
 
 export function Menu({
   items,
   'aria-label': ariaLabel,
   trigger,
+  triggerClassName,
+  triggerRef,
 }: {
   items: MenuEntry[];
   'aria-label': string;
   trigger?: ReactNode;
+  /** The trigger's whole look, where it isn't the round icon button. */
+  triggerClassName?: string;
+  triggerRef?: React.Ref<HTMLButtonElement>;
 }) {
   return (
     <BaseMenu.Root>
       <BaseMenu.Trigger
+        ref={triggerRef}
         aria-label={ariaLabel}
-        className={cn(
-          buttonVariants({ variant: 'default', size: 'icon' }),
-        )}
+        className={triggerClassName ?? cn(buttonVariants({ variant: 'default', size: 'icon' }))}
       >
         {trigger ?? <MoreHorizontal className="size-4" />}
       </BaseMenu.Trigger>
       <BaseMenu.Portal>
         <BaseMenu.Positioner sideOffset={6} align="end" className="z-50 outline-none">
-          <BaseMenu.Popup className="dropdown-glass min-w-[196px] rounded-xl p-1 text-[13px] outline-none">
-            {items.map((item, idx) =>
-              item === 'separator' ? (
-                <BaseMenu.Separator key={`sep-${idx}`} className="my-1 h-px bg-[var(--border)]" />
-              ) : (
-                <BaseMenu.Item
-                  key={`${item.label}-${idx}`}
-                  disabled={item.disabled}
-                  onClick={() => item.onSelect?.()}
-                  className={cn(
-                    'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium outline-none cursor-pointer select-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none',
+          <BaseMenu.Popup className="dropdown-glass max-h-[min(var(--available-height),calc(100dvh-80px))] min-w-[196px] overflow-y-auto overscroll-contain rounded-xl p-1 text-[13px] outline-none">
+            {items.map((item, idx) => {
+              if (item === 'separator') return <BaseMenu.Separator key={`sep-${idx}`} className="my-1 h-px bg-[var(--border)]" />;
+              const className = cn(
+                    'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium outline-none cursor-pointer select-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none pointer-coarse:min-h-11 pointer-coarse:px-3 pointer-coarse:py-2.5 pointer-coarse:text-[15px]',
                     item.destructive
                       ? 'text-[var(--destructive)] data-[highlighted]:bg-[color-mix(in_srgb,var(--destructive)_14%,transparent)]'
                       : 'text-[var(--foreground)] data-[highlighted]:bg-[var(--muted)]',
-                  )}
-                >
+              );
+              const key = `${item.label}-${idx}`;
+              if (item.checked !== undefined) return (
+                <BaseMenu.CheckboxItem key={key} checked={item.checked} onCheckedChange={item.onSelect} closeOnClick={false} className={className} title={item.label}>
+                  <span className="grid size-4 shrink-0 place-items-center">
+                    <BaseMenu.CheckboxItemIndicator><Check className="size-3.5" /></BaseMenu.CheckboxItemIndicator>
+                  </span>
+                  <span className="max-w-[260px] truncate">{item.label}</span>
+                </BaseMenu.CheckboxItem>
+              );
+              return (
+                <BaseMenu.Item key={key} disabled={item.disabled} onClick={item.onSelect} className={className}
+                  aria-keyshortcuts={item.shortcut ? shortcutAria(item.shortcut) : undefined}>
                   {item.icon && <span className="inline-flex size-4 items-center justify-center opacity-75">{item.icon}</span>}
                   <span>{item.label}</span>
+                  {item.shortcut && <span aria-hidden="true" className="ml-auto pl-3 text-[11px] text-[var(--muted-foreground)]">{shortcutLabel(item.shortcut)}</span>}
                 </BaseMenu.Item>
-              ),
-            )}
+              );
+            })}
           </BaseMenu.Popup>
         </BaseMenu.Positioner>
       </BaseMenu.Portal>
@@ -314,6 +370,7 @@ export function Modal({
   action,
   footer,
   initialFocus,
+  finalFocus,
   maxWidth = 'max-w-[520px]',
   children,
 }: {
@@ -324,17 +381,22 @@ export function Modal({
   action?: ReactNode;
   footer?: ReactNode;
   initialFocus?: React.RefObject<HTMLElement | null>;
+  finalFocus?: BaseDialog.Popup.Props['finalFocus'];
   maxWidth?: string;
   children?: ReactNode;
 }) {
+  const keyboardInset = useKeyboardInset();
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="dialog-backdrop fixed inset-0 z-50" />
         <BaseDialog.Popup
           initialFocus={initialFocus}
+          finalFocus={finalFocus}
+          onKeyDown={wrapDialogTab}
+          style={{ '--keyboard-inset': `${keyboardInset}px` } as React.CSSProperties}
           className={cn(
-            'dialog-glass fixed left-1/2 top-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-24px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border outline-none',
+            'dialog-glass dialog-viewport fixed z-50 flex -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border outline-none',
             maxWidth,
           )}
         >
@@ -344,7 +406,7 @@ export function Modal({
                 {title}
               </BaseDialog.Title>
               {description && (
-                <BaseDialog.Description className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
+                <BaseDialog.Description className="mt-0.5 text-[12px] text-[var(--muted-foreground)] [overflow-wrap:anywhere]">
                   {description}
                 </BaseDialog.Description>
               )}
@@ -360,7 +422,7 @@ export function Modal({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">{children}</div>
 
           {footer && (
             <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] px-4 py-3">

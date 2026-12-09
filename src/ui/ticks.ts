@@ -1,7 +1,10 @@
 export function niceStep(raw: number): number {
+  if (!(raw > 0) || !Number.isFinite(raw)) return 0;
   const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  if (p === 0) return raw;
   const m = raw / p;
-  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+  const step = (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+  return Number.isFinite(step) ? step : raw;
 }
 
 const MAX_TICKS = 2000;
@@ -16,6 +19,9 @@ export function tickValues(min: number, max: number, step: number): number[] {
   const k0 = Math.ceil(min / step), n = Math.floor(max / step) - k0;
   if (!(n >= 0) || n > MAX_TICKS) return [];
   const out: number[] = [];
-  for (let i = 0; i <= n; i++) out.push((k0 + i) * step);
+  for (let i = 0; i <= n; i++) {
+    const tick = (k0 + i) * step;
+    if (tick >= min && tick <= max && tick !== out.at(-1)) out.push(tick);
+  }
   return out;
 }

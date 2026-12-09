@@ -2,6 +2,8 @@ import { inParens, type Node } from './parser';
 import { NO_ROW, type Env } from './evaluator';
 import { lettersOf, namesIn } from './ast';
 import { Lru } from './memo';
+import { CalcError, TOO_BIG } from './errors';
+import { MAX_CALL_DEPTH } from './resolve';
 
 /**
  * key is equal for two evaluations exactly when the expression and every definition it can reach are the same.
@@ -28,6 +30,7 @@ export class Fingerprints {
   private visitSeq = 0;
   /** Earliest open name the signature being worked out has reached. */
   private reached = Infinity;
+  private depth = 0;
 
   constructor(private env: Env) {}
 
@@ -62,12 +65,28 @@ export class Fingerprints {
       // worked out, and that view must not be kept either.
       return open.sig ?? (name === 'ans' ? { key: `ans=cycle@${row}`, reachesAns: true } : { key: `${key}:cycle`, reachesAns: false });
     }
+    // The signature also visits conditional branches. Bound its recursion even when the graph may never take them.
+    if (this.depth >= 2 * MAX_CALL_DEPTH) throw new CalcError(TOO_BIG);
     const me: { index: number; sig?: Fingerprint } = { index: ++this.visitSeq };
     this.visiting.set(key, me);
     this.visitOrder.push(key);
     const outer = this.reached;
     this.reached = me.index;
-    const out = this.signatureOf(name, row);
+    let out: Fingerprint;
+    this.depth++;
+    try {
+      out = this.signatureOf(name, row);
+    } catch (e) {
+      // The outermost frame owns the unfinished component. Keep only the completed signatures.
+      if (this.depth === 1) {
+        this.visiting.clear();
+        this.visitOrder.length = 0;
+        this.reached = Infinity;
+      }
+      throw e;
+    } finally {
+      this.depth--;
+    }
     const low = this.reached;
     this.reached = Math.min(outer, low);
     me.sig = out;

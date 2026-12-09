@@ -252,11 +252,6 @@ export function stripSignature(parts: { before: string; current: string; after: 
 
 const TAKES_MATRIX = new Set(['det', 'inv', 'transpose', 'rref', 'trace', 'rank', 'eigen', 'linsolve', 'apply']);
 
-export const MATRIX_SKELETONS: { label: string; ins: string }[] = [
-  { label: '2 × 2', ins: '[[¦, ], [, ]]' },
-  { label: '3 × 3', ins: '[[¦, , ], [, , ], [, , ]]' },
-];
-
 export function wantsMatrix(text: string, caret: number): boolean {
   const open = enclosing(text, caret);
   if (open < 0 || text[open] !== '(') return false;

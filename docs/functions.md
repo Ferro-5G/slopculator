@@ -55,7 +55,7 @@ Turn on **Exact** (`Ctrl+Alt+E`) for fraction, root, and `π` outputs (`3/8`, `�
 
 ## Matrices, vectors, and geometry
 
-- Matrices: `[[1,2],[3,4]]`, `det`, `inv`, `transpose`, `identity`, `hilbert(n)`, `rref`, `linsolve`, `A^-1`, `A^n`, `trace`, `rank`, `eigen` (2x2 and 3x3), `augment(A, B)`. A standalone 2x2 matrix draws an interactive basis-vector transform grid.
+- Matrices: `[[1,2],[3,4]]`, `det`, `inv`, `transpose`, `identity`, `hilbert(n)`, `rref`, `linsolve`, `A^-1`, `A^n`, `trace`, `rank`, `eigen` (1x1 through 3x3), `augment(A, B)`. A standalone 2x2 matrix draws an interactive basis-vector transform grid.
 - Vectors: `⟨3, 4⟩` or `[3, 4]`, `dot`, `cross`, `mag`, `unit`, `angle`.
 - Transforms: `rotation(θ)`, `reflectx`, `reflecty`, `reflectyx`, `dilation(k)`, `apply(M, points)`, `polygon(...)`.
 - Geometry: `distance`, `midpoint`, `slope`, `area`, `perimeter`, `circlearea`, `circumference`.
@@ -63,7 +63,7 @@ Turn on **Exact** (`Ctrl+Alt+E`) for fraction, root, and `π` outputs (`3/8`, `�
 ## Trigonometry and complex numbers
 
 - Trig follows **Deg | Rad**: `sin`...`cot`, `asin`...`acot`, `atan2`, `30°`, `torad`, `todeg`, `arclen`, `sector`, `unitcircle` (or `unit circle(θ)` for an interactive diagram), `period`, `trigform`, `tanform`.
-- Complex numbers (enable **Complex numbers** in Modes): `re`, `im`, `conj`, `arg`, `polar`.
+- Enable **Complex numbers** in Modes to use `re`, `im`, `conj`, `arg`, and `polar`. The functions `sqrt`, `exp`, `ln`, `sin`, `cos`, and `tan` accept complex inputs in this mode. Deg or Rad applies to both parts in `sin`, `cos`, and `tan`. Inverse trig functions take real inputs. `ln` uses the principal value and returns π as the imaginary part for a negative real input.
 
 ## Number theory, polynomials, bases, and units
 
@@ -71,6 +71,7 @@ Turn on **Exact** (`Ctrl+Alt+E`) for fraction, root, and `π` outputs (`3/8`, `�
 - Polynomials: `roots(1, -6, 11, -6)`, `polyval({1, -3, 2}, 5)`.
 - Bases: `hex`, `bin`, `oct`, `base(n, b)` (bases 2 to 36), `dec("ff", 16)`, `dec("0b101")`.
 - Units: `convert(5, "mi", "km")` covers length, mass, time, volume, area, speed, temperature, data (kB/KiB), angle, pressure, power, energy, flow, Btu/lb, humidity ratio, density, ΔT, and R-value.
+- Inside quoted units, use `*`, `/`, and whole-number powers such as `ft^2`. For example, `convert(500, "CFM/ft^2", "fpm")` returns 500 and `convert(2, "ft/m", "1")` returns 0.6096. Use `dF`, `dC`, `dR`, or `dK` for temperature differences in a compound unit.
 
 ## Other calculator syntax
 

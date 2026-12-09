@@ -3,6 +3,8 @@ import { RECENT_MAX } from './document';
 import { keyCall, keyCaption, legendText, PANELS, type Key } from './keypad';
 import { TABS, faceText, tileFor, tileKey } from './thumbindex';
 
+export const FUNCTION_REFERENCE_URL = 'https://github.com/Ferro-5G/slopculator/blob/main/docs/functions.md';
+
 export interface FnEntry {
   name: string;
   /** What choosing it inserts; "¦" marks the caret. */

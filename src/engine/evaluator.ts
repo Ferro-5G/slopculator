@@ -1,8 +1,8 @@
 import {
-  BudgetError, CalcError, EdgeError, OrderError, OverflowError, arityText, charge, emptyLineText, errorText, fail, orDouble, undefinedNameText, unknownFunctionText, unknownNameText, varErrorText, withFullErrors,
+  BudgetError, CalcError, EdgeError, FunctionCallError, FUNCTION_DEPTH, OrderError, OverflowError, arityText, charge, emptyLineText, errorText, fail, functionCycleText, isDrawing, orDouble, undefinedNameText, unknownFunctionText, unknownNameText, varErrorText, withFullErrors,
 } from './errors';
 import type { Node } from './parser';
-import { isGraphVar } from './ast';
+import { children, isGraphVar } from './ast';
 import { canonicalName } from './lexer';
 import { arith, negate, num, type Value, list, point, vector, matrix, complex, typeName, mapNum, recordField, text } from './values';
 import { factorial, nCr, nPr } from './numeric';
@@ -68,7 +68,6 @@ export interface FuncDef {
   params: string[];
   body: Node;
   compiled?: Fn;
-  compiling?: boolean;
 }
 
 interface VarDef {
@@ -103,6 +102,7 @@ export class Env {
   private emptyLines = new Set<string>();
   private vars = new Map<string, VarDef>();
   private funcs = new Map<string, FuncDef>();
+  private checkedFuncs = new Map<string, number | FunctionCallError>();
   private cache = new Map<string, Value | CalcError>();
   private active = new Set<string>();
   private notes: string[] = [];
@@ -233,7 +233,8 @@ export class Env {
         return saved;
       }
       const message = varErrorText(name, err.message);
-      const wrapped = err instanceof OverflowError ? new OverflowError(message) : new CalcError(message);
+      const wrapped = err instanceof OverflowError ? new OverflowError(message)
+        : err instanceof FunctionCallError ? new FunctionCallError(message) : new CalcError(message);
       this.cache.set(name, wrapped);
       throw wrapped;
     }
@@ -251,16 +252,70 @@ export class Env {
     return this.cache.has(name);
   }
 
+  /** These calls must run when the function runs. A conditional branch may provide recursion's stopping case. */
+  private *eagerCalls(body: Node, locals: string[]): Generator<FuncDef> {
+    const pending = [body];
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (node.k === 'piece') continue;
+      if (node.k === 'rel') {
+        pending.push(node.items[1], node.items[0]);
+        continue;
+      }
+      if (node.k === 'call') {
+        const use = resolveCall(node.name, node.args.length, this, locals);
+        if (use.k === 'builtin' && use.b.lazy) continue;
+        if (use.k === 'user' && !node.dot && use.def.params.length === node.args.length) yield use.def;
+      }
+      for (const child of children(node)) pending.push(child);
+    }
+  }
+
+  checkCalls(body: Node, locals: string[]): void {
+    for (const f of this.eagerCalls(body, locals)) this.checkFunc(f.name);
+  }
+
+  checkFunc(name: string): void {
+    if (!this.checkedFuncs.has(name)) {
+      const frameFor = (f: FuncDef) => ({ name: f.name, calls: this.eagerCalls(f.body, f.params), depth: 1 });
+      const stack = [frameFor(this.funcs.get(name)!)];
+      const active = new Map([[name, 0]]);
+      while (stack.length) {
+        const frame = stack[stack.length - 1];
+        const next = frame.calls.next();
+        if (next.done) {
+          this.checkedFuncs.set(frame.name, frame.depth);
+          active.delete(frame.name);
+          stack.pop();
+          const parent = stack[stack.length - 1];
+          if (parent) parent.depth = Math.max(parent.depth, frame.depth + 1);
+          continue;
+        }
+        const callee = next.value;
+        const start = active.get(callee.name);
+        const checked = start === undefined ? this.checkedFuncs.get(callee.name)
+          : new FunctionCallError(functionCycleText([...stack.slice(start).map((entry) => entry.name), callee.name]));
+        if (checked instanceof FunctionCallError) {
+          for (const entry of stack) this.checkedFuncs.set(entry.name, checked);
+          throw checked;
+        }
+        if (checked !== undefined) frame.depth = Math.max(frame.depth, checked + 1);
+        else {
+          active.set(callee.name, stack.length);
+          stack.push(frameFor(callee));
+        }
+      }
+    }
+    const check = this.checkedFuncs.get(name)!;
+    if (check instanceof FunctionCallError) throw check;
+    if (check > MAX_CALL_DEPTH) throw new FunctionCallError(FUNCTION_DEPTH);
+  }
+
   getFunc(name: string): Fn {
     const f = this.funcs.get(name)!;
     if (!f.compiled) {
-      if (f.compiling) fail(`${name} is defined in terms of itself`);
-      f.compiling = true;
-      try {
-        f.compiled = compile(f.body, this, f.params, NO_ROW);
-      } finally {
-        f.compiling = false;
-      }
+      this.checkFunc(name);
+      f.compiled = compile(f.body, this, f.params, NO_ROW);
     }
     return f.compiled;
   }
@@ -287,11 +342,13 @@ export class Env {
   }
 
   /** One user function call begins. Pair with leaveCall, in a finally. */
-  enterCall(name: string): void {
+  enterCall(): void {
     charge();
     if (++this.callDepth > MAX_CALL_DEPTH) {
       this.callDepth--;
-      fail(`${name} calls itself too deeply`);
+      // A graph already treats an undefined sample as a gap.
+      if (isDrawing()) fail(FUNCTION_DEPTH);
+      throw new FunctionCallError(FUNCTION_DEPTH);
     }
   }
 
@@ -409,7 +466,8 @@ function suggestName(name: string, env: Env, asFunction: boolean, row?: number):
   }
   // Every one or two letters is an edit or two from dozens of names (mi → min), so a guess would mean nothing. Longer
   // names allow about one edit per four letters: "integrl" finds integral, but "binomial" never turns into binomvar.
-  if (name.length < 3) return null;
+  // Skip the quadratic spelling search for unusually long identifiers.
+  if (name.length < 3 || name.length > 128) return null;
   const max = name.length <= 5 ? 1 : name.length <= 11 ? 2 : 3;
   let best: string | null = null;
   let bestD = max + 1;
@@ -474,7 +532,7 @@ function compileField(n: Extract<Node, { k: 'call' }>, env: Env, locals: string[
   if (use.k === 'user' && use.def.params.length === 1) {
     call = (v) => {
       const body = env.getFunc(name);
-      env.enterCall(name);
+      env.enterCall();
       try {
         return body([v]);
       } finally {
@@ -517,20 +575,23 @@ function compileCall(n: Extract<Node, { k: 'call' }>, env: Env, locals: string[]
       const a0 = args[0];
       let body: Fn | undefined;
       return (s) => {
+        const value = a0(s);
         body ??= env.getFunc(name);
-        env.enterCall(name);
+        env.enterCall();
         try {
-          return body([a0(s)]);
+          return body([value]);
         } finally {
           env.leaveCall();
         }
       };
     }
+    let body: Fn | undefined;
     return (s) => {
-      const body = env.getFunc(name);
-      env.enterCall(name);
+      const values = args.map((a) => a(s));
+      body ??= env.getFunc(name);
+      env.enterCall();
       try {
-        return body(args.map((a) => a(s)));
+        return body(values);
       } finally {
         env.leaveCall();
       }

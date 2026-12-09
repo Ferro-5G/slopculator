@@ -77,6 +77,9 @@ function looseMatch(word: string, name: string): boolean {
   return i === word.length;
 }
 
+/** Minimum space for a short name at the default text size. Longer names keep their full accessible label. */
+export const SUGGESTION_CELL_WIDTH = 84;
+
 /** Null when there's no word, or the caret is inside one. */
 export function completions(text: string, caret: number, candidates: Candidate[], limit = 5): Completion | null {
   const at = nameStart(text, caret);

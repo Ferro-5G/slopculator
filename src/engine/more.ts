@@ -3,11 +3,12 @@ import type { Builtin, Def } from './builtin-types';
 import type { Env } from './evaluator';
 import {
   type Value, num, nums, list, point, matrix, record, complex, text, typeName, mapNum, tidy, pos, prob, whole,
-  determinant, matInverse, matMul, arith,
+  matRank, matInverse, matMulTidy, dotProduct, finiteLinear, arith,
 } from './values';
 import {
   erf, erfc, gamma, lgamma, betaFn, tPdf, tBetween, invT, chi2Pdf, chi2Between, fPdf, fBetween,
-  poissonPdf, poissonCdf, polyRoots, isWhole, hypotOf, maxOf,
+  poissonPdf, poissonCdf, polyRoots, isWhole, hypotOf, maxOf, centeredData, unscaleProduct, rangeStep, scaledProductSum, timesPowerOfTwo,
+  scaledDifference,
 } from './numeric';
 import { unitConverter } from './units';
 import { gcd } from './exact';
@@ -47,54 +48,56 @@ function pairs(a: Value[], fn: string, min = 2): [number[], number[]] {
 }
 
 /** sa and sb are the sizes of the terms that summed to a and b, for telling noise from a tiny true value. */
-interface LineFit { a: number; b: number; r: number; sa: number; sb: number }
+interface LineFit { a: number; b: number; r: number | null; sa: number; sb: number }
 
-function lineFit(xs: number[], ys: number[]): LineFit {
+function lineFit(xs: number[], ys: number[], correlation = false): LineFit {
   const n = xs.length;
-  let mx = 0, my = 0;
-  for (let k = 0; k < n; k++) { mx += xs[k]; my += ys[k]; }
-  mx /= n; my /= n;
+  const { scale: sx, mean: mx, centered: dxs } = centeredData(xs);
+  const { scale: sy, mean: my, centered: dys } = centeredData(ys);
   let sxx = 0, sxy = 0, syy = 0, size = 0;
   for (let k = 0; k < n; k++) {
-    const dx = xs[k] - mx, dy = ys[k] - my;
+    const dx = dxs[k], dy = dys[k];
     sxx += dx * dx; sxy += dx * dy; syy += dy * dy;
     size += Math.abs(dx * dy);
   }
-  if (sxx === 0) fail('All x values are the same, so no line fits');
-  const a = sxy / sxx;
-  return { a, b: my - a * mx, r: syy === 0 ? NaN : sxy / Math.sqrt(sxx * syy), sa: size / sxx, sb: Math.abs(my) + Math.abs(a * mx) };
+  if (sxx === 0) fail(correlation ? 'All x values are the same, so r is undefined' : 'All x values are the same, so no line fits');
+  const slope = sxy / sxx;
+  const ratio = sy / sx;
+  const unscale = (m: number) => Number.isFinite(ratio) && ratio > 0 ? m * ratio : (m * sy) / sx;
+  const a = unscale(slope);
+  const projected = slope * mx;
+  const b = (my - projected) * sy;
+  const r = syy === 0 ? null : Math.max(-1, Math.min(1, (sxy / Math.sqrt(sxx)) / Math.sqrt(syy)));
+  return { a, b, r, sa: unscale(size / sxx), sb: (Math.abs(my) + Math.abs(projected)) * sy };
 }
 
-function fitRecord(title: string, coef: [string, number, number?][], r: number | null, r2: number): Value {
+function fitRecord(title: string, coef: [string, number, number?][], r: number | null, r2 = r === null ? null : r * r): Value {
+  if (coef.some(([, value]) => !Number.isFinite(value))) fail('A regression coefficient is too large');
   const rt = r === null ? null : tidy(r, 1);
   return record(title, [
     ...coef.map(([label, value, scale]) => ({ label, value: tidy(value, scale) as Value })),
     ...(rt === null ? [] : [{ label: 'r', value: rt as Value }]),
-    { label: r === null ? 'R²' : 'r²', value: rt === 0 ? 0 : tidy(r2, 1), key: r === null ? 'R2' : 'r2' },
+    ...(r2 === null ? [] : [{ label: r === null ? 'R²' : 'r²', value: rt === 0 ? 0 : tidy(r2, 1), key: r === null ? 'R2' : 'r2' }]),
   ]);
 }
 
 function covariance(xs: number[], ys: number[], sample: boolean): number {
   const n = xs.length;
   if (sample && n < 2) fail('Sample covariance needs at least 2 points');
-  const mx = xs.reduce((p, q) => p + q, 0) / n;
-  const my = ys.reduce((p, q) => p + q, 0) / n;
-  let s = 0, size = 0, bx = 0, by = 0;
+  const x = centeredData(xs), y = centeredData(ys);
+  let s = 0, size = 0;
   for (let k = 0; k < n; k++) {
-    const t = (xs[k] - mx) * (ys[k] - my);
+    const t = x.centered[k] * y.centered[k];
     s += t;
     size += Math.abs(t);
-    bx = Math.max(bx, Math.abs(xs[k]));
-    by = Math.max(by, Math.abs(ys[k]));
   }
   const den = sample ? n - 1 : n;
-  // The second term is for data with no spread at all, where (x − mx)(y − my) is noise times noise.
-  return tidy(s / den, size / den + 1e-14 * n * n * bx * by);
+  const value = unscaleProduct(s / den, x.scale, y.scale);
+  if (!Number.isFinite(value)) fail('Covariance is too large');
+  return tidy(value, unscaleProduct(size / den, x.scale, y.scale));
 }
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
-/** How far under the largest entry rank reads a pivot as zero. Looser than PIVOT_TOL, and either change would move answers. */
-const RANK_TOL = 1e-10;
 
 function intArg(x: number, fn: string, min: number): number {
   whole(x, `${fn} input`);
@@ -227,13 +230,52 @@ function fromBase(raw: string, b: number | null): number {
   return sign * v;
 }
 
+function eigenPair(m: number[][], allowComplex: boolean): Value[] {
+  // Non-triangular 2×2 (so q and r are both nonzero). A diagonal similarity (q, r) → (q/2^k, r·2^k) preserves
+  // eigenvalues exactly while matching |q| and |r|, so [[0, 1e200], [1e-200, 0]] doesn't underflow when scaled.
+  const [[p, q], [r, s]] = m;
+  const k = Math.round((Math.floor(Math.log2(Math.abs(q))) - Math.floor(Math.log2(Math.abs(r)))) / 2);
+  const k1 = Math.trunc(k / 2), k2 = k - k1;
+  const f1 = Math.pow(2, k1), f2 = Math.pow(2, k2);
+  const qb = (q / f1) / f2;
+  const rb = (r * f1) * f2;
+  const big = Math.max(Math.abs(p), Math.abs(qb), Math.abs(rb), Math.abs(s));
+  // Power-of-2 scaling keeps every mantissa bit exact, so repeated roots like [[3, 1], [-1, 1]] don't pick up rounding noise.
+  const s2 = 2 ** Math.min(1023, Math.floor(Math.log2(big)));
+  const A = p / s2, B = qb / s2, C = rb / s2, D = s / s2;
+  const halfDiff = 0.5 * (A - D);
+  const halfTrace = 0.5 * (A + D);
+  const disc4 = halfDiff * halfDiff + B * C;
+  const discTol = 1e-14 * (halfDiff * halfDiff + Math.abs(B * C));
+  if (disc4 >= -discTol) {
+    const sd = disc4 <= discTol ? 0 : Math.sqrt(disc4);
+    const l1 = halfTrace >= 0 ? halfTrace + sd : halfTrace - sd;
+    const l1Full = finiteLinear(l1 * s2, 'An eigenvalue');
+    let l2Full: number;
+    if (Math.abs(halfTrace) <= 0.5 * sd) {
+      l2Full = (halfTrace >= 0 ? halfTrace - sd : halfTrace + sd) * s2;
+    } else {
+      const ad = Math.abs(p) >= Math.abs(s) ? (p / l1Full) * s : p * (s / l1Full);
+      const bc = Math.abs(qb) >= Math.abs(rb) ? (qb / l1Full) * rb : qb * (rb / l1Full);
+      const diff = ad - bc;
+      l2Full = Math.abs(diff) <= 1e-14 * (Math.abs(ad) + Math.abs(bc)) ? 0 : diff;
+    }
+    return [tidy(l1Full), tidy(finiteLinear(l2Full, 'An eigenvalue'))].sort((x, y) => x - y);
+  }
+  if (!allowComplex) fail('This matrix has complex eigenvalues. Turn on Complex mode to see them');
+  const rawRe = Math.abs(halfTrace) <= 1e-14 * (Math.abs(A) + Math.abs(D)) ? 0 : halfTrace * s2;
+  const re = tidy(rawRe) || 0;
+  const im = tidy(finiteLinear(Math.sqrt(-disc4) * s2, 'An eigenvalue component'));
+  return [complex(re, -im), complex(re, im)];
+}
+
 export function registerMore(def: Def): void {
   // Regression on two lists.
   def('linreg', {
     min: 2, max: 2, usage: 'linreg(xs, ys) fits y = ax + b', fn: (a) => {
       const [xs, ys] = pairs(a, 'linreg');
       const f = lineFit(xs, ys);
-      return fitRecord('Linear regression y = ax + b', [['a', f.a, f.sa], ['b', f.b, f.sb]], f.r, f.r * f.r);
+      return fitRecord('Linear regression y = ax + b', [['a', f.a, f.sa], ['b', f.b, f.sb]], f.r);
     },
   });
   def('quadreg', {
@@ -241,28 +283,31 @@ export function registerMore(def: Def): void {
       const [xs, ys] = pairs(a, 'quadreg', 3);
       // Fit in t = (x − m)/w, centered and scaled, then expand back to x. Raw x like 2020…2023 make x⁴ sums whose
       // matrix looks singular.
-      const m = xs.reduce((p, q) => p + q, 0) / xs.length;
-      const w = maxOf(xs.map((x) => Math.abs(x - m))) || 1;
-      const ts = xs.map((x) => (x - m) / w);
+      const x = centeredData(xs), y = centeredData(ys);
+      const w = maxOf(x.centered.map(Math.abs)) || 1;
+      const ts = x.centered.map((v) => v / w);
+      const zs = ys.map((v) => v / y.scale);
       const S = (p: number) => ts.reduce((s, t) => s + t ** p, 0);
       const A = [[S(4), S(3), S(2)], [S(3), S(2), S(1)], [S(2), S(1), xs.length]];
       const inv = matInverse(A);
       if (!inv) fail('quadreg needs at least 3 different x values');
       const solve = (zs: number[]): number[] => {
         const T = (p: number) => ts.reduce((s, t, k) => s + t ** p * zs[k], 0);
-        return matMul(inv, [[T(2)], [T(1)], [T(0)]]).map((r) => r[0]);
+        return matMulTidy(inv, [[T(2)], [T(1)], [T(0)]]).map((r) => r[0]);
       };
       // One round of refinement on the residuals takes back most of what the normal equations lose.
-      let [ta, tb, tc] = solve(ys);
-      const [da, db, dc] = solve(ys.map((y, k) => y - (ta * ts[k] * ts[k] + tb * ts[k] + tc)));
+      let [ta, tb, tc] = solve(zs);
+      const [da, db, dc] = solve(zs.map((y, k) => y - (ta * ts[k] * ts[k] + tb * ts[k] + tc)));
       ta += da; tb += db; tc += dc;
-      const qa = ta / (w * w), qb = tb / w - 2 * qa * m, qc = qa * m * m - (tb / w) * m + tc;
-      const my = ys.reduce((p, q) => p + q, 0) / ys.length;
+      const m = x.mean / w;
+      const qa = (ta / w / x.scale) / w * (y.scale / x.scale);
+      const qb = ((tb - 2 * ta * m) / w) * (y.scale / x.scale);
+      const qc = ((ta * m - tb) * m + tc) * y.scale;
       let ssr = 0, sst = 0;
-      xs.forEach((x, k) => { ssr += (ys[k] - (qa * x * x + qb * x + qc)) ** 2; sst += (ys[k] - my) ** 2; });
+      ts.forEach((t, k) => { ssr += (zs[k] - (ta * t * t + tb * t + tc)) ** 2; sst += y.centered[k] ** 2; });
       // Solving the normal equations squares the conditioning, so noise here is far above an ulp of y.
       const by = 1e3 * maxOf(ys.map(Math.abs)), bx = Math.max(1e-300, maxOf(xs.map(Math.abs)));
-      return fitRecord('Quadratic regression y = ax² + bx + c', [['a', qa, by / (bx * bx)], ['b', qb, by / bx], ['c', qc, by]], null, sst === 0 ? NaN : 1 - ssr / sst);
+      return fitRecord('Quadratic regression y = ax² + bx + c', [['a', qa, by / (bx * bx)], ['b', qb, by / bx], ['c', qc, by]], null, sst === 0 ? null : 1 - ssr / sst);
     },
   });
   def('expreg', {
@@ -270,7 +315,7 @@ export function registerMore(def: Def): void {
       const [xs, ys] = pairs(a, 'expreg');
       if (ys.some((y) => y <= 0)) fail('expreg needs every y value to be positive');
       const f = lineFit(xs, ys.map(Math.log));
-      return fitRecord('Exponential regression y = a·b^x', [['a', Math.exp(f.b)], ['b', Math.exp(f.a)]], f.r, f.r * f.r);
+      return fitRecord('Exponential regression y = a·b^x', [['a', Math.exp(f.b)], ['b', Math.exp(f.a)]], f.r);
     },
   });
   def('powreg', {
@@ -278,7 +323,7 @@ export function registerMore(def: Def): void {
       const [xs, ys] = pairs(a, 'powreg');
       if (xs.some((x) => x <= 0) || ys.some((y) => y <= 0)) fail('powreg needs every x and y value to be positive');
       const f = lineFit(xs.map(Math.log), ys.map(Math.log));
-      return fitRecord('Power regression y = a·x^b', [['a', Math.exp(f.b)], ['b', f.a, f.sa]], f.r, f.r * f.r);
+      return fitRecord('Power regression y = a·x^b', [['a', Math.exp(f.b)], ['b', f.a, f.sa]], f.r);
     },
   });
   def('lnreg', {
@@ -286,14 +331,14 @@ export function registerMore(def: Def): void {
       const [xs, ys] = pairs(a, 'lnreg');
       if (xs.some((x) => x <= 0)) fail('lnreg needs every x value to be positive');
       const f = lineFit(xs.map(Math.log), ys);
-      return fitRecord('Logarithmic regression y = a + b·ln(x)', [['a', f.b, f.sb], ['b', f.a, f.sa]], f.r, f.r * f.r);
+      return fitRecord('Logarithmic regression y = a + b·ln(x)', [['a', f.b, f.sb], ['b', f.a, f.sa]], f.r);
     },
   });
   def(['corr', 'correlation'], {
     min: 2, max: 2, usage: 'corr(xs, ys): correlation coefficient r', fn: (a) => {
       const [xs, ys] = pairs(a, 'corr');
-      const r = lineFit(xs, ys).r;
-      if (Number.isNaN(r)) fail('All y values are the same, so r is undefined');
+      const r = lineFit(xs, ys, true).r;
+      if (r === null) fail('All y values are the same, so r is undefined');
       return tidy(r, 1);
     },
   });
@@ -307,7 +352,11 @@ export function registerMore(def: Def): void {
   });
 
   // Distributions and special functions.
-  const df = (v: Value, what = 'df'): number => pos(num(v, what), what);
+  const df = (v: Value, what = 'df'): number => {
+    const n = num(v, what);
+    if (!Number.isFinite(n)) fail(`${what} must be finite`);
+    return pos(n, what);
+  };
   const bounds = (a: Value[]): [number, number] => {
     const lo = num(a[0], 'Lower bound'), hi = num(a[1], 'Upper bound');
     if (lo > hi) fail(`Lower bound ${lo} is above upper bound ${hi}`);
@@ -366,7 +415,11 @@ export function registerMore(def: Def): void {
   def('geompdf', {
     min: 2, max: 2, prob: true, usage: 'geompdf(p, k) = P(first success on trial k)', fn: (a) => {
       const p = geoP(a[0]);
-      return mapNum(a[1], (k) => (isWhole(k) && k >= 1 ? p * Math.pow(1 - p, k - 1) : 0), 'geompdf');
+      return mapNum(a[1], (k) => {
+        if (!isWhole(k) || k < 1) return 0;
+        if (k === 1) return p;
+        return p * Math.exp((k - 1) * Math.log1p(-p));
+      }, 'geompdf');
     },
   });
   def('geomcdf', {
@@ -377,13 +430,16 @@ export function registerMore(def: Def): void {
   });
   const uniformArgs = (a: Value[], k: number): [number, number] => {
     const lo = num(a[k], 'Lower end'), hi = num(a[k + 1], 'Upper end');
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) fail('Uniform distribution ends must be finite');
     if (!(lo < hi)) fail(`The lower end ${lo} must be below the upper end ${hi}`);
     return [lo, hi];
   };
   def('uniformpdf', {
     min: 3, max: 3, usage: 'uniformpdf(x, lo, hi)', fn: (a) => {
       const [lo, hi] = uniformArgs(a, 1);
-      return mapNum(a[0], (x) => (x >= lo && x <= hi ? 1 / (hi - lo) : 0), 'uniformpdf');
+      const width = hi - lo;
+      const density = Number.isFinite(width) ? 1 / width : 0.5 / rangeStep(lo, hi, 2);
+      return mapNum(a[0], (x) => (x >= lo && x <= hi ? density : 0), 'uniformpdf');
     },
   });
   def('uniformcdf', {
@@ -391,7 +447,9 @@ export function registerMore(def: Def): void {
       const [lo, hi] = uniformArgs(a, a.length - 2);
       const between = (x1: number, x2: number) => {
         const t = Math.min(x2, hi), f = Math.max(x1, lo);
-        return tidy(Math.max(0, t - f) / (hi - lo), (Math.abs(t) + Math.abs(f)) / (hi - lo));
+        if (t <= f) return 0;
+        const width = hi - lo;
+        return Number.isFinite(width) ? (t - f) / width : rangeStep(f, t, 2) / rangeStep(lo, hi, 2);
       };
       if (a.length === 3) return mapNum(a[0], (x) => between(-Infinity, x), 'uniformcdf');
       const [x1, x2] = bounds(a);
@@ -546,12 +604,16 @@ export function registerMore(def: Def): void {
   def('circumference', one((r) => tidy(2 * Math.PI * radius(r)), 'circumference'));
 
   // Finance.
-  const money = (a: Value[], names: string[]) => a.map((v, k) => num(v, names[k]));
+  const money = (a: Value[], names: string[]) => a.map((v, k) => {
+    const value = num(v, names[k]);
+    if (!Number.isFinite(value)) fail(`${names[k]} must be finite`);
+    return value;
+  });
   const periods = (n: number) => { if (!(n > 0)) fail(`The number of periods must be positive, got ${n}`); return n; };
   def('simple', {
     min: 3, max: 3, usage: 'simple(P, r, t) = P(1 + rt), the balance with simple interest', fn: (a) => {
       const [P, r, t] = money(a, ['P', 'r', 't']);
-      return tidy(P * (1 + r * t));
+      return P === 0 ? P : tidy(finiteLinear(P * (1 + r * t), 'The balance'));
     },
   });
   def('pmt', {
@@ -559,7 +621,10 @@ export function registerMore(def: Def): void {
       const [r, n, pv] = money(a, ['rate', 'periods', 'loan amount']);
       periods(n);
       if (r <= -1) fail(`The rate must be above −1 (−100%), got ${r}`);
-      return r === 0 ? tidy(pv / n) : (pv * r) / -Math.expm1(-n * Math.log1p(r));
+      if (pv === 0) return 0;
+      const growth = n * Math.log1p(r);
+      const payment = r === 0 || growth === 0 ? pv / n : pv * (r / -Math.expm1(-growth));
+      return tidy(finiteLinear(payment, 'The payment'));
     },
   });
   def('fvannuity', {
@@ -567,7 +632,10 @@ export function registerMore(def: Def): void {
       const [r, n, p] = money(a, ['rate', 'periods', 'payment']);
       periods(n);
       if (r <= -1) fail(`The rate must be above −1 (−100%), got ${r}`);
-      return r === 0 ? tidy(p * n) : (p * Math.expm1(n * Math.log1p(r))) / r;
+      if (p === 0) return 0;
+      const growth = n * Math.log1p(r);
+      const balance = r === 0 || growth === 0 ? p * n : p * (Math.expm1(growth) / r);
+      return tidy(finiteLinear(balance, 'The future value'));
     },
   });
   def('pvannuity', {
@@ -575,14 +643,22 @@ export function registerMore(def: Def): void {
       const [r, n, p] = money(a, ['rate', 'periods', 'payment']);
       periods(n);
       if (r <= -1) fail(`The rate must be above −1 (−100%), got ${r}`);
-      return r === 0 ? tidy(p * n) : (p * -Math.expm1(-n * Math.log1p(r))) / r;
+      if (p === 0) return 0;
+      const growth = n * Math.log1p(r);
+      const balance = r === 0 || growth === 0 ? p * n : p * (-Math.expm1(-growth) / r);
+      return tidy(finiteLinear(balance, 'The present value'));
     },
   });
   def('pctchange', {
     min: 2, max: 2, usage: 'pctchange(old, new): percent change, so 50 → 75 gives 50', fn: (a) => {
       const o = num(a[0], 'Old value');
       if (o === 0) fail('Percent change from 0 is undefined');
-      return mapNum(a[1], (n) => tidy(((n - o) / Math.abs(o)) * 100, ((Math.abs(n) + Math.abs(o)) / Math.abs(o)) * 100), 'pctchange');
+    if (!Number.isFinite(o)) fail('The old value must be finite');
+    return mapNum(a[1], (n) => {
+      if (!Number.isFinite(n)) fail('The new value must be finite');
+      const change = scaledDifference(n, o, Math.abs(o)) * 100;
+      return tidy(finiteLinear(change, 'The percent change'));
+    }, 'pctchange');
     },
   });
 
@@ -632,97 +708,56 @@ export function registerMore(def: Def): void {
     if (m.some((r) => r.length !== m.length)) fail(`${fn} needs a square matrix (this one is ${m.length}×${m[0].length})`);
     return m;
   };
-  def('trace', { min: 1, max: 1, usage: 'trace(A): sum of the main diagonal', fn: (a) => { const m = square(mat(a[0]), 'trace'); return tidy(m.reduce((s, r, i) => s + r[i], 0), m.reduce((s, r, i) => s + Math.abs(r[i]), 0)); } });
-  def('rank', {
-    min: 1, max: 1, usage: 'rank(A): number of independent rows', fn: (a) => {
-      // Each row is scaled to its own largest entry first. Scaling a row never changes the rank, and without it a row
-      // of ordinary numbers under a row of 1e20s fell below the tolerance and counted as zero.
-      const m = mat(a[0]).map((r) => {
-        const big = maxOf(r.map(Math.abs));
-        return big > 0 && Number.isFinite(big) ? r.map((x) => x / big) : r.slice();
-      });
-      const rows = m.length, cols = m[0].length;
-      const tol = RANK_TOL * Math.max(1e-300, maxOf(m.flat().map(Math.abs)));
-      let rank = 0;
-      for (let c = 0; c < cols && rank < rows; c++) {
-        let p = rank;
-        for (let r = rank + 1; r < rows; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
-        if (Math.abs(m[p][c]) <= tol) continue;
-        [m[rank], m[p]] = [m[p], m[rank]];
-        for (let r = rank + 1; r < rows; r++) {
-          const f = m[r][c] / m[rank][c];
-          for (let j = c; j < cols; j++) m[r][j] -= f * m[rank][j];
-        }
-        rank++;
-      }
-      return rank;
+  def('trace', {
+    min: 1, max: 1, usage: 'trace(A): sum of the main diagonal', fn: (a) => {
+      const m = square(mat(a[0]), 'trace');
+      return finiteLinear(dotProduct(m.length, (i) => m[i][i], () => 1), 'The trace');
     },
   });
+  def('rank', {
+    min: 1, max: 1, usage: 'rank(A): number of independent rows', fn: (a) => matRank(mat(a[0])),
+  });
   def(['eigen', 'eigenvalues', 'eig'], {
-    min: 1, max: 1, usage: 'eigen(A): eigenvalues of a 2×2 or 3×3 matrix', fn: (a, env) => {
+    min: 1, max: 1, usage: 'eigen(A): eigenvalues of a square matrix up to 3×3', fn: (a, env) => {
       const given = square(mat(a[0]), 'eigen');
       const n = given.length;
+      if (n > 3) fail(`eigen works on 1×1, 2×2 and 3×3 matrices (this one is ${n}×${n})`);
+      for (const row of given) for (const x of row) if (!Number.isFinite(x)) fail('eigen needs finite matrix entries');
       // A triangular matrix's eigenvalues are its diagonal, exactly. The polynomial route can't hold entries as far
       // apart as 1e-160 and 1 at once.
       const upper = given.every((r, i) => r.every((x, j) => j >= i || x === 0));
       const lower = given.every((r, i) => r.every((x, j) => j <= i || x === 0));
-      if (n <= 3 && (upper || lower)) return list(given.map((r, i) => r[i] || 0).sort((p, q) => p - q));
-      if (n === 2) {
-        // Non-triangular 2×2 (so q and r are both nonzero). A diagonal similarity (q, r) → (q/2^k, r·2^k) preserves
-        // eigenvalues exactly while matching |q| and |r|, so [[0, 1e200], [1e-200, 0]] doesn't underflow when scaled.
-        const [[p, q], [r, s]] = given;
-        const k = Math.round((Math.floor(Math.log2(Math.abs(q))) - Math.floor(Math.log2(Math.abs(r)))) / 2);
-        const k1 = Math.trunc(k / 2), k2 = k - k1;
-        const f1 = Math.pow(2, k1), f2 = Math.pow(2, k2);
-        const qb = (q / f1) / f2;
-        const rb = (r * f1) * f2;
-        const big = Math.max(Math.abs(p), Math.abs(qb), Math.abs(rb), Math.abs(s));
-        // Power-of-2 scaling keeps every mantissa bit exact, so repeated roots like [[3, 1], [-1, 1]] don't pick up rounding noise.
-        const s2 = Math.pow(2, Math.floor(Math.log2(big)));
-        const A = p / s2, B = qb / s2, C = rb / s2, D = s / s2;
-        const halfDiff = 0.5 * (A - D);
-        const halfTrace = 0.5 * (A + D);
-        const disc4 = halfDiff * halfDiff + B * C;
-        const discTol = 1e-14 * (halfDiff * halfDiff + Math.abs(B * C));
-        if (disc4 >= -discTol) {
-          const sd = disc4 <= discTol ? 0 : Math.sqrt(disc4);
-          const l1 = halfTrace >= 0 ? halfTrace + sd : halfTrace - sd;
-          const l1Full = l1 * s2;
-          let l2Full: number;
-          if (Math.abs(halfTrace) <= 0.5 * sd) {
-            l2Full = (halfTrace >= 0 ? halfTrace - sd : halfTrace + sd) * s2;
-          } else {
-            const ad = Math.abs(p) >= Math.abs(s) ? (p / l1Full) * s : p * (s / l1Full);
-            const bc = Math.abs(qb) >= Math.abs(rb) ? (qb / l1Full) * rb : qb * (rb / l1Full);
-            const diff = ad - bc;
-            l2Full = Math.abs(diff) <= 1e-14 * (Math.abs(ad) + Math.abs(bc)) ? 0 : diff;
-          }
-          return list([tidy(l1Full) || 0, tidy(l2Full) || 0].sort((x, y) => x - y));
-        }
-        if (!env.settings.complex) fail('This matrix has complex eigenvalues. Turn on Complex mode to see them');
-        const rawRe = Math.abs(halfTrace) <= 1e-14 * (Math.abs(A) + Math.abs(D)) ? 0 : halfTrace * s2;
-        const re = tidy(rawRe) || 0;
-        const im = tidy(Math.sqrt(-disc4) * s2);
-        return list([complex(re, -im), complex(re, im)]);
+      if (upper || lower) return list(given.map((r, i) => r[i] || 0).sort((p, q) => p - q));
+      if (n === 2) return list(eigenPair(given, env.settings.complex));
+      // If a row or column contains only its diagonal, the characteristic polynomial factors into two blocks.
+      const block = given.findIndex((r, i) => r.every((x, j) => j === i || x === 0)
+        || given.every((other, j) => j === i || other[i] === 0));
+      if (block >= 0) {
+        const pair = eigenPair(given.filter((_, i) => i !== block).map((r) => r.filter((_, i) => i !== block)), env.settings.complex);
+        const real = [given[block][block], ...pair.filter((x) => typeof x === 'number')].sort((p, q) => p - q);
+        return list([...real, ...pair.filter((x) => typeof x !== 'number')]);
       }
-      // Worked out on the matrix divided by its smallest entry, then scaled back: the root finder's idea of "zero" is
-      // absolute, so a matrix of 1e-20s came back with made-up imaginary parts. The smallest entry, not the largest,
-      // so that a matrix of mixed sizes keeps its small eigenvalues: [[1, 0], [0, 1e20]] still has 1.
-      const sizes = given.flat().map(Math.abs).filter((x) => x > 0);
-      const small = sizes.length ? Math.min(...sizes) : 1;
-      const scale = Number.isFinite(maxOf(sizes.length ? sizes : [1]) / small) ? small : 1;
-      const m = given.map((r) => r.map((x) => x / scale));
-      let coeffs: number[];
-      if (n === 1) coeffs = [1, -m[0][0]];
-      else if (n === 3) {
-        const minors = m[0][0] * m[1][1] - m[0][1] * m[1][0] + m[0][0] * m[2][2] - m[0][2] * m[2][0] + m[1][1] * m[2][2] - m[1][2] * m[2][1];
-        coeffs = [1, -(m[0][0] + m[1][1] + m[2][2]), minors, -determinant(m)];
-      } else return fail(`eigen works on 2×2 and 3×3 matrices (this one is ${n}×${n})`);
-      const zs = polyRoots(coeffs);
-      const real = zs.filter((z) => z[1] === 0).map((z) => tidy(tidy(z[0]) * scale) || 0).sort((p, q) => p - q);
+      const [[p, q, r], [s, t, u], [v, w, x]] = given;
+      // Keep an exponent for each characteristic coefficient. Scaling every entry by the largest first can
+      // erase an entire cycle, such as the 1e-200 in the cycle 1e200 × 1e200 × 1e-200.
+      const coefficients = [
+        scaledProductSum([[-p], [-t], [-x]]),
+        scaledProductSum([[p, t], [-q, s], [p, x], [-r, v], [t, x], [-u, w]]),
+        scaledProductSum([[-p, t, x], [-q, u, v], [-r, s, w], [p, u, w], [q, s, x], [r, t, v]]),
+      ];
+      const exponents = coefficients.flatMap(({ mantissa, exponent }, i) => mantissa ? [Math.ceil(exponent / (i + 1))] : []);
+      const scale = exponents.length ? Math.max(...exponents) : 0;
+      const coeffs = coefficients.map(({ mantissa, exponent }, i) => {
+        const c = timesPowerOfTwo(mantissa, exponent - scale * (i + 1));
+        if (c === 0 && mantissa !== 0) fail('The eigenvalues span too wide a range for this matrix');
+        return c;
+      });
+      const zs = polyRoots([1, ...coeffs]);
+      const restore = (part: number) => tidy(finiteLinear(timesPowerOfTwo(tidy(part), scale), 'An eigenvalue component'));
+      const real = zs.filter((z) => z[1] === 0).map((z) => restore(z[0])).sort((p, q) => p - q);
       const cx = zs.filter((z) => z[1] !== 0).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
       if (cx.length && !env.settings.complex) fail('This matrix has complex eigenvalues. Turn on Complex mode to see them');
-      return list([...real, ...cx.map((z) => complex(tidy(tidy(z[0]) * scale) || 0, tidy(tidy(z[1]) * scale)))]);
+      return list([...real, ...cx.map((z) => complex(restore(z[0]), restore(z[1])))]);
     },
   });
   def('augment', {
@@ -752,7 +787,7 @@ export function registerMore(def: Def): void {
       const v = a[0];
       const z = typeof v === 'number' ? { re: v, im: 0 } : v.t === 'complex' ? v : fail(`polar needs a number, got a ${typeName(v)}`);
       return record(`Polar form r·(cos θ + i sin θ)${env.settings.deg ? ', θ in degrees' : ''}`, [
-        { label: 'r', value: tidy(Math.hypot(z.re, z.im)) },
+        { label: 'r', value: tidy(finiteLinear(Math.hypot(z.re, z.im), 'The polar magnitude')) },
         { label: 'θ', value: argOf(z.re, z.im, env) },
       ]);
     },

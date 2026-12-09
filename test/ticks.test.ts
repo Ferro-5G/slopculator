@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { niceStep, tickValues } from '../src/ui/ticks';
 import { run } from './sheet';
 import { plotSVG, viewError } from '../src/ui/svg';
-import { degreeWaves, fitCurves, piStep, wantsDegreeWaves, wantsPiTicks } from '../src/ui/plotmodel';
+import { degreeWaves, fitCurves, goodPlotView, jumpAcross, piStep, tickLabel, zoomPlotView, wantsDegreeWaves, wantsPiTicks } from '../src/ui/plotmodel';
 import type { DocRow } from '../src/ui/document';
 
 describe('tick positions', () => {
@@ -15,9 +15,15 @@ describe('tick positions', () => {
   it('ends when the step is smaller than the spacing of doubles near the view', () => {
     // Near 1e16 neighboring doubles are 2 apart, so x += 0.2 never moved and the grid loop spun forever.
     const ticks = tickValues(1e16 - 4, 1e16 + 4, 0.2);
-    expect(ticks.length).toBeLessThanOrEqual(41);
+    expect(ticks).toEqual([1e16 - 4, 1e16 - 2, 1e16, 1e16 + 2, 1e16 + 4]);
     expect(tickValues(1e20, 1e20 + 2e5, 2000).length).toBeLessThanOrEqual(101);
   });
+  it('keeps neighboring large tick labels distinct and formats subnormal ticks', () => {
+    expect(tickLabel(1e8, 1)).not.toBe(tickLabel(1e8 + 1, 1));
+    expect(tickLabel(1, 1e-120)).toBe('1');
+    expect(niceStep(Number.MIN_VALUE)).toBe(Number.MIN_VALUE);
+  });
+
   it('gives nothing for an empty, inverted, or non-finite range', () => {
     expect(tickValues(1, 1, 0)).toEqual([]);
     expect(tickValues(5, -5, 1)).toEqual([]);
@@ -100,5 +106,32 @@ describe('ticks in multiples of π', () => {
     const xLabels = (svg: string) => [...svg.matchAll(/text-anchor="middle">([^<]+)</g)].map((m) => m[1]);
     expect(xLabels(plotSVG(results, { ...view, piTicks: true }))).toEqual(['−3π', '−2π', '−π', 'π', '2π', '3π']);
     expect(xLabels(plotSVG(results, view))).toContain('2');
+  });
+});
+
+describe('plot sampling and scale limits', () => {
+  const view = { xmin: -10, xmax: 10, ymin: -5, ymax: 5 };
+
+  it('separates finite jumps and preserves a steep continuous curve', () => {
+    const steep = (x: number) => 1e6 * x;
+    const sign = (x: number) => Math.abs(x) / x;
+    expect(jumpAcross(Math.floor, 0.997, 0, 1.003, 1, 0.01)).toBe(true);
+    expect(jumpAcross(sign, -0.001, -1, 0.009, 1, 0.01)).toBe(true);
+    expect(jumpAcross(steep, -0.001, -1000, 0.001, 1000, 0.01)).toBe(false);
+  });
+
+  it('keeps both axes usable across repeated zooms and rejects degenerate transforms', () => {
+    for (const factor of [1e-8, 1e8]) {
+      const next = zoomPlotView(view, factor);
+      expect((next.xmax - next.xmin) / 20).toBeCloseTo(factor);
+      let current = next;
+      for (let i = 0; i < 60; i++) current = zoomPlotView(current, factor, 0.75);
+      expect(goodPlotView(current)).toBe(true);
+      expect(zoomPlotView(current, factor, 0.75)).toBe(current);
+      expect(zoomPlotView(current, 1 / factor, 0.75)).not.toBe(current);
+    }
+    expect(goodPlotView({ ...view, ymin: view.ymax })).toBe(false);
+    expect(zoomPlotView(view, 0)).toBe(view);
+    expect(zoomPlotView(view, Infinity)).toBe(view);
   });
 });

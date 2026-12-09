@@ -32,13 +32,14 @@ stateDiagram-v2
   saved --> waiting: any change to the sheet (timer armed for SAVE_DELAY_MS)
   waiting --> waiting: another change (timer restarts)
   waiting --> saved: timer fires, pagehide, tab hidden, or the sheet's name is about to change (flush)
-  saved --> adopting: storage event with another tab's sheet
-  adopting --> saved: stop Play, leave the edit, clear undo, close the open dialog, take their sheet and its name
+  saved --> adopting: storage event for the shared working sheet while the tab is idle
+  adopting --> saved: stop Play, clear undo, take their sheet and its name
   waiting --> waiting: storage event ignored (this tab's change wins and overwrites theirs when it saves)
 ```
 
 Writers:
 - `useAutosave` writes the working sheet (`STORAGE_KEYS.document`) and, when the sheet has a name and has changed since it was opened or saved, the named sheet too. A slider drag or Play changes the sheet every frame, which is why the write waits for a pause.
+- Where Web Locks are available, the browser serializes changes to the saved library, history, and recent functions across tabs. Each change reads the latest list after acquiring its lock.
 - `change()` in `App.tsx` is the one way lines change: it pushes one `UndoStack` step holding the document before and after. Undo and redo restore only the parts the step changed (`withParts`), so undoing a line leaves a later switch of mode alone. New, Open, Import and loading an example go through it too, with the sheet's name restored on undo.
 - `slide()` writes a slider's line from a drag or from Play, or both sliders of a point dragged on the graph. Every frame of one drag lands in a single step; pointer up closes the step, and `stopPlay` closes Play's.
 - A figure drag keeps the document from before its first move (`figureDragBeforeRef`) and pushes one step when the figure reports the release.
@@ -46,29 +47,36 @@ Writers:
 Guarded bad paths:
 - A sheet taken from another tab is not written back (`adoptedRef`), or the two tabs would trade it forever and clear each other's undo on every edit.
 - The other tab's sheet name comes with its sheet. Without it this tab's next edit would be saved into the named sheet it had open before.
+- Storage events refresh the library and history even during edits. A tab with an open dialog, a draft, or a different named sheet keeps its working sheet. A rename can still follow the same rows into the new title.
+- Named autosave checks the current library before it writes. If another tab removed the name, the edited sheet stays open as untitled.
 - A pending save is flushed before the sheet's name changes, so the last edit to sheet A is not written into sheet B.
 - A toast's Undo is offered only while its step is the newest: steps restore whole parts of the document, so undoing an older one would discard what came after.
 
-## 3. The phone's bottom sheet
+## 3. The phone's screen
 
-Lives in [src/app/BottomSheet.tsx](../src/app/BottomSheet.tsx); `App.tsx` holds the stop it rests at.
+A window narrower than 761 px gets the phone app's screen: the lines as pills on a canvas, over the composer and the keypad. `App.tsx` holds which line is picked and whether the graph is open; `ComposerDock.tsx` holds which keys are showing.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> half
-  peek --> dragging: pointer down on the sheet's top
-  half --> dragging: pointer down on the sheet's top
-  full --> dragging: pointer down on the sheet's top
-  dragging --> peek: released nearest peek, or flicked down from half
-  dragging --> half: released nearest half, or flicked one stop toward it
-  dragging --> full: released nearest full, or flicked up from half
-  peek --> half: a line is opened for editing, the Sheet button, or a tap on the handle
-  full --> peek: a tap on the handle
-  half --> peek: the Map button
-  half --> full: the keypad opens, or a tap on the handle
+  [*] --> keys
+  keys --> deck: a function tab (Math, Stats, Chance, Matrix, HVAC)
+  deck --> keys: 123, or a function is picked on a touch screen
+  keys --> keyboard: ABC
+  deck --> keyboard: ABC
+  keyboard --> keys: 123, a function tab's way back, or the keyboard's own Done
+  state "a line is picked" as picked
+  keys --> picked: a tap on a line
+  picked --> keys: a tap on it again, or on open canvas
+  picked --> editing: Edit
+  editing --> keys: Done, Enter or Cancel
+  state "graph over the screen" as graph
+  keys --> graph: a tap on the graph's block
+  graph --> keys: Done
 ```
 
 Guarded bad paths:
-- A flick counts only if the finger was still moving at release. A fast move followed by a pause is a drag to where the finger stopped.
-- At peek the sheet shows the composer alone, so reaching peek closes the keypad instead of leaving it cut off.
-- The graph is told how much of the window the sheet covers (`SHEET_COVER`), from the window's current height, so curves stay clear of it after a rotation.
+- The composer is `inputmode="none"` on a touch screen, so a tap on it never raises the phone's keyboard over the keys; only ABC does.
+- With the phone's keyboard up, the screen ends where the keyboard begins (`useKeyboardInset`), since iOS lays its keyboard over the page.
+- A line just entered or opened scrolls itself into view (`revealRow`), clear of the header and the keys.
+- A function tab's tiles take exactly the number pad's height, so choosing a tab moves nothing above it.
+- The graph's block on the canvas takes no touches of its own, so a finger that lands on it still scrolls the canvas.

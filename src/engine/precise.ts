@@ -7,7 +7,7 @@ import { type Env, percentOperand, settingsKey } from './evaluator';
 import { BUILTINS, HILBERT_SIZE_ERROR, SOLVE_SINGULAR } from './builtins';
 import { MAX_CALL_DEPTH, bracketKind, callsValue, isConstantE, oddRootOf, resolveCall, resolveId, rewritePower } from './resolve';
 import type { Builtin } from './builtin-types';
-import { complex, INVERSE_SINGULAR, type Value } from './values';
+import { complex, INVERSE_SINGULAR, list, type Value } from './values';
 import * as X from './exact';
 import { Undecided, type Num } from './exact';
 import * as R from './real';
@@ -65,7 +65,11 @@ export class PreciseState {
   private active = new Set<string>();
   private finals = new Map<string, Precise | null>();
 
-  constructor(public env: Env, private prints: Fingerprints) {}
+  private settingsId: string;
+
+  constructor(public env: Env, private prints: Fingerprints) {
+    this.settingsId = settingsKey(env.settings);
+  }
 
   varFinal(name: string): Precise | null {
     if (!this.finals.has(name)) {
@@ -96,7 +100,7 @@ export class PreciseState {
     if (!covered(node, this.env, [], new Set())) return null;
     const print = this.prints.of(node, row);
     if (print.reachesAns) return this.compute(node, row);
-    const key = `${settingsKey(this.env.settings)}|${print.key}`;
+    const key = `${this.settingsId}|${print.key}`;
     const hit = memo.get(key);
     if (hit instanceof ExactlyUndefined) throw hit;
     if (hit !== undefined) return hit;
@@ -184,7 +188,7 @@ export function toValue(p: Precise): Value {
   if (isNum(p)) return X.toNumber(p);
   if (p.t === 'complex') return complex(X.toNumber(p.re), X.toNumber(p.im));
   if (p.t === 'normal') return { t: 'normal', mu: X.toNumber(p.mu), sigma: X.toNumber(p.sigma) };
-  if (p.t === 'list') return { t: 'list', items: p.items.map(toValue) };
+  if (p.t === 'list') return list(p.items.map(toValue));
   if (p.t === 'matrix') return { t: 'matrix', m: p.m.map((r) => r.map(X.toNumber)) };
   return { t: p.t, c: p.c.map(X.toNumber) };
 }
@@ -605,7 +609,8 @@ function nCr(a: Num, b: Num): Num {
   let res = 1n;
   for (let i = 1n; i <= k; i++) {
     tick();
-    res = (res * (n - k + i)) / i;
+    const term = n - k + i, g = X.gcd(term, i);
+    res = X.multiplyInt(res / (i / g), term / g);
   }
   return X.rat(res);
 }
@@ -616,7 +621,7 @@ function nPr(a: Num, b: Num): Num {
   let res = 1n;
   for (let i = 0n; i < r; i++) {
     tick();
-    res *= n - i;
+    res = X.multiplyInt(res, n - i);
   }
   return X.rat(res);
 }
@@ -704,7 +709,7 @@ function sumLike(product: boolean): Impl {
 
 function gcdAll(vs: Precise[], lcm: boolean): Num {
   const xs = vs.flatMap(nums).map((x) => { const n = wholeBig(x); return n < 0n ? -n : n; });
-  return X.rat(xs.reduce((p, q) => (lcm ? (p === 0n || q === 0n ? 0n : (p / X.gcd(p, q)) * q) : X.gcd(p, q))));
+  return X.rat(xs.reduce((p, q) => (lcm ? (p === 0n || q === 0n ? 0n : X.multiplyInt(p / X.gcd(p, q), q)) : X.gcd(p, q))));
 }
 
 function data(vs: Precise[]): Num[] {

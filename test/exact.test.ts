@@ -404,3 +404,20 @@ describe('where doubles and exact math disagree about an edge', () => {
     expect(errorOf(['{1, 2}/0'])).toBe('Division by zero');
   });
 });
+
+describe('exact arithmetic near integer and display limits', () => {
+  it('formats large powers, tiny exact rationals and subnormals', () => {
+    expect(shows('2^70000')).toBe('1.25804587677885E21072');
+    expect(shows('2^-30000')).toBe('1.25930254358E-9031');
+    expect(shows('1e-19000')).toBe('1E-19000');
+    expect(shows('5e-324')).toBe('5E-324');
+    expect(shows('-0')).toBe('0');
+  });
+
+  it('uses integers for combinatorics when n overflows a double', () => {
+    const n = 10n ** 1000n;
+    expect(shows('nCr(10^1000,2)')).toBe(String(n * (n - 1n) / 2n));
+    expect(shows('nPr(10^1000,2)')).toBe(String(n * (n - 1n)));
+    expect(shows('(5!)!')).toHaveLength(199);
+  });
+});

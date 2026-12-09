@@ -69,8 +69,7 @@ function standardBackdropFilter(): Plugin {
 }
 
 /** The headers every response of a hosted copy carries, from docs/hosting.md. `script` is the app's module script. */
-function siteHeaders(script: string): string {
-  const hash = createHash('sha256').update(script).digest('base64');
+function siteHeaders(hash: string): string {
   const csp = [
     "default-src 'none'", `script-src 'sha256-${hash}'`, "style-src 'unsafe-inline'", 'font-src data:', "img-src data: 'self'",
     "manifest-src 'self'", "connect-src 'none'", "base-uri 'none'", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'",
@@ -88,6 +87,15 @@ function siteHeaders(script: string): string {
     '  Cross-Origin-Opener-Policy: same-origin',
     '  Cross-Origin-Resource-Policy: same-origin',
     '  X-Frame-Options: DENY',
+    '',
+    '/app',
+    '  ! Content-Security-Policy',
+    `  Content-Security-Policy: ${csp}; worker-src 'self'`,
+    '',
+    '/offline-worker.js',
+    '  ! Content-Security-Policy',
+    "  Content-Security-Policy: default-src 'none'; connect-src 'self'",
+    '  Cache-Control: no-cache',
     '',
   ].join('\n');
 }
@@ -215,7 +223,10 @@ function siteMeta(): Plugin {
       const script = moduleScript(app);
       if (script === undefined) throw new Error('site-meta: no module script in index.html to hash');
       const scopedHeaders = redline ? redlineHeaders(copyRedline(redline, resolve(outDir, 'app-redline'))) : '';
-      writeFileSync(resolve(outDir, '_headers'), siteHeaders(script) + scopedHeaders);
+      const hash = createHash('sha256').update(script).digest('base64');
+      const revision = createHash('sha256').update(app).digest('hex');
+      writeFileSync(resolve(outDir, 'offline-worker.js'), readFileSync(resolve('site/offline-worker.js'), 'utf8').replace('__APP_REVISION__', revision));
+      writeFileSync(resolve(outDir, '_headers'), siteHeaders(hash) + scopedHeaders);
       renameSync(resolve(outDir, 'index.html'), resolve(outDir, 'app.html'));
       const icon = /<link rel="icon"[^>]*>/.exec(readFileSync(resolve('index.html'), 'utf8'))?.[0] ?? '';
       const shared = { icon, logo: /href="([^"]*)"/.exec(icon)?.[1] ?? '', fonts: siteFonts(), css: readFileSync(resolve('site/site.css'), 'utf8') };
@@ -226,7 +237,7 @@ function siteMeta(): Plugin {
         version: `v${version}`,
         redlineLink: redline
           ? '<a class="btn primary small" href="app-redline/">Open Redline pre-alpha</a>'
-          : '<p>This site build does not include the Redline calculator.</p>',
+          : '',
         desktop: dataUrl('site/app-desktop.webp', 'image/webp'),
         phone: dataUrl('site/app-phone.webp', 'image/webp'),
       }));
@@ -271,7 +282,8 @@ const mobile = mobileTests();
 export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss(), standardBackdropFilter(), woff2Only(), siteMeta(), viteSingleFile()],
-  build: { assetsInlineLimit: 100_000_000 },
+  // The single-file build has no external modules for the preload polyfill to fetch.
+  build: { assetsInlineLimit: 100_000_000, modulePreload: false },
   test: {
     include: ['test/**/*.test.ts', ...mobile.include],
     setupFiles: ['test/setup.ts'],

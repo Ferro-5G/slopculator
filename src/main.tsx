@@ -24,3 +24,10 @@ if (root) {
     </StrictMode>,
   );
 }
+
+// The hosted build supplies this marker. The downloadable HTML has no worker or network dependency.
+if (document.querySelector('meta[name="slopculator-home"]') && window.isSecureContext && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.register('/offline-worker.js', { scope: '/app' }).catch(() => {
+    // The live app and the downloadable HTML still work when storage is blocked.
+  });
+}

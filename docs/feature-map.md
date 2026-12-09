@@ -15,7 +15,7 @@ Every user-facing feature of the web app, how a person reaches it, and what prov
 ## Layout
 
 - **Wide windows** (at least 761 px). The sheet is centered until a line plots, then floats at the left over a full-window graph. The top bar's layout button cycles sheet over graph, graph alone, and sheet alone. Proof: every line and the graph's view survive a cycle.
-- **Phones** (`src/app/BottomSheet.tsx`). The graph fills the window and the sheet is a bottom sheet with three stops; the `Map` / `Sheet` button and the handle move it. Proof: the composer is visible at half and full, and the page never scrolls sideways.
+- **Phones** (the `.ph` screen in `src/app/App.tsx`, `PhoneColumn` in `src/app/SheetRows.tsx`, the phone dock in `src/app/ComposerDock.tsx`). The phone app's screen: lines as pills on a canvas with wires, the graph as a block that opens whole on a tap, the composer, one row of tabs, and the keypad, which is always up. The phone's own keyboard waits for `ABC`. Proof: a line just entered is on the canvas clear of the header and keys, the graph block opens and `Done` closes it, and the page never scrolls sideways.
 
 ## Graphing, figures, and sliders
 
@@ -26,7 +26,7 @@ Every user-facing feature of the web app, how a person reaches it, and what prov
 
 ## Keypad, Find, and Modes
 
-- **Keypad** (`Show keypad`, `Ctrl+Alt+Shift+K`; `src/ui/keypad.ts`, `src/ui/thumbindex.ts`). The number pad, and five tabs of function tiles: Math, Stats, Prob, Mat, HVAC. Proof: pressing a key inserts its template at the caret, and `test/keypad.test.ts` + `test/thumbindex.test.ts` pass.
+- **Keypad** (`Show keypad`, `Ctrl+Alt+Shift+K`; `src/ui/keypad.ts`, `src/ui/thumbindex.ts`). The number pad, and five tabs of function tiles: Math, Stats, Chance, Matrix, HVAC. Proof: pressing a key inserts its template at the caret, and `test/keypad.test.ts` + `test/thumbindex.test.ts` pass.
 - **Find** (`Ctrl+K`, `src/ui/search.ts`). Searches the built-in functions by name or description, and the example sheets. Proof: typing a query filters the list and `Enter` inserts the selected function into the composer.
 - **Modes** (button `Modes`). The calculation modes come from the list every front end shares (`src/ui/modes.ts`): angle unit, Decimal or Exact answers, Population or Sample, Adding a percent, Percent probabilities, Complex numbers and Line letters, each with its `Ctrl+Alt` letter, plus Decimal places; then the theme (`System` / `Light` / `Dark`), accent, Pure Black, High Contrast and Motion (`Full` / `Reduced` / `Off`). Proof: changing a mode updates `window.slopculator.settings()` and recomputes the affected lines.
 

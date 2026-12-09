@@ -1,4 +1,4 @@
-import { CalcError } from './errors';
+import { CalcError, MAX_EXPR_LENGTH, TOO_BIG } from './errors';
 import { fromLatex } from './latex';
 
 type TokType = 'num' | 'ident' | 'op' | 'str' | 'eof';
@@ -117,7 +117,7 @@ function isIdentStart(ch: string): boolean {
   return /\p{L}/u.test(ch) && ch !== '√' && ch !== '∛';
 }
 
-export const isIdentifier = (s: string): boolean => /^[\p{L}][\p{L}\p{N}_]*$/u.test(s);
+export const isIdentifier = (s: string): boolean => /^(?:[\p{L}][\p{L}\p{N}_]*|__proto__)$/u.test(s);
 
 function isIdentPart(ch: string): boolean {
   return /[\p{L}\p{N}_]/u.test(ch) && !(ch in SUPERSCRIPTS);
@@ -137,10 +137,14 @@ function isSpace(src: string, i: number, c: number): boolean {
 }
 
 function continuesName(src: string, i: number): boolean {
+  if (i < 0 || i >= src.length) return false;
   const c = src.charCodeAt(i);
   if (c < 128) return isAsciiLetter(c) || isDigit(c) || c === 95;
   return !isGreek(c) && isIdentPart(src[i]);
 }
+
+const continuesSubscript = (src: string, i: number): boolean =>
+  continuesName(src, i) || (src[i - 1] === '_' && isGreek(src.charCodeAt(i)) && isIdentPart(src[i]));
 
 /** For each { in the text, the index of the } that closes it. One pass, whatever the nesting. */
 function matchBraces(src: string): Map<number, number> {
@@ -154,7 +158,13 @@ function matchBraces(src: string): Map<number, number> {
 }
 
 /** The text the lexer reads for a line: a line that holds a backslash is LaTeX, read as its plain rewrite. */
-export const lexedText = (src: string): string => (src.includes('\\') ? fromLatex(src) : src);
+export function lexedText(src: string): string {
+  if (src.length > MAX_EXPR_LENGTH) throw new CalcError(TOO_BIG);
+  if (!src.includes('\\')) return src;
+  const plain = fromLatex(src);
+  if (plain.length > MAX_EXPR_LENGTH) throw new CalcError(TOO_BIG);
+  return plain;
+}
 
 export function tokenize(src: string): Token[] {
   src = lexedText(src);
@@ -169,7 +179,7 @@ export function tokenize(src: string): Token[] {
       i++;
       continue;
     }
-    let ch = src[i];
+    const ch = src[i];
     if (c === 34 || ch === '“' || ch === '”') {
       const start = i;
       let j = i + 1;
@@ -332,14 +342,16 @@ export function tokenize(src: string): Token[] {
         continue;
       }
     }
+    // This name has leading underscores. A single underscore still introduces a subscript or bound.
+    if (ch === '_' && src.startsWith('__proto__', i) && !continuesName(src, i + 9)) {
+      out.push({ type: 'ident', value: '__proto__', pos: i });
+      i += 9;
+      continue;
+    }
     if (c < 128 ? isAsciiLetter(c) : isIdentStart(ch)) {
       const start = i;
       i++;
-      if (!isGreek(c)) {
-        while (i < n && continuesName(src, i)) i++;
-      } else {
-        while (i < n && (src[i] === '_' || (src[i - 1] === '_' && /[\p{L}\p{N}]/u.test(src[i])))) i++;
-      }
+      if (!isGreek(c) || src[i] === '_') while (continuesSubscript(src, i)) i++;
       let name = src.slice(start, i);
       // A one-input function typed against its number, or against x, reads as the spaced form: sin30 is sin 30, sqrt16
       // is sqrt 16, sinx is sin x. Digits right before a bracket stay in the name (atan2(y, x)), except after log:
@@ -370,15 +382,22 @@ export function tokenize(src: string): Token[] {
       // x_{1} is x_1 and a_{max} is a_max, as LaTeX writes a subscript. A subscript that isn't a plain name or number
       // belongs to a big operator, sum_{n=1}^{10}: the name ends before it, and the parser reads the bounds.
       let bound = false;
-      if (name.endsWith('_') && (src[i] === '{' || src[i] === '(')) {
+      while (name.endsWith('_') && (src[i] === '{' || src[i] === '(')) {
         const close = src[i] === '{' ? (braces ??= matchBraces(src)).get(i) ?? -1 : -1;
         const inner = close < 0 ? '' : src.slice(i + 1, close).trim();
-        if (/^[\p{L}\p{N}]+(\.\d+)?$/u.test(inner) && (name.startsWith('log') || !inner.includes('.'))) {
-          name += inner;
+        const subName = /^[\p{L}\p{N}]+(?:_\{?[\p{L}\p{N}]+|\})*$/u.test(inner);
+        if (subName || (name === 'log_' && /^\d+\.\d+$/.test(inner))) {
+          name += inner.replace(/[{}]/g, '');
           i = close + 1;
+          if (src[i] === '_') {
+            const next = i++;
+            while (continuesSubscript(src, i)) i++;
+            name += src.slice(next, i);
+          }
         } else {
           name = name.slice(0, -1);
           bound = name.length > 0;
+          break;
         }
       }
       if (name) out.push({ type: 'ident', value: canonicalName(name), pos: start });
@@ -404,8 +423,10 @@ export function tokenize(src: string): Token[] {
       i++;
       continue;
     }
-    ch = JSON.stringify(ch);
-    throw new CalcError(`Unexpected character ${ch}`, i);
+    const cp = src.codePointAt(i)!;
+    const glyph = String.fromCodePoint(cp);
+    const character = /\p{C}/u.test(glyph) ? `U+${cp.toString(16).toUpperCase().padStart(4, '0')}` : JSON.stringify(glyph);
+    throw new CalcError(`Unexpected character ${character}`, i);
   }
   out.push({ type: 'eof', value: '', pos: n });
   groupExponents(out);

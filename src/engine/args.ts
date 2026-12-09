@@ -1,4 +1,4 @@
-import { BudgetError, charge, fail } from './errors';
+import { BudgetError, FunctionCallError, charge, fail } from './errors';
 import type { Env, Fn } from './evaluator';
 import type { Builtin } from './builtin-types';
 import { type Value, mapNum, nums, typeName } from './values';
@@ -36,7 +36,7 @@ export function numberFn(body: Fn, s: Value[]): (x: number) => number {
       const r = body(sc);
       return typeof r === 'number' ? r : NaN;
     } catch (e) {
-      if (e instanceof BudgetError) throw e;
+      if (e instanceof BudgetError || e instanceof FunctionCallError) throw e;
       return NaN;
     }
   };

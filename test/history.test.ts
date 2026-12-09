@@ -138,15 +138,18 @@ describe('historyStore', () => {
     const oldKey = `${HISTORY_KEY}:damaged:77`;
     const s = memory({ [oldKey]: '{older', [HISTORY_KEY]: '{newer' });
     const store = historyStore(s, () => {}, () => 77);
-    expect(store.load()).toEqual([]);
+    expect(store.load()).toBeNull();
+    expect(s.data).toEqual({ [oldKey]: '{older', [HISTORY_KEY]: '{newer' });
+    store.change((list) => addEntry(list, entry('new')));
     expect(s.data[oldKey]).toBe('{older');
-    expect(Object.values(s.data)).toContain('{newer');
+    expect(s.data[`${oldKey}:1`]).toBe('{newer');
   });
   it('writes nothing over damage it could not set aside, and says so', () => {
     const s = memory({ [HISTORY_KEY]: '{broken' });
     const fails: string[] = [];
     const store = historyStore({ ...s, setItem: () => { throw new Error('disk full'); } }, (m) => fails.push(m));
     expect(store.change((l) => addEntry(l, entry('a')))).toBeNull();
+    expect(store.change((l) => addEntry(l, entry('b')))).toBeNull();
     expect(s.data[HISTORY_KEY]).toBe('{broken');
     expect(fails).toHaveLength(1);
   });

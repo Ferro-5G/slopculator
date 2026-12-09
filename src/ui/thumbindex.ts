@@ -1,5 +1,5 @@
 import { EDITOR_TILES, type EditorTile } from './editors';
-import { ANS, keyCall, PANELS, type Key } from './keypad';
+import { keyCall, PAD_TOP, PANELS, type Key } from './keypad';
 
 export interface Tile {
   face: string;
@@ -71,7 +71,8 @@ export function faceRuns(face: string): { text: string; sub?: boolean }[] {
   return out;
 }
 
-export const ROW1: Key[] = [keyOf('Basic', 'x'), keyOf('Basic', 'y'), keyOf('Basic', 'π'), keyOf('Basic', 'e'), keyOf('Basic', '%'), ANS];
+/** The pad's top row: xʸ √ ( ) % ÷. */
+export const ROW1: Key[] = PAD_TOP;
 
 export const FLUIDS: { label: string; key: Key }[] = ['410A', '454B', '32', '22', '134a', '404A'].map((label) => ({ label, key: keyOf('Refrig', label) }));
 

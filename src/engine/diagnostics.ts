@@ -509,6 +509,8 @@ function findWarnings(text: string, deg: boolean): LineWarning[] {
 
 /** The part of the line an error is about. Null when it's about the whole line. */
 export function errorSpan(text: string, error: string, pos?: number): Span | null {
+  const form = readError(error);
+  if (form.k === 'tooBig') return null;
   const trimmed = text.trim();
   if (!trimmed || trimmed.includes('\\')) return null;
   const offset = text.length - text.trimStart().length;
@@ -522,7 +524,6 @@ export function errorSpan(text: string, error: string, pos?: number): Span | nul
     return i < 0 ? null : shift(l.span(i, i + 1));
   };
 
-  const form = readError(error);
   if (form.k === 'unknown' || form.k === 'emptyLine') return byName(form.name);
 
   if (form.k === 'unclosed' && form.got === null) {

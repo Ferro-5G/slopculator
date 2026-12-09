@@ -1,4 +1,4 @@
-import { charge, chargeWork, divisionByZeroText, fail, failEdge, failLazy, logDomainText, notRealText, warningNote } from './errors';
+import { charge, divisionByZeroText, fail, failEdge, failLazy, logDomainText, notRealText, warningNote } from './errors';
 import { TRIG, type Node } from './parser';
 import { children, lettersOf } from './ast';
 import type { Env, Fn } from './evaluator';
@@ -6,12 +6,12 @@ import type { Builtin, Compile } from './builtin-types';
 import { coordsOf, mat, numberFn, one, points2D } from './args';
 import { exactForm, formatNumber } from './format';
 import {
-  type Value, num, nums, list, point, vector, matrix, record, complex, complexSqrt, mapNum, typeName,
-  determinant, matInverse, identity, matMulTidy, tidy, arith, pos, prob, whole, weightedTotal, PIVOT_TOL, INVERSE_SINGULAR,
+  type Value, num, nums, list, point, vector, matrix, record, complex, complexSqrt, expComplex, logMagnitude, mapNum, typeName,
+  determinant, matInverse, matRref, matSolve, identity, dotProduct, finiteLinear, tidy, arith, pos, prob, whole, weightedTotal, INVERSE_SINGULAR,
 } from './values';
 import {
-  factorial, nCr, nPr, normCdf, normPdf, normBetween, invNormStd, binomPdf, binomRange, isWhole, ridders, integrate,
-  maxOf, minOf, hypotOf, roundTo, gcdOf,
+  factorial, nCr, nPr, normCdf, normalDensity, normBetween, invNormStd, binomPdf, binomRange, isWhole, ridders, integrate,
+  maxOf, minOf, hypotOf, roundTo, gcdOf, centeredData, unscaleProduct, scaledDifference,
 } from './numeric';
 import { registerMore } from './more';
 import { registerHvac } from './hvac';
@@ -78,7 +78,7 @@ def('abs', {
   min: 1, max: 1, fast1: Math.abs, fn: (a) => {
     const v = a[0];
     if (isNum(v)) return Math.abs(v);
-    if (v.t === 'complex') return Math.hypot(v.re, v.im);
+    if (v.t === 'complex') return finiteLinear(Math.hypot(v.re, v.im), 'The complex magnitude');
     if (v.t === 'vector') return hypotOf(v.c);
     if (v.t === 'matrix') return determinant(v.m);
     return mapNum(v, Math.abs, '|x|');
@@ -100,11 +100,33 @@ def('mod', {
     return mapNum(a[0], (x) => tidy(((x % m) + m) % m, Math.abs(x)), 'mod');
   },
 });
-def('exp', one(Math.exp, 'exp'));
-def('ln', one((x) => {
+function expValue(v: Value, env: Env): Value {
+  if (env.settings.complex && typeof v === 'object') {
+    if (v.t === 'complex') return expComplex(v.re, v.im);
+    if (v.t === 'list') return list(v.items.map((x) => expValue(x, env)));
+  }
+  return mapNum(v, Math.exp, 'exp');
+}
+def('exp', { min: 1, max: 1, fast1: Math.exp, fn: (a, env) => expValue(a[0], env) });
+function lnReal(x: number, env: Env): Value {
+  if (x < 0 && env.settings.complex) return complex(Math.log(-x), Math.PI);
   if (x <= 0) failEdge(() => logDomainText('ln', x));
   return Math.log(x);
-}, 'ln'));
+}
+
+function lnValue(v: Value, env: Env): Value {
+  if (isNum(v)) return lnReal(v, env);
+  if (env.settings.complex && v.t === 'complex') {
+    return complex(logMagnitude(v.re, v.im), Math.atan2(v.im, v.re));
+  }
+  if (env.settings.complex && v.t === 'list') return list(v.items.map((x) => lnValue(x, env)));
+  return mapNum(v, (x) => {
+    if (x <= 0) failEdge(() => logDomainText('ln', x));
+    return Math.log(x);
+  }, 'ln');
+}
+
+def('ln', { min: 1, max: 1, fast1: lnReal, fn: (a, env) => lnValue(a[0], env) });
 def('log', {
   min: 1, max: 2, usage: 'log(x), log(b, x), or log_b(x)', fn: (a) => {
     if (a.length === 1) return mapNum(a[0], (x) => {
@@ -149,24 +171,46 @@ function data(a: Value[], fn: string): number[] {
   if (xs.length === 0) fail(`${fn} needs at least one number`);
   return xs;
 }
-function mean(xs: number[]): number {
-  let s = 0, big = 0;
-  for (const x of xs) { s += x; big = Math.max(big, Math.abs(x)); }
-  return tidy(s / xs.length, big);
+function mean(xs: readonly number[]): number {
+  let sum = 0, largest = 0;
+  for (const x of xs) {
+    sum += x;
+    largest = Math.max(largest, Math.abs(x));
+  }
+  if (Number.isFinite(sum)) return tidy(sum / xs.length, largest);
+  const data = centeredData(xs);
+  return tidy(data.mean * data.scale, largest);
 }
+/** Interpolate without adding like-signed extremes or subtracting opposite-signed extremes. */
+function interpolate(lo: number, hi: number, t: number): number {
+  if (t === 0 || lo === hi) return lo;
+  return lo < 0 && hi > 0 ? lo * (1 - t) + hi * t : lo + t * (hi - lo);
+}
+
 function median(sorted: number[]): number {
   const n = sorted.length;
-  return n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+  return n % 2 ? sorted[(n - 1) / 2] : interpolate(sorted[n / 2 - 1], sorted[n / 2], 0.5);
 }
-function variance(xs: number[], sample: boolean): number {
-  const n = xs.length;
-  if (sample && n < 2) fail('Sample variance needs at least 2 values');
-  const m = xs.reduce((p, q) => p + q, 0) / n;
-  let ss = 0;
-  let big = 0;
-  for (const x of xs) { ss += (x - m) * (x - m); big = Math.max(big, Math.abs(x)); }
-  // The noise in x − m is about 1e-14 of n·big, and here it's squared. A fixed cutoff called sd(1, 1 + 1e-8) zero.
-  return tidy(ss / (sample ? n - 1 : n), n * big * n * big * 1e-14);
+
+function meanSquare(xs: readonly number[], sample: boolean): number {
+  return xs.reduce((sum, x) => sum + x * x, 0) / (sample ? xs.length - 1 : xs.length);
+}
+
+function deviationOf(xs: readonly number[], sample: boolean): number {
+  const { centered, scale } = centeredData(xs);
+  return Math.sqrt(meanSquare(centered, sample)) * scale;
+}
+
+function spread(xs: number[], sample: boolean, deviation = false): number {
+  if (sample && xs.length < 2) fail('Sample variance needs at least 2 values');
+  let value: number;
+  if (deviation) value = deviationOf(xs, sample);
+  else {
+    const { centered, scale } = centeredData(xs);
+    value = unscaleProduct(meanSquare(centered, sample), scale, scale);
+  }
+  if (!Number.isFinite(value)) fail(deviation ? 'Standard deviation is too large' : 'Variance is too large');
+  return tidy(value);
 }
 const tidySum = (xs: number[]) => {
   let s = 0, size = 0;
@@ -190,7 +234,8 @@ export function listSummary(xs: readonly number[]): ListSummary {
   if (!xs.length) fail('A summary needs at least one number');
   const v = sorted(xs.slice());
   const { q1, q3 } = quartileSplit(v);
-  return { n: v.length, mean: mean(xs as number[]), s: v.length > 1 ? tidy(Math.sqrt(variance(v, true))) : null, median: median(v), q1, q3, min: v[0], max: v[v.length - 1] };
+  const sd = v.length > 1 ? deviationOf(v, true) : NaN;
+  return { n: v.length, mean: mean(xs), s: Number.isFinite(sd) ? tidy(sd) : null, median: median(v), q1, q3, min: v[0], max: v[v.length - 1] };
 }
 
 def(['mean', 'avg', 'average'], { min: 1, max: Infinity, fn: (a) => mean(data(a, 'mean')) });
@@ -212,26 +257,27 @@ def('min', { min: 1, max: Infinity, fn: (a) => minOf(data(a, 'min')) });
 def('max', { min: 1, max: Infinity, fn: (a) => maxOf(data(a, 'max')) });
 def(['len', 'length'], { min: 1, max: 1, fn: (a) => nums(a[0]).length });
 def('sort', { min: 1, max: 1, fn: (a) => list(sorted(nums(a[0]))) });
-def(['varp', 'var_p'], { min: 1, max: Infinity, fn: (a) => variance(data(a, 'varp'), false) });
-def(['vars', 'var_s'], { min: 1, max: Infinity, fn: (a) => variance(data(a, 'vars'), true) });
-def(['sdp', 'sd_p', 'stdevp'], { min: 1, max: Infinity, fn: (a) => tidy(Math.sqrt(variance(data(a, 'sdp'), false))) });
-def(['sds', 'sd_s', 'stdev'], { min: 1, max: Infinity, fn: (a) => tidy(Math.sqrt(variance(data(a, 'sds'), true))) });
+def(['varp', 'var_p'], { min: 1, max: Infinity, fn: (a) => spread(data(a, 'varp'), false) });
+def(['vars', 'var_s'], { min: 1, max: Infinity, fn: (a) => spread(data(a, 'vars'), true) });
+def(['sdp', 'sd_p', 'stdevp'], { min: 1, max: Infinity, fn: (a) => spread(data(a, 'sdp'), false, true) });
+def(['sds', 'sd_s', 'stdev'], { min: 1, max: Infinity, fn: (a) => spread(data(a, 'sds'), true, true) });
 def('var', {
   min: 1, max: Infinity, fn: (a, env) => {
     env.note(env.settings.sample ? 'Sample variance (÷ n−1)' : 'Population variance (÷ n)');
-    return variance(data(a, 'var'), env.settings.sample);
+    return spread(data(a, 'var'), env.settings.sample);
   },
 });
 def('sd', {
   min: 1, max: Infinity, fn: (a, env) => {
     env.note(env.settings.sample ? 'Sample SD (÷ n−1)' : 'Population SD (÷ n)');
-    return tidy(Math.sqrt(variance(data(a, 'sd'), env.settings.sample)));
+    return spread(data(a, 'sd'), env.settings.sample, true);
   },
 });
 def('fivenum', {
   min: 1, max: Infinity, fn: (a) => {
     const xs = sorted(data(a, 'fivenum'));
     const { q1, q3, iqr } = quartileSplit(xs);
+    if (!Number.isFinite(iqr)) fail('Interquartile range is too large');
     return record('Five-number summary', [
       { label: 'min', value: xs[0] },
       { label: 'Q1', value: q1 },
@@ -248,8 +294,8 @@ def('stats', {
     return record('Summary', [
       { label: 'n', value: xs.length },
       { label: 'mean', value: mean(xs) },
-      { label: 'σ (population)', value: tidy(Math.sqrt(variance(xs, false))), key: 'σ' },
-      ...(xs.length > 1 ? [{ label: 's (sample)', value: tidy(Math.sqrt(variance(xs, true))), key: 's' }] : []),
+      { label: 'σ (population)', value: spread(xs, false, true), key: 'σ' },
+      ...(xs.length > 1 ? [{ label: 's (sample)', value: spread(xs, true, true), key: 's' }] : []),
       { label: 'Σx', value: tidySum(xs) },
     ]);
   },
@@ -263,13 +309,14 @@ def('percentile', {
     const rank = (p / 100) * (xs.length - 1);
     const lo = Math.floor(rank);
     const hi = Math.min(lo + 1, xs.length - 1);
-    return tidy(xs[lo] + (rank - lo) * (xs[hi] - xs[lo]), Math.max(Math.abs(xs[lo]), Math.abs(xs[hi])));
+    return tidy(interpolate(xs[lo], xs[hi], rank - lo));
   },
 });
 def('quartiles', {
   min: 1, max: Infinity, usage: 'quartiles(list): Q1, median, Q3 (same method as fivenum)', fn: (a) => {
     const xs = sorted(data(a, 'quartiles'));
     const { q1, q3, iqr } = quartileSplit(xs);
+    if (!Number.isFinite(iqr)) fail('Interquartile range is too large');
     return record('Quartiles', [
       { label: 'Q1', value: q1 },
       { label: 'Q2 (median)', value: median(xs), key: 'Q2' },
@@ -312,10 +359,10 @@ def('mad', {
 def('zscores', {
   min: 1, max: 1, usage: 'zscores(list): each value as (x − mean)/σ, population SD', fn: (a) => {
     const xs = data(a, 'zscores');
-    const m = xs.reduce((s, x) => s + x, 0) / xs.length;
-    const sd = Math.sqrt(variance(xs, false));
+    const { centered, mean } = centeredData(xs);
+    const sd = Math.sqrt(meanSquare(centered, false));
     if (sd === 0) fail('Every value is the same (SD is 0), so z-scores are undefined');
-    return list(xs.map((x) => tidy((x - m) / sd, (Math.abs(x) + Math.abs(m)) / sd)));
+    return list(centered.map((x) => tidy(x / sd, (Math.abs(x + mean) + Math.abs(mean)) / sd)));
   },
 });
 def('cumsum', {
@@ -340,42 +387,59 @@ def(['dedupe', 'unique'], {
 
 // ---------- normal distribution ----------
 function sigma(x: Value): number {
-  return pos(num(x, 'σ'), 'σ');
+  return pos(finiteStatArg(x, 'σ'), 'σ');
 }
-def('zscore', { min: 3, max: 3, usage: 'zscore(x, μ, σ)', fn: (a) => { const s = sigma(a[2]); const m = num(a[1], 'μ'); return mapNum(a[0], (x) => tidy((x - m) / s, (Math.abs(x) + Math.abs(m)) / s), 'zscore'); } });
-def(['x_from_z', 'xfromz'], { min: 3, max: 3, usage: 'x_from_z(z, μ, σ)', fn: (a) => { const s = sigma(a[2]); const m = num(a[1], 'μ'); return mapNum(a[0], (z) => tidy(m + z * s, Math.abs(m) + Math.abs(z * s)), 'x_from_z'); } });
+function finiteStatArg(v: Value, label: string): number {
+  const x = num(v, label);
+  if (!Number.isFinite(x)) fail(`${label} must be finite`);
+  return x;
+}
+function orderedBounds(a: Value[], loIndex = 0): [number, number] {
+  const lo = num(a[loIndex], 'Lower bound'), hi = num(a[loIndex + 1], 'Upper bound');
+  if (Number.isNaN(lo) || Number.isNaN(hi)) fail('A bound is undefined');
+  if (lo > hi) fail(`Lower bound ${lo} is above upper bound ${hi}`);
+  return [lo, hi];
+}
+def('zscore', {
+  min: 3, max: 3, usage: 'zscore(x, μ, σ)', fn: (a) => {
+    const s = sigma(a[2]), m = finiteStatArg(a[1], 'μ');
+    return mapNum(a[0], (x) => {
+      const z = scaledDifference(x, m, s);
+      if (!Number.isFinite(z)) fail('z-score is too large or undefined');
+      return tidy(z, (Math.abs(x) + Math.abs(m)) / s);
+    }, 'zscore');
+  },
+});
+def(['x_from_z', 'xfromz'], { min: 3, max: 3, usage: 'x_from_z(z, μ, σ)', fn: (a) => { const s = sigma(a[2]); const m = finiteStatArg(a[1], 'μ'); return mapNum(a[0], (z) => tidy(m + z * s, Math.abs(m) + Math.abs(z * s)), 'x_from_z'); } });
 def('normalpdf', {
   min: 1, max: 3, usage: 'normalpdf(x) or normalpdf(x, μ, σ)', fn: (a) => {
-    const m = a.length === 3 ? num(a[1], 'μ') : 0;
+    const m = a.length === 3 ? finiteStatArg(a[1], 'μ') : 0;
     const s = a.length === 3 ? sigma(a[2]) : 1;
     if (a.length === 2) fail('normalpdf takes (x) or (x, μ, σ)');
-    return mapNum(a[0], (x) => normPdf((x - m) / s) / s, 'normalpdf');
+    return mapNum(a[0], (x) => normalDensity(x, m, s), 'normalpdf');
   },
 });
 def('normalcdf', {
   min: 1, max: 4, prob: true, usage: 'normalcdf(z), normalcdf(a, b), or normalcdf(a, b, μ, σ)', fn: (a) => {
     if (a.length === 1) return mapNum(a[0], normCdf, 'normalcdf');
-    if (a.length === 3) fail('normalcdf takes (z), (a, b), or (a, b, μ, σ). For one bound with μ and σ use normleft(x, μ, σ)');
-    const lo = num(a[0], 'Lower bound');
-    const hi = num(a[1], 'Upper bound');
-    const m = a.length === 4 ? num(a[2], 'μ') : 0;
+    if (a.length === 3) fail('Use normleft(x, μ, σ) for one bound or normalcdf(a, b, μ, σ) for two');
+    const [lo, hi] = orderedBounds(a);
+    const m = a.length === 4 ? finiteStatArg(a[2], 'μ') : 0;
     const s = a.length === 4 ? sigma(a[3]) : 1;
-    if (lo > hi) fail(`Lower bound ${lo} is above upper bound ${hi}`);
-    return normBetween((lo - m) / s, (hi - m) / s);
+    return normBetween(scaledDifference(lo, m, s), scaledDifference(hi, m, s));
   },
 });
 function normArgs(a: Value[], k: number): [number, number] {
-  return [a.length > k ? num(a[k], 'μ') : 0, a.length > k + 1 ? sigma(a[k + 1]) : 1];
+  return [a.length > k ? finiteStatArg(a[k], 'μ') : 0, a.length > k + 1 ? sigma(a[k + 1]) : 1];
 }
-def('normleft', { min: 1, max: 3, prob: true, usage: 'normleft(x, μ, σ) = P(X < x)', fn: (a) => { const [m, s] = normArgs(a, 1); return normCdf((num(a[0], 'x') - m) / s); } });
-def('normright', { min: 1, max: 3, prob: true, usage: 'normright(x, μ, σ) = P(X > x)', fn: (a) => { const [m, s] = normArgs(a, 1); return normCdf(-(num(a[0], 'x') - m) / s); } });
-def('normbetween', { min: 2, max: 4, prob: true, usage: 'normbetween(a, b, μ, σ)', fn: (a) => { const [m, s] = normArgs(a, 2); return normBetween((num(a[0], 'a') - m) / s, (num(a[1], 'b') - m) / s); } });
+def('normleft', { min: 1, max: 3, prob: true, usage: 'normleft(x, μ, σ) = P(X < x)', fn: (a) => { const [m, s] = normArgs(a, 1); return normCdf(scaledDifference(num(a[0], 'x'), m, s)); } });
+def('normright', { min: 1, max: 3, prob: true, usage: 'normright(x, μ, σ) = P(X > x)', fn: (a) => { const [m, s] = normArgs(a, 1); return normCdf(-scaledDifference(num(a[0], 'x'), m, s)); } });
+def('normbetween', { min: 2, max: 4, prob: true, usage: 'normbetween(a, b, μ, σ)', fn: (a) => { const [m, s] = normArgs(a, 2); const [lo, hi] = orderedBounds(a); return normBetween(scaledDifference(lo, m, s), scaledDifference(hi, m, s)); } });
 def('normoutside', {
   min: 2, max: 4, prob: true, usage: 'normoutside(a, b, μ, σ) = P(X < a or X > b)', fn: (a) => {
     const [m, s] = normArgs(a, 2);
-    const x0 = num(a[0], 'a'), x1 = num(a[1], 'b');
-    if (x0 > x1) fail(`Lower bound ${x0} is above upper bound ${x1}`);
-    const lo = (x0 - m) / s, hi = (x1 - m) / s;
+    const [x0, x1] = orderedBounds(a);
+    const lo = scaledDifference(x0, m, s), hi = scaledDifference(x1, m, s);
     return normCdf(lo) + normCdf(-hi);
   },
 });
@@ -394,15 +458,17 @@ def('zcrit', {
   },
 });
 def('normaldist', {
-  min: 0, max: 2, usage: 'normaldist(μ, σ)', fn: (a) => ({
-    t: 'normal', mu: a.length > 0 ? num(a[0], 'μ') : 0, sigma: a.length > 1 ? sigma(a[1]) : 1,
-  }),
+  min: 0, max: 2, usage: 'normaldist(μ, σ)', fn: (a) => {
+    const mu = a.length > 0 ? finiteStatArg(a[0], 'μ') : 0;
+    const s = a.length > 1 ? sigma(a[1]) : 1;
+    return { t: 'normal', mu, sigma: s };
+  },
 });
 
 const EMPIRICAL_SLICES = [0.15, 2.35, 13.5, 34, 34, 13.5, 2.35, 0.15];
 def('empirical', {
   min: 2, max: 4, prob: true, usage: 'empirical(μ, σ) or empirical(μ, σ, a, b)', fn: (a) => {
-    const m = num(a[0], 'μ');
+    const m = finiteStatArg(a[0], 'μ');
     const s = sigma(a[1]);
     if (a.length === 2) {
       const rows = [-3, -2, -1, 0, 1, 2, 3].map((k) => ({
@@ -462,7 +528,7 @@ def(['binomcdf', 'binomle'], {
     if (a.length === 2) {
       binList('binomcdf', n);
       let s = 0;
-      return list(Array.from({ length: n + 1 }, (_, k) => (s = Math.min(1, s + binomPdf(n, p, k)))));
+      return list(Array.from({ length: n + 1 }, (_, k) => k === n ? 1 : (s = Math.min(1, s + binomPdf(n, p, k)))));
     }
     return mapNum(a[2], (k) => binomRange(n, p, 0, k), 'binomcdf');
   },
@@ -470,7 +536,7 @@ def(['binomcdf', 'binomle'], {
 def('binomlt', { min: 3, max: 3, prob: true, usage: 'binomlt(n, p, k) = P(X < k)', fn: (a) => { const [n, p] = binArgs(a); return binomRange(n, p, 0, Math.ceil(num(a[2], 'k')) - 1); } });
 def('binomge', { min: 3, max: 3, prob: true, usage: 'binomge(n, p, k) = P(X ≥ k)', fn: (a) => { const [n, p] = binArgs(a); return binomRange(n, p, num(a[2], 'k'), n); } });
 def('binomgt', { min: 3, max: 3, prob: true, usage: 'binomgt(n, p, k) = P(X > k)', fn: (a) => { const [n, p] = binArgs(a); return binomRange(n, p, Math.floor(num(a[2], 'k')) + 1, n); } });
-def('binombetween', { min: 4, max: 4, prob: true, usage: 'binombetween(n, p, a, b) = P(a ≤ X ≤ b)', fn: (a) => { const [n, p] = binArgs(a); return binomRange(n, p, num(a[2], 'a'), num(a[3], 'b')); } });
+def('binombetween', { min: 4, max: 4, prob: true, usage: 'binombetween(n, p, a, b) = P(a ≤ X ≤ b)', fn: (a) => { const [n, p] = binArgs(a); return binomRange(n, p, ...orderedBounds(a, 2)); } });
 def('binommean', { min: 2, max: 2, usage: 'binommean(n, p) = np', fn: (a) => { const [n, p] = binArgs(a); return tidy(n * p); } });
 def('binomvar', { min: 2, max: 2, usage: 'binomvar(n, p) = np(1−p)', fn: (a) => { const [n, p] = binArgs(a); return tidy(n * p * (1 - p)); } });
 def('binomsd', { min: 2, max: 2, usage: 'binomsd(n, p) = √(np(1−p))', fn: (a) => { const [n, p] = binArgs(a); return tidy(Math.sqrt(n * p * (1 - p))); } });
@@ -527,36 +593,75 @@ def(['sep', 'se_p'], {
 });
 
 // ---------- algebra helpers ----------
+function financeGrowth(principal: number, exponent: number): number {
+  const factor = Math.exp(exponent);
+  const balance = Number.isFinite(factor) && factor >= 2 ** -1022
+    ? principal * factor
+    : Math.sign(principal) * Math.exp(Math.log(Math.abs(principal)) + exponent);
+  return finiteLinear(balance, 'The balance');
+}
+
 def('compound', {
   min: 4, max: 4, usage: 'compound(P, r, n, t) = P(1 + r/n)^(nt)', fn: (a) => {
     const [P, r, n, t] = a.map((v, k) => num(v, ['P', 'r', 'n', 't'][k]));
+    if (![P, r, n, t].every(Number.isFinite)) fail('Compound interest needs finite inputs');
     pos(n, 'n (compounds per year)');
-    return P * Math.pow(1 + r / n, n * t);
+    const rate = r / n;
+    if (rate < -1) fail('The rate per compounding period must be at least -100%');
+    if (P === 0 || t === 0 || r === 0) return P;
+    const logRate = rate === Infinity ? Math.log(r) - Math.log(n) : Math.log1p(rate);
+    const periods = n * t;
+    const growth = rate === 0 ? r * t
+      : Number.isFinite(periods) && periods !== 0 ? periods * logRate
+      : (n * logRate) * t;
+    return financeGrowth(P, growth);
   },
 });
 def('continuous', {
   min: 3, max: 3, usage: 'continuous(P, r, t) = Pe^(rt)', fn: (a) => {
     const [P, r, t] = a.map((v, k) => num(v, ['P', 'r', 't'][k]));
-    return P * Math.exp(r * t);
+    if (![P, r, t].every(Number.isFinite)) fail('Continuous interest needs finite inputs');
+    return P === 0 ? P : financeGrowth(P, r * t);
   },
 });
 def('quad', {
   min: 3, max: 3, usage: 'quad(a, b, c) solves ax² + bx + c = 0', fn: (a, env) => {
     const [qa, qb, qc] = a.map((v, k) => num(v, ['a', 'b', 'c'][k]));
+    if (![qa, qb, qc].every(Number.isFinite)) fail('Every coefficient must be a finite number');
     if (qa === 0) {
       if (qb === 0) fail('Not an equation in x (a and b are both 0)');
       return tidy(-qc / qb);
     }
-    const d = qb * qb - 4 * qa * qc;
-    if (d < 0) {
-      if (!env.settings.complex) fail(`No real roots (discriminant ${tidy(d, qb * qb + Math.abs(4 * qa * qc))} < 0). Turn on Complex mode for complex roots`);
-      const re = tidy(-qb / (2 * qa)), im = tidy(Math.sqrt(-d) / (2 * Math.abs(qa)));
+    // In units of the larger discriminant term, even when squaring b or multiplying a and c would overflow.
+    const productRoot = Math.sqrt(Math.abs(qa)) * Math.sqrt(Math.abs(qc));
+    const scale = Math.max(Math.abs(qb), productRoot);
+    if (scale === 0) return 0;
+    const h = (qb / scale) / 2;
+    const g = productRoot / scale;
+    const opposite = (qa < 0) !== (qc < 0);
+    const halfSquare = (qb / 2) ** 2, ac = qa * qc;
+    const raw = halfSquare - ac;
+    const rawSafe = Number.isFinite(raw) && Math.abs(raw) >= 2 ** -1022;
+    const d = opposite ? h * h + g * g : (Math.abs(h) - g) * (Math.abs(h) + g);
+    // On ordinary inputs direct subtraction avoids the rounding introduced by the square roots of a and c.
+    const exactZero = halfSquare === ac && halfSquare >= 2 ** -1022 && Number.isFinite(halfSquare);
+    const mid = Math.abs(qb) >= 2 ** -1021 ? (-qb / 2) / qa : (-qb / qa) / 2;
+    if (exactZero || (!rawSafe && d === 0)) return tidy(mid);
+    const negative = rawSafe ? raw < 0 : d < 0;
+    const sd = rawSafe ? Math.sqrt(Math.abs(raw)) / scale : Math.sqrt(Math.abs(d));
+    if (negative) {
+      if (!env.settings.complex) {
+        const shown = rawSafe && Number.isFinite(4 * raw) ? ` ${tidy(4 * raw)}` : '';
+        fail(`No real roots (discriminant${shown} < 0). Turn on Complex mode for complex roots`);
+      }
+      const re = tidy(mid), im = tidy((scale * sd) / Math.abs(qa));
       return list([complex(re, -im), complex(re, im)]);
     }
-    if (d === 0) return tidy(-qb / (2 * qa));
-    // Stable form avoids cancellation when b² ≫ 4ac.
-    const q = -0.5 * (qb + Math.sign(qb || 1) * Math.sqrt(d));
-    const r1 = q / qa, r2 = qc / q;
+    // Use c/q for the small root to avoid subtracting two nearly equal terms.
+    const factor = -(h + Math.sign(qb || 1) * sd);
+    const q = scale * factor;
+    const r1 = Number.isFinite(q) && Math.abs(q) >= 2 ** -1022 ? q / qa : (scale / qa) * factor;
+    const r2 = Number.isFinite(q) && Math.abs(q) >= 2 ** -1022 ? qc / q : (qc / scale) / factor;
     return list([tidy(Math.min(r1, r2)), tidy(Math.max(r1, r2))]);
   },
 });
@@ -630,7 +735,7 @@ def('solve', {
         const r = secant(F, g);
         if (r !== null) {
           env.note(`Started from ${v} = ${shortNumber(g)}, so this is one solution near it`);
-          return tidy(r, 1); // The search stops at 1e-14, so a smaller answer is its own noise.
+          return tidy(r);
         }
       }
       const roots = scanRoots(F, -100, 100);
@@ -645,16 +750,18 @@ def('solve', {
 function secant(F: (x: number) => number, x0: number): number | null {
   let a = x0, b = x0 + 1e-4 * Math.max(1, Math.abs(x0));
   let fa = F(a), fb = F(b);
+  const residual = Math.max(Math.abs(fa), Math.abs(fb));
+  if (fa === 0) return a;
   for (let k = 0; k < 100; k++) {
     if (!Number.isFinite(fa) || !Number.isFinite(fb)) return null;
     if (fb === 0) return b;
     const d = fb - fa;
     if (d === 0) break;
-    const c = b - (fb * (b - a)) / d;
+    const c = b - (fb / d) * (b - a);
     a = b; fa = fb; b = c; fb = F(b);
     if (Math.abs(b - a) < 1e-14 * Math.max(1, Math.abs(b))) break;
   }
-  return Number.isFinite(fb) && Math.abs(fb) < 1e-9 ? b : null;
+  return Number.isFinite(fb) && Math.abs(fb) <= 1e-12 * residual ? b : null;
 }
 
 function bisect(F: (x: number) => number, lo: number, hi: number, flo = F(lo)): number {
@@ -672,7 +779,8 @@ function bisect(F: (x: number) => number, lo: number, hi: number, flo = F(lo)): 
  * sign change, so it's found as the zero of the slope, good to about 10 digits.
  */
 function touchRoot(F: (x: number) => number, a: number, m: number, b: number, fa: number, fm: number, fb: number): number | null {
-  if (!(fa * fm > 0 && fm * fb > 0)) return null;
+  if (!(Number.isFinite(fa) && Number.isFinite(fm) && Number.isFinite(fb))
+    || fm === 0 || Math.sign(fa) !== Math.sign(fm) || Math.sign(fm) !== Math.sign(fb)) return null;
   const A = Math.abs(fa), M = Math.abs(fm), B = Math.abs(fb);
   const bend = A - 2 * M + B;
   if (M > A || M >= B || bend <= 0) return null;
@@ -680,9 +788,10 @@ function touchRoot(F: (x: number) => number, a: number, m: number, b: number, fa
   const d = Math.min(1e-5 * Math.max(1, Math.abs(m)), (b - a) / 8);
   const slope = (x: number) => F(x + d) - F(x - d);
   const sa = slope(a);
-  if (!(sa * slope(b) < 0)) return null;
+  const sb = slope(b);
+  if (!sa || !sb || Math.sign(sa) === Math.sign(sb)) return null;
   const x = bisect(slope, a, b, sa);
-  const close = 1e-10 * Math.max(1, A, B);
+  const close = 1e-10 * Math.max(A, B);
   const rounded = Number(x.toPrecision(10));
   if (Math.abs(F(rounded)) <= close) return rounded;
   return Math.abs(F(x)) <= close ? x : null;
@@ -697,10 +806,10 @@ function scanRoots(F: (x: number) => number, lo: number, hi: number, touching = 
   for (let k = 1; k <= steps; k++) {
     const x1 = k === steps ? hi : lo + k * h, f1 = F(x1);
     if (f0 === 0) out.push(x0);
-    else if (Number.isFinite(f0) && Number.isFinite(f1) && f0 * f1 < 0) {
+    else if (Number.isFinite(f0) && Number.isFinite(f1) && f1 !== 0 && Math.sign(f0) !== Math.sign(f1)) {
       const r = bisect(F, x0, x1, f0);
       // A sign change across a pole (like 1/x at 0) is not a root.
-      if (Math.abs(F(r)) < 1e-6 * Math.max(1, Math.abs(f0), Math.abs(f1))) out.push(r);
+      if (Math.abs(F(r)) < 1e-6 * Math.max(Math.abs(f0), Math.abs(f1))) out.push(r);
     }
     if (touching && k >= 2) {
       const r = touchRoot(F, x0 - h, x0, x1, before, f0, f1);
@@ -710,7 +819,7 @@ function scanRoots(F: (x: number) => number, lo: number, hi: number, touching = 
     x0 = x1; f0 = f1;
   }
   if (f0 === 0) out.push(x0);
-  const roots = [...new Set(out.map((r) => tidy(Number(r.toPrecision(13)), 1)))];
+  const roots = [...new Set(out.map((r) => Number(r.toPrecision(13))))];
   if (!touching) return roots;
   return roots.sort((a, b) => a - b).filter((r, k, all) => k === 0 || r - all[k - 1] > 1e-9 * Math.max(1, Math.abs(r)));
 }
@@ -756,6 +865,21 @@ function derivative(order: 1 | 2): Builtin {
 }
 def('deriv', derivative(1));
 def('deriv2', derivative(2));
+/** Give the quadrature a sample interval next to a literal shift, where a narrow peak can hide. */
+function integralBreaks(node: Node, variable: string): number[] {
+  const found = new Set<number>();
+  const visit = (n: Node): void => {
+    if (found.size >= 8) return;
+    if (n.k === 'bin' && (n.op === '-' || n.op === '+') && n.a.k === 'id' && n.a.name === variable) {
+      const shift = n.b.k === 'num' ? n.b.v : n.b.k === 'un' && n.b.a.k === 'num' ? -n.b.a.v : NaN;
+      if (Number.isFinite(shift)) found.add(n.op === '-' ? shift : -shift);
+    }
+    children(n).forEach(visit);
+  };
+  visit(node);
+  return [...found];
+}
+
 def('integral', {
   min: 4, max: 4, binds: true, usage: 'integral(expression, x, a, b), with -inf or inf allowed as bounds',
   lazy: (args, locals, env, compile) => {
@@ -763,12 +887,13 @@ def('integral', {
     const body = compile(args[0], [...locals, v]);
     const lo = compile(args[2], locals);
     const hi = compile(args[3], locals);
+    const breaks = integralBreaks(args[0], v);
     const degNote = env.settings.deg && usesTrig(args[0]);
     return (s) => {
       if (degNote) env.note(DEG_CALCULUS_NOTE);
       const F = numberFn(body, s), a = num(lo(s), 'Lower bound'), b = num(hi(s), 'Upper bound');
       let big = 0;
-      const { value, err } = integrate((x) => { const y = F(x); big = Math.max(big, Math.abs(y)); return y; }, a, b);
+      const { value, err } = integrate((x) => { const y = F(x); big = Math.max(big, Math.abs(y)); return y; }, a, b, breaks);
       const rel = err / Math.max(1e-300, Math.abs(value));
       if (rel > 1e-9) env.note(`Accurate to about ${Math.max(1, Math.floor(-Math.log10(rel)))} significant digits`);
       return tidy(value, big * (Number.isFinite(b - a) ? Math.abs(b - a) : 1));
@@ -831,7 +956,10 @@ export const RIEMANN_RULES = { left: 0, mid: 0.5, right: 1 } as const;
 export type RiemannRule = keyof typeof RIEMANN_RULES;
 const RULE_NAMES: Record<string, RiemannRule> = { left: 'left', mid: 'mid', middle: 'mid', midpoint: 'mid', right: 'right' };
 /** The rule a riemann call's fifth input names, or null when it names none. */
-export const riemannRule = (s: string): RiemannRule | null => RULE_NAMES[s.trim().toLowerCase()] ?? null;
+export function riemannRule(s: string): RiemannRule | null {
+  const name = s.trim().toLowerCase();
+  return Object.hasOwn(RULE_NAMES, name) ? RULE_NAMES[name] : null;
+}
 
 def('riemann', {
   min: 4, max: 5, usage: 'riemann(f, a, b, n), or with "left", "right" or "mid" (the default) last',
@@ -877,11 +1005,13 @@ function seriesArgs(args: Node[], locals: string[], compile: Compile, fn: string
 function seriesLoop(s: Value[], body: Fn, from: Fn, to: Fn, each: (v: Value) => void): void {
   const a = num(from(s), 'Start'), b = num(to(s), 'End');
   if (!isWhole(a) || !isWhole(b)) fail('Start and end must be whole numbers');
-  if (b - a > 1e6) fail('That is more than a million terms');
+  const count = b - a + 1;
+  if (count > 1e6) fail('That is more than a million terms');
+  if (count > 1 && (!Number.isSafeInteger(a) || !Number.isSafeInteger(b))) fail('Start and end must be within the safe integer range');
   const sc = s.slice();
   const slot = s.length;
-  for (let k = a; k <= b; k++) {
-    sc[slot] = k;
+  for (let i = 0; i < count; i++) {
+    sc[slot] = a + i;
     const v = body(sc);
     charge(typeof v === 'object' && v.t === 'list' ? v.items.length : 0);
     each(v);
@@ -974,61 +1104,18 @@ def('identity', {
     return matrix(identity(n));
   },
 });
-def('rref', {
-  min: 1, max: 1, fn: (a) => {
-    const m = mat(a[0]).map((r) => r.slice());
-    const rows = m.length, cols = m[0].length;
-    // "Zero" is relative to the matrix's own entries: a fixed 1e-12 left [[1e-13, 2e-13], [3e-13, 4e-13]] unreduced.
-    const tol = PIVOT_TOL * Math.max(1e-300, maxOf(m.flat().map(Math.abs)));
-    // What each entry's size would be with no cancellation, for telling noise from a tiny true entry.
-    const size = m.map((r) => r.map(Math.abs));
-    let lead = 0, rank = 0;
-    for (let r = 0; r < rows && lead < cols; r++) {
-      // The largest entry in the column is the pivot (partial pivoting), which keeps rounding error small.
-      let i = -1;
-      for (; lead < cols; lead++) {
-        let best = r;
-        for (let k = r + 1; k < rows; k++) if (Math.abs(m[k][lead]) > Math.abs(m[best][lead])) best = k;
-        if (Math.abs(m[best][lead]) > tol) {
-          i = best;
-          break;
-        }
-      }
-      if (i < 0) break;
-      [m[i], m[r]] = [m[r], m[i]];
-      [size[i], size[r]] = [size[r], size[i]];
-      chargeWork(2 * rows * cols);
-      const lv = m[r][lead];
-      m[r] = m[r].map((x) => x / lv);
-      size[r] = size[r].map((x) => x / Math.abs(lv));
-      for (let k = 0; k < rows; k++) {
-        if (k === r) continue;
-        const f = m[k][lead];
-        m[k] = m[k].map((x, j) => x - f * m[r][j]);
-        size[k] = size[k].map((x, j) => x + Math.abs(f) * size[r][j]);
-      }
-      lead++;
-      rank++;
-    }
-    // Rows past the rank hold what the pivot search already called zero.
-    return matrix(m.map((x, i) => x.map((y, j) => tidy(y, i < rank ? size[i][j] : tol * 1e14) || 0)));
-  },
-});
+def('rref', { min: 1, max: 1, fn: (a) => matrix(matRref(mat(a[0]))) });
 def('linsolve', {
-  min: 2, max: 2, usage: 'linsolve(A, B) solves AX = B as A⁻¹B', fn: (a) => {
+  min: 2, max: 2, usage: 'linsolve(A, B) solves AX = B', fn: (a) => {
     const A = mat(a[0], 'A');
-    const inv = matInverse(A);
-    if (!inv) failEdge(SOLVE_SINGULAR);
+    if (A.some((r) => r.length !== A.length)) fail('linsolve needs a square matrix for A');
     const b = a[1];
-    const rows = (n: number) => { if (n !== A.length) fail(`B needs one row for each of A's ${A.length} rows, got ${n}`); };
-    if (typeof b === 'object' && (b.t === 'vector' || b.t === 'list')) {
-      const bs = vec(b);
-      rows(bs.length);
-      return vector(matMulTidy(inv, bs.map((x) => [x])).map((r) => r[0]));
-    }
-    const B = mat(b, 'B');
-    rows(B.length);
-    return matrix(matMulTidy(inv, B));
+    const isColumn = typeof b === 'object' && (b.t === 'vector' || b.t === 'list');
+    const B = isColumn ? vec(b).map((x) => [x]) : mat(b, 'B');
+    if (B.length !== A.length) fail(`B needs one row for each of A's ${A.length} rows, got ${B.length}`);
+    const solution = matSolve(A, B);
+    if (!solution) failEdge(SOLVE_SINGULAR);
+    return isColumn ? vector(solution.map((r) => r[0])) : matrix(solution);
   },
 });
 def('vec', { min: 2, max: 3, usage: 'vec(x, y) or vec(x, y, z)', fn: (a) => vector(a.map((v) => num(v, 'Component'))) });
@@ -1036,35 +1123,44 @@ def('dot', {
   min: 2, max: 2, fn: (a) => {
     const u = vec(a[0], 'u'), v = vec(a[1], 'v');
     if (u.length !== v.length) fail(`Vectors have different sizes (${u.length} and ${v.length})`);
-    return tidy(u.reduce((s, x, k) => s + x * v[k], 0), u.reduce((s, x, k) => s + Math.abs(x * v[k]), 0));
+    return finiteLinear(dotProduct(u.length, (i) => u[i], (i) => v[i]), 'The dot product');
   },
 });
 def('cross', {
   min: 2, max: 2, fn: (a) => {
     const u = vec(a[0], 'u'), v = vec(a[1], 'v');
     if (u.length !== 3 || v.length !== 3) fail('cross needs two 3D vectors');
-    const minor = (p: number, q: number, r: number, t: number) => tidy(p * q - r * t, Math.abs(p * q) + Math.abs(r * t));
+    const minor = (p: number, q: number, r: number, t: number) =>
+      finiteLinear(dotProduct(2, (i) => i === 0 ? p : -r, (i) => i === 0 ? q : t), 'A cross product component');
     return vector([minor(u[1], v[2], u[2], v[1]), minor(u[2], v[0], u[0], v[2]), minor(u[0], v[1], u[1], v[0])]);
   },
 });
-def('mag', { min: 1, max: 1, fn: (a) => tidy(hypotOf(vec(a[0]))) });
+def('mag', { min: 1, max: 1, fn: (a) => tidy(finiteLinear(hypotOf(vec(a[0])), 'The vector magnitude')) });
 def('unit', {
   min: 1, max: 1, fn: (a) => {
     const u = vec(a[0]);
-    const m = hypotOf(u);
-    if (m === 0) fail('The zero vector has no direction');
-    return vector(u.map((x) => tidy(x / m)));
+    const scale = maxOf(u.map(Math.abs));
+    if (scale === 0) fail('The zero vector has no direction');
+    if (!Number.isFinite(scale)) fail('A unit vector needs finite components');
+    const scaled = u.map((x) => x / scale);
+    const length = hypotOf(scaled);
+    return vector(scaled.map((x) => tidy(x / length)));
   },
 });
 def('angle', {
   min: 2, max: 2, usage: 'angle(u, v): angle between two vectors', fn: (a, env) => {
     const u = vec(a[0], 'u'), v = vec(a[1], 'v');
     if (u.length !== v.length) fail(`angle needs two vectors of the same size, got ${u.length} and ${v.length} entries`);
-    const nu = hypotOf(u), nv = hypotOf(v);
-    if (nu === 0 || nv === 0) fail('A zero vector has no direction, so it makes no angle');
-    // Kahan's 2·atan2(|û − v̂|, |û + v̂|) on the unit vectors: u·v of [1e200, 0] with itself overflows, and acos loses
-    // small angles to rounding.
-    const hu = u.map((x) => x / nu), hv = v.map((x) => x / nv);
+    const normalized = (xs: number[]) => {
+      const scale = maxOf(xs.map(Math.abs));
+      if (scale === 0) fail('A zero vector has no direction, so it makes no angle');
+      if (!Number.isFinite(scale)) fail('An angle needs finite vector components');
+      const scaled = xs.map((x) => x / scale);
+      const length = hypotOf(scaled);
+      return scaled.map((x) => x / length);
+    };
+    // Kahan's 2·atan2(|û − v̂|, |û + v̂|) on the unit vectors. Scale first so their lengths fit in a double.
+    const hu = normalized(u), hv = normalized(v);
     const r = 2 * Math.atan2(hypotOf(hu.map((x, k) => x - hv[k])), hypotOf(hu.map((x, k) => x + hv[k])));
     return tidy(env.fromRad(r));
   },
@@ -1099,19 +1195,53 @@ def('vertices', {
 });
 
 // ---------- trig ----------
-function trig(f: (r: number) => number, name: string, undefinedWhen?: (r: number) => boolean): Builtin {
-  return one((x, env) => {
+function trig(
+  f: (r: number) => number,
+  name: string,
+  undefinedWhen?: (r: number) => boolean,
+  complexFn?: (re: number, im: number) => Value,
+): Builtin {
+  const real = one((x, env) => {
     const r = env.toRad(x);
     env.angleNote();
     if (undefinedWhen && undefinedWhen(r)) fail(`${name}(${x}${env.settings.deg ? '°' : ''}) is undefined`);
     return snapTrig(f(r));
   }, name);
+  if (!complexFn) return real;
+  const value = (v: Value, env: Env): Value => {
+    if (env.settings.complex && typeof v === 'object') {
+      if (v.t === 'complex') {
+        env.angleNote();
+        return complexFn(env.toRad(v.re), env.settings.deg ? v.im * (Math.PI / 180) : v.im);
+      }
+      if (v.t === 'list') return list(v.items.map((x) => value(x, env)));
+    }
+    return real.fn!([v], env);
+  };
+  return { ...real, fn: (a, env) => value(a[0], env) };
 }
 const cosZero = (r: number) => Math.abs(snapTrig(Math.cos(r))) === 0;
 const sinZero = (r: number) => Math.abs(snapTrig(Math.sin(r))) === 0;
-def('sin', trig(Math.sin, 'sin'));
-def('cos', trig(Math.cos, 'cos'));
-def('tan', trig((r) => Math.sin(r) / Math.cos(r), 'tan', cosZero));
+// For large imaginary parts, a small multiplier can keep the product finite after cosh or sinh overflows.
+function trigHyperbolic(factor: number, x: number, odd: boolean): number {
+  if (factor === 0) return 0;
+  if (Math.abs(x) < 710) return factor * (odd ? Math.sinh(x) : Math.cosh(x));
+  const magnitude = Math.exp(Math.log(Math.abs(factor)) + Math.abs(x) - Math.LN2);
+  return magnitude * Math.sign(factor) * (odd ? Math.sign(x) : 1);
+}
+def('sin', trig(Math.sin, 'sin', undefined, (a, b) =>
+  complex(trigHyperbolic(Math.sin(a), b, false), trigHyperbolic(Math.cos(a), b, true))));
+def('cos', trig(Math.cos, 'cos', undefined, (a, b) =>
+  complex(trigHyperbolic(Math.cos(a), b, false), trigHyperbolic(-Math.sin(a), b, true))));
+def('tan', trig((r) => Math.sin(r) / Math.cos(r), 'tan', cosZero, (a, b) => {
+  const sin = Math.sin(a), cos = Math.cos(a);
+  if (Math.abs(b) > 20) return complex(4 * sin * cos * Math.exp(-2 * Math.abs(b)), Math.sign(b));
+  const sh = Math.sinh(b);
+  const scale = Math.max(Math.abs(cos), Math.abs(sh));
+  const c = cos / scale, h = sh / scale;
+  const d = c * c + h * h;
+  return complex((sin * c / d) / scale, (Math.cosh(b) * h / d) / scale);
+}));
 def('sec', trig((r) => 1 / Math.cos(r), 'sec', cosZero));
 def('csc', trig((r) => 1 / Math.sin(r), 'csc', sinZero));
 def('cot', trig((r) => Math.cos(r) / Math.sin(r), 'cot', sinZero));

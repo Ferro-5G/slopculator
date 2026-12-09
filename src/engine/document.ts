@@ -1,11 +1,11 @@
 import { errorSpan, lineWarnings, type LineWarning, type Span } from './diagnostics';
-import { BudgetError, CalcError, EdgeError, OrderError, OverflowError, charge, drawDeadline, errorText, isDrawing, quietSample, varErrorText, withLineBudget, withSheetBudget } from './errors';
+import { BudgetError, CalcError, EdgeError, FunctionCallError, MAX_EXPR_LENGTH, OrderError, OverflowError, charge, drawDeadline, errorText, isDrawing, quietSample, varErrorText, withLineBudget, withSheetBudget } from './errors';
 import { isHeading, parse, parseSpanned, type Node, type RelOp, type Spanned } from './parser';
 import { isIdentifier } from './lexer';
-import { Env, RESERVED, SETTINGS, compile, settingsKey, type Fn, type Settings } from './evaluator';
+import { Env, RESERVED, SETTINGS, compile, settingsKey, type Fn, type FuncDef, type Settings } from './evaluator';
 import { callsValue } from './resolve';
 import { BUILTINS, CONSTANTS, readsAsValue, soleUnknown } from './builtins';
-import { normBetween, binomRange, ridders } from './numeric';
+import { normBetween, scaledDifference, binomRange, ridders } from './numeric';
 import { type Value, type NormalDist, type BinomDist, isDist, num, tidy, weightedTotal } from './values';
 import { PreciseState, sameShape, toValue, type Precise } from './precise';
 import { children, isGraphVar, lettersOf, namesIn } from './ast';
@@ -46,14 +46,14 @@ export function cleanSettings(raw: unknown): Required<Settings> {
   const set = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
   const out = {} as Required<Settings>;
   for (const name of Object.keys(SETTINGS) as (keyof Settings)[]) {
-    const v = set[name];
+    const v = Object.hasOwn(set, name) ? set[name] : undefined;
     out[name] = typeof v === 'boolean' ? v : SETTINGS[name].fallback;
   }
   return out;
 }
 
 export const MAX_SHEET_ROWS = 500;
-export const MAX_EXPR_LENGTH = 20_000;
+export { MAX_EXPR_LENGTH };
 export const MAX_TABLE_COLS = 32;
 export const MAX_TABLE_ROWS = 1000;
 export const MAX_TABLE_CELLS = 5000;
@@ -65,11 +65,15 @@ export const MAX_TABLE_CELLS = 5000;
  */
 export function cleanRow(raw: unknown): RowInput | null {
   if (!isRecord(raw)) return null;
-  const id = typeof raw.id === 'string' ? raw.id.slice(0, 128) : '';
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.slice(0, 128) : '';
   const hidden = raw.hidden === true ? { hidden: true } : {};
   if (raw.kind === 'table') {
     if (!Array.isArray(raw.columns)) return null;
-    const rawCols = raw.columns.filter(isRecord).slice(0, MAX_TABLE_COLS);
+    const rawCols = [];
+    for (const column of raw.columns) {
+      if (isRecord(column)) rawCols.push(column);
+      if (rawCols.length === MAX_TABLE_COLS) break;
+    }
     const maxCellsPerCol = Math.min(MAX_TABLE_ROWS, Math.max(1, Math.floor(MAX_TABLE_CELLS / Math.max(1, rawCols.length))));
     const columns = rawCols.map((c) => ({
       header: typeof c.header === 'string' ? c.header.slice(0, MAX_EXPR_LENGTH) : '',
@@ -85,7 +89,8 @@ export function cleanRow(raw: unknown): RowInput | null {
   if (isRecord(d) && typeof d.cdf === 'boolean') {
     row.dist = { cdf: d.cdf, min: typeof d.min === 'string' ? d.min.slice(0, 256) : '-inf', max: typeof d.max === 'string' ? d.max.slice(0, 256) : '' };
   }
-  if (isRecord(s) && isFiniteNum(s.min) && isFiniteNum(s.max) && isFiniteNum(s.step) && s.min < s.max && s.step > 0) {
+  if (isRecord(s) && isFiniteNum(s.min) && isFiniteNum(s.max) && isFiniteNum(s.step) && s.min < s.max && s.step > 0 && Number.isFinite((s.max - s.min) / s.step)
+    && s.min + s.step > s.min && s.max - s.step < s.max) {
     row.slider = { min: s.min, max: s.max, step: s.step };
   }
   return row;
@@ -196,8 +201,10 @@ function isLiteral(n: Node): number | null {
   return null;
 }
 
-function freeXY(n: Node, env: Env, bound: Set<string>, seen = new Set<string>()): { x: boolean; y: boolean } {
+function freeXY(n: Node, env: Env, bound: Set<string>): { x: boolean; y: boolean } {
   const out = { x: false, y: false };
+  const seen = new Set<string>();
+  const functions: FuncDef[] = [];
   const visit = (m: Node, b: Set<string>): void => {
     switch (m.k) {
       case 'id': {
@@ -231,9 +238,7 @@ function freeXY(n: Node, env: Env, bound: Set<string>, seen = new Set<string>())
         const f = valueCall ? undefined : env.funcDef(m.name);
         if (f && !seen.has(m.name)) {
           seen.add(m.name);
-          const r = freeXY(f.body, env, new Set(f.params), seen);
-          out.x ||= r.x;
-          out.y ||= r.y;
+          functions.push(f);
         }
         // A field after a dot (A.h) is no name of the sheet's.
         if (!f && !(m.name in BUILTINS) && !env.hasVar(m.name) && !(m.dot && m.args.length === 1)) visit({ k: 'id', name: m.name, pos: 0 }, b);
@@ -243,6 +248,10 @@ function freeXY(n: Node, env: Env, bound: Set<string>, seen = new Set<string>())
     }
   };
   visit(n, bound);
+  while (functions.length) {
+    const f = functions.pop()!;
+    visit(f.body, new Set(f.params));
+  }
   return out;
 }
 
@@ -496,9 +505,7 @@ function evaluateSheet(rows: RowInput[], settings: Settings, after?: (env: Env, 
     for (const col of row.columns) {
       const h = col.header.trim();
       if (!names.includes(h) || dup(h)) continue;
-      const cells = trimCells(col.cells);
-      const node: Node = { k: 'list', items: cells.map((c) => (c.trim() ? safeParse(c) : { k: 'num', v: NaN })) };
-      env.defineVar({ name: h, node, row: i });
+      env.defineVar({ name: h, node: parsedColumn(col.cells), row: i });
     }
   });
 
@@ -574,20 +581,19 @@ function evaluateSheet(rows: RowInput[], settings: Settings, after?: (env: Env, 
 function varsReached(nodes: Node[], env: Env): Set<string> {
   const out = new Set<string>();
   const seen = new Set<string>();
-  const visit = (n: Node): void => {
-    for (const name of namesIn(n)) {
-      if (seen.has(name)) continue;
-      seen.add(name);
-      const v = env.varDef(name);
-      const f = env.funcDef(name);
-      if (v) {
-        out.add(name);
-        if (v.node) visit(v.node);
-      } else if (f) visit(f.body);
-      else for (const ch of lettersOf(name) ?? []) visit({ k: 'id', name: ch, pos: 0 });
+  const pending = nodes.flatMap(namesIn).reverse();
+  while (pending.length) {
+    const name = pending.pop()!;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const v = env.varDef(name);
+    const f = env.funcDef(name);
+    const reads = v ? (v.node ? namesIn(v.node) : []) : f ? namesIn(f.body) : lettersOf(name) ?? [];
+    if (v) out.add(name);
+    for (let i = reads.length - 1; i >= 0; i--) {
+      pending.push(reads[i]);
     }
-  };
-  nodes.forEach(visit);
+  }
   return out;
 }
 
@@ -598,23 +604,27 @@ function tableColumn(rows: RowInput[], index: number, name: string): Node | null
     const row = rows[i];
     if (row.kind !== 'table') continue;
     const col = row.columns.find((c) => c.header.trim() === name);
-    if (col) return { k: 'list', items: trimCells(col.cells).map((c) => (c.trim() ? safeParse(c) : { k: 'num', v: NaN })) };
+    if (col) return parsedColumn(col.cells);
   }
   return null;
 }
 
-function safeParse(src: string): Node {
-  try {
-    return parse(src);
-  } catch {
-    return { k: 'num', v: NaN };
-  }
-}
+type ColumnNode = Extract<Node, { k: 'list' }>;
+const parsedColumns = new WeakMap<string[], { source: string[]; node: ColumnNode }>();
 
-function trimCells(cells: string[]): string[] {
+function parsedColumn(cells: string[]): ColumnNode {
+  const cached = parsedColumns.get(cells);
+  if (cached?.source.length === cells.length && cells.every((cell, i) => cell === cached.source[i])) return cached.node;
   let end = cells.length;
   while (end > 0 && !cells[end - 1].trim()) end--;
-  return cells.slice(0, end);
+  const node: ColumnNode = { k: 'list', items: cells.slice(0, end).map((cell): Node => {
+    if (cell.trim()) {
+      try { return parse(cell); } catch { /* A blank or invalid cell has no numeric value. */ }
+    }
+    return { k: 'num', v: NaN };
+  }) };
+  parsedColumns.set(cells, { source: cells.slice(), node });
+  return node;
 }
 
 const EXACT_SHAPES = new Set(['list', 'point', 'vector', 'matrix', 'complex']);
@@ -628,6 +638,7 @@ function evalExprRow(p: Parsed, env: Env, res: RowResult, dup: (n: string) => bo
     res.defines = name;
     if (name in BUILTINS) env.note(`${name} replaces the built-in ${name} in this session`);
     if (params.length === 1 && params[0] === 'x') {
+      env.checkFunc(name);
       cachedGraph('F', prints.ofFunc(name), env, res, () => {
         res.graph.push({ type: 'fx', f: numericFn1(env.getFunc(name)) });
       });
@@ -670,6 +681,7 @@ function evalExprRow(p: Parsed, env: Env, res: RowResult, dup: (n: string) => bo
   const xy = freeXY(ast, env, new Set());
   if (xy.y) throw new CalcError('To graph in terms of y, write x = …');
   if (xy.x) {
+    env.checkCalls(ast, ['x']);
     cachedGraph('X', prints.of(ast, p.index), env, res, () => {
       res.graph.push({ type: 'fx', f: numericFn1(compile(ast, env, ['x'], p.index)) });
     });
@@ -733,7 +745,9 @@ function addValueGraph(res: RowResult, v: Value): void {
 function evalBound(src: string, env: Env, row: number, fallback: number): number {
   const t = src.trim();
   if (!t) return fallback;
-  return num(compile(parse(t), env, [], row)([]), 'Bound');
+  const bound = num(compile(parse(t), env, [], row)([]), 'Bound');
+  if (Number.isNaN(bound)) throw new CalcError('The bound is undefined');
+  return bound;
 }
 
 function evalDist(v: NormalDist | BinomDist, dist: DistState | undefined, env: Env, res: RowResult, row: number): void {
@@ -744,9 +758,9 @@ function evalDist(v: NormalDist | BinomDist, dist: DistState | undefined, env: E
     const lo = evalBound(dist.min, env, row, -Infinity);
     const hi = evalBound(dist.max, env, row, Infinity);
     if (lo > hi) throw new CalcError('Min is above max');
-    item.shade = [lo, hi];
-    if (v.t === 'normal') res.distProb = normBetween((lo - v.mu) / v.sigma, (hi - v.mu) / v.sigma);
+    if (v.t === 'normal') res.distProb = normBetween(scaledDifference(lo, v.mu, v.sigma), scaledDifference(hi, v.mu, v.sigma));
     else res.distProb = binomRange(v.n, v.p, lo, hi);
+    item.shade = [lo, hi];
   } catch (e) {
     res.distError = errorText(e);
   }
@@ -758,6 +772,7 @@ function evalRelation(ast: Extract<Node, { k: 'rel' }>, env: Env, res: RowResult
     res.truth = compile(ast, env, [], row)([]) === 1;
     return;
   }
+  env.checkCalls(ast, ['x', 'y']);
   cachedGraph('G', prints.of(ast, row), env, res, () => graphRelation(ast, env, res, row));
 }
 
@@ -815,9 +830,9 @@ function evalTable(row: Extract<RowInput, { kind: 'table' }>, env: Env, res: Row
         if (x === null) return null;
         try {
           const v = f([x]);
-          return typeof v === 'number' ? tidy(v, big) : null;
+          return isFiniteNum(v) ? tidy(v, big) : null;
         } catch (e) {
-          if (e instanceof BudgetError) throw e;
+          if (e instanceof BudgetError || e instanceof FunctionCallError) throw e;
           return null;
         }
       });
@@ -852,13 +867,12 @@ function evalTable(row: Extract<RowInput, { kind: 'table' }>, env: Env, res: Row
 }
 
 function evalCells(cells: string[], env: Env, row: number): (number | null)[] {
-  return trimCells(cells).map((c) => {
+  return parsedColumn(cells).items.map((node) => {
     charge(1);
-    const t = c.trim();
-    if (!t) return null;
+    if (node.k === 'num') return isFiniteNum(node.v) ? node.v : null;
     try {
-      const v = compile(parse(t), env, [], row)([]);
-      return typeof v === 'number' ? v : null;
+      const v = compile(node, env, [], row)([]);
+      return isFiniteNum(v) ? v : null;
     } catch (e) {
       if (e instanceof BudgetError) throw e;
       return null;

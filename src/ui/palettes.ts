@@ -1,4 +1,4 @@
-import { SWATCHES, swatchOver, type ColorPref, type LookPref, type SwatchBase, type WebTheme } from './appearance.ts';
+import { atLeast, swatchOver, type ColorPref, type LookPref, type SwatchBase, type WebTheme } from './appearance.ts';
 
 export type { LookPref } from './appearance.ts';
 
@@ -128,6 +128,7 @@ function contrastOf(base: Palette, light: boolean, accent: string): Palette {
     grid: light ? '#e0e0e0' : '#1f1f1f',
     gridMajor: light ? '#9a9a9a' : '#555555',
     axis: ink,
+    curves: base.curves.map((color) => atLeast(color, ground, 7)),
     glow: false,
   };
 }
@@ -193,7 +194,7 @@ const M_LIGHT: Palette = {
   axis: '#71717a',
   hatch: false,
   glow: false,
-  curves: ['#2563eb', '#e11d48', '#059669', '#7c3aed', '#0891b2', '#c26b00', '#db2777', '#18181b'],
+  curves: ['#2563eb', '#bf2346', '#08764a', '#7c3aed', '#006f83', '#935600', '#ad2d83', '#18181b'],
 };
 
 /** Neutral graphite: the same sheet with the lights off. */
@@ -244,7 +245,7 @@ const M_DARK: Palette = {
   grid: '#1c1c22',
   gridMajor: '#2a2a32',
   axis: '#8a8a96',
-  curves: ['#6ea8fe', '#fb7185', '#34d399', '#a78bfa', '#22d3ee', '#fbbf24', '#f472b6', '#fafafa'],
+  curves: ['#6ea8fe', '#fb7185', '#34d399', '#a78bfa', '#22d3ee', '#fbbf24', '#f3a4d7', '#fafafa'],
 };
 
 /** Dark on true black: only the page and bed go black; the keys keep dark fills, and enter stays filled. */
@@ -280,7 +281,7 @@ const M_OLED: Palette = {
     hero: { cap: '#2563eb', top: '#2563eb', ink: '#ffffff', edge: '#1d4fc4' },
     red: { cap: '#1c1c20', top: '#1c1c20', ink: '#ff8178' },
   },
-  graphBg: '#08080a',
+  graphBg: '#000000',
   grid: '#141418',
   gridMajor: '#24242b',
   axis: '#92929e',
@@ -323,9 +324,9 @@ export function paletteFor(_look: LookPref | undefined, theme: WebTheme, color: 
   return out;
 }
 
-export function swatchColors(_look: LookPref | undefined, color: ColorPref): { light: string; dark: string } {
-  if (color !== 'default') return SWATCHES[color];
-  return { light: MODERN.paper.accent2, dark: MODERN.ink.accent2 };
+export function paletteCurve(palette: Pick<Palette, 'curves'>, index: number): string {
+  const { curves } = palette;
+  return curves[((index % curves.length) + curves.length) % curves.length];
 }
 
 /** Which of a theme's curve colors each tab wears. Math blue, Stats green, Chance violet, Matrix amber, HVAC teal. */
@@ -338,4 +339,31 @@ export function tabHues(curves: readonly (string | null | undefined)[], dark: bo
   const picked = TAB_CURVES.map((i) => curves[i]);
   const distinct = picked.every((c) => !!c) && new Set(picked.map((c) => c!.toLowerCase())).size === TAB_CURVES.length;
   return distinct ? (picked as string[]) : dark ? TAB_DARK : TAB_LIGHT;
+}
+
+/** One tab's accent color, pushed until it clears 3:1 over a function key cap so it reads on every theme. */
+export function tabColorFor(p: Pick<Palette, 'curves' | 'dark' | 'caps'>, index: number): string {
+  return atLeast(tabHues(p.curves, p.dark)[index], p.caps.fn.cap, 3);
+}
+
+/** Analogous companion hex in the same family (+18 deg toward indigo/deeper cool tone so blue stays sapphire, never cyan-green). */
+export function analogousTint(hex: string, dark: boolean): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return hex;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const l = (max + min) / 2;
+  if (d < 0.04) return hex;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const rawH = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  const h = (((rawH * 60 + 360) % 360) + 18) % 360;
+  const nl = Math.max(0.28, Math.min(0.72, l + (dark ? 0.04 : -0.05)));
+  const ns = Math.min(0.95, s);
+  const c = (1 - Math.abs(2 * nl - 1)) * ns;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m0 = nl - c / 2;
+  const [rr, gg, bb] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  const ch = (v: number) => Math.max(0, Math.min(255, Math.round((v + m0) * 255)));
+  return `#${((ch(rr) << 16) | (ch(gg) << 8) | ch(bb)).toString(16).padStart(6, '0')}`;
 }

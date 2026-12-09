@@ -3,8 +3,14 @@ export interface Mark { x: number; y: number; kind: MarkKind; rowId?: string }
 export interface MarkCurve { f: (x: number) => number; rowId?: string }
 
 export function findMarks(curves: MarkCurve[], xs: number[], yr: number, yInt: boolean): Mark[] {
-  const out: Mark[] = [];
-  if (xs.length < 3) return out;
+  return markFinder(xs, yr, yInt)(curves);
+}
+
+/** Cache samples, extrema and intersections while the graph's sampling grid is unchanged. */
+export function markFinder(xs: number[], yr: number, yInt: boolean): (curves: MarkCurve[]) => Mark[] {
+  if (xs.length < 3) return () => [];
+  type CurveFn = MarkCurve['f'];
+  const sampled = new WeakMap<CurveFn, { y: number[]; marks: Mark[]; pairs: WeakMap<CurveFn, Mark[]> }>();
   const bisect = (g: (x: number) => number, a: number, b: number): number => {
     let ga = g(a);
     for (let k = 0; k < 60; k++) {
@@ -35,13 +41,15 @@ export function findMarks(curves: MarkCurve[], xs: number[], yr: number, yInt: b
     return rs;
   };
   const clean = (v: number) => (Math.abs(v) < yr * 1e-12 ? 0 : Number(v.toPrecision(12)));
-  const ys = curves.map((c) => xs.map(c.f));
-  curves.forEach((c, n) => {
-    const f = c.f, y = ys[n];
-    for (const r of roots(f, () => 1, y)) out.push({ x: clean(r), y: 0, kind: 'zero', rowId: c.rowId });
+  const forCurve = (f: CurveFn) => {
+    const cached = sampled.get(f);
+    if (cached) return cached;
+    const y = xs.map(f);
+    const marks: Mark[] = [];
+    for (const r of roots(f, () => 1, y)) marks.push({ x: clean(r), y: 0, kind: 'zero' });
     if (yInt && xs[0] < 0 && xs[xs.length - 1] > 0) {
       const y0 = f(0);
-      if (Number.isFinite(y0)) out.push({ x: 0, y: clean(y0), kind: 'y-int', rowId: c.rowId });
+      if (Number.isFinite(y0)) marks.push({ x: 0, y: clean(y0), kind: 'y-int' });
     }
     // Extrema: the slope changes sign between samples; refined with a golden-section search.
     for (let k = 1; k < xs.length - 1; k++) {
@@ -64,15 +72,33 @@ export function findMarks(curves: MarkCurve[], xs: number[], yr: number, yInt: b
         if (sgn * f(m1) < sgn * f(m2)) hi = m2; else lo = m1;
       }
       const x = (lo + hi) / 2, v = f(x);
-      if (Number.isFinite(v) && Math.abs(v - b) < yr) out.push({ x: clean(x), y: clean(v), kind: isMax ? 'max' : 'min', rowId: c.rowId });
+      if (Number.isFinite(v) && Math.abs(v - b) < yr) marks.push({ x: clean(x), y: clean(v), kind: isMax ? 'max' : 'min' });
     }
-    for (let m = n + 1; m < curves.length; m++) {
-      const g = curves[m].f, gy = ys[m];
-      const diff = (x: number) => f(x) - g(x);
-      for (const r of roots(diff, (x) => Math.abs(f(x)) + Math.abs(g(x)), xs.map((_, k) => y[k] - gy[k]))) out.push({ x: clean(r), y: clean(f(r)), kind: 'intersection', rowId: c.rowId });
-    }
-  });
-  return out;
+    const sample = { y, marks, pairs: new WeakMap<CurveFn, Mark[]>() };
+    sampled.set(f, sample);
+    return sample;
+  };
+  return (curves) => {
+    const out: Mark[] = [];
+    curves.forEach(({ f, rowId }, n) => {
+      const { y, marks, pairs } = forCurve(f);
+      const add = (m: Mark) => out.push({ ...m, rowId });
+      marks.forEach(add);
+      for (let m = n + 1; m < curves.length; m++) {
+        const g = curves[m].f;
+        let intersections = pairs.get(g);
+        if (intersections === undefined) {
+          const gy = forCurve(g).y;
+          const diff = (x: number) => f(x) - g(x);
+          intersections = roots(diff, (x) => Math.abs(f(x)) + Math.abs(g(x)), y.map((v, k) => v - gy[k]))
+            .map((r) => ({ x: clean(r), y: clean(f(r)), kind: 'intersection' }));
+          pairs.set(g, intersections);
+        }
+        intersections.forEach(add);
+      }
+    });
+    return out;
+  };
 }
 
 export function markText(m: Mark, num: (v: number) => string): string {

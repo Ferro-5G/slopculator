@@ -1,3 +1,4 @@
+import { CalcError } from '../src/engine/errors';
 // Property-based tests for the math engine: ball arithmetic containment, exact rational guardrails,
 // Hermes BigInt bit limits, cache equivalence across re-evaluations, and crash-free parsing.
 import { describe, expect, it } from 'vitest';
@@ -260,11 +261,14 @@ describe('parser and LaTeX fuzzing (parser.ts, latex.ts)', () => {
   const tokenSoup = fc.array(mathTokens, { minLength: 0, maxLength: 24 }).map((parts) => parts.join(''));
   const arbitraryInput = fc.oneof(tokenSoup, fc.string({ maxLength: 80 }));
 
-  it('fromLatex never throws on arbitrary strings', () => {
+  it('fromLatex returns text or a calculator diagnostic on arbitrary strings', () => {
     fc.assert(
       fc.property(arbitraryInput, (input) => {
-        const out = fromLatex(input);
-        expect(typeof out).toBe('string');
+        try {
+          expect(typeof fromLatex(input)).toBe('string');
+        } catch (error) {
+          expect(error).toBeInstanceOf(CalcError);
+        }
       }),
       { numRuns: 300 },
     );

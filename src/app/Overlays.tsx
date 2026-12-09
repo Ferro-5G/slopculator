@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { FileText, Plus, Sparkles, Trash2, Variable } from 'lucide-react';
+import { Copy, FileText, Pencil, Plus, Sparkles, Trash2, Variable } from 'lucide-react';
 import type { Settings } from '../engine/evaluator';
 import type { DisplayOpts } from '../engine/format';
 import type { ColorPref, ModePref, MotionPref } from '../ui/appearance';
@@ -9,12 +9,14 @@ import { clearHistoryWords, entryTime, groupByDay, searchHistory, type HistoryEn
 import { CHOICES, SWITCHES, titleCased, type ModePatch } from '../ui/modes';
 import { ROUND_MAX } from '../ui/rounding';
 import { PRIVACY, PRIVACY_INTRO, PRIVACY_UPDATED, privacyParts } from '../ui/privacy';
-import { findDefaults, findInsert, functionCatalog, searchFunctions, type FnEntry } from '../ui/search';
+import { findDefaults, findInsert, FUNCTION_REFERENCE_URL, functionCatalog, searchFunctions, type FnEntry } from '../ui/search';
 import { STARTERS, type Starter } from '../ui/starters';
 import { ACCENT_SWATCHES, resolveAppearance, type WebSavedSheet } from './store';
-import { cn, Button, Modal, SearchField, Segmented, Stepper, Switch } from './ui';
+import { cn, Button, Modal, SearchField, Segmented, shortcutLabel, Stepper, Switch } from './ui';
+import { shortcuts } from './shortcuts';
+import { ToastAnnouncement, type ToastState } from './Toast';
 
-export type ActiveOverlay = 'none' | 'find' | 'modes' | 'history' | 'save' | 'sheets' | 'privacy';
+export type ActiveOverlay = 'none' | 'find' | 'modes' | 'history' | 'save' | 'sheets' | 'privacy' | 'shortcuts';
 
 function SectionLabel({ children }: { children: string }) {
   return (
@@ -24,22 +26,27 @@ function SectionLabel({ children }: { children: string }) {
   );
 }
 
+function EmptyResults({ children }: { children: string }) {
+  return <p className="px-3 py-5 text-center text-[13px] text-[var(--muted-foreground)]">{children}</p>;
+}
+
 function SettingRow({
   title,
   sub,
   control,
 }: {
   title: string;
-  sub: string;
+  /** What the choice does, where the title and the control don't already say it. */
+  sub?: string;
   control: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-[var(--border)] px-3.5 py-2.5 last:border-b-0">
-      <div className="min-w-0">
-        <div className="text-[13.5px] font-medium text-[var(--foreground)]">{title}</div>
-        <div className="text-[11.5px] text-[var(--muted-foreground)]">{sub}</div>
+    <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2.5 last:border-b-0 max-[400px]:flex-wrap max-[400px]:gap-y-1.5">
+      <div className="min-w-0 max-[400px]:min-w-min">
+        <div className="text-[13.5px] font-medium text-[var(--foreground)] pointer-coarse:text-[15px]">{title}</div>
+        {sub && <div className="text-[11.5px] text-[var(--muted-foreground)] pointer-coarse:text-[12.5px]">{sub}</div>}
       </div>
-      <div className="shrink-0">{control}</div>
+      <div className="shrink-0 max-[400px]:ml-auto">{control}</div>
     </div>
   );
 }
@@ -50,9 +57,10 @@ interface FindModalProps {
   onOpenChange: (open: boolean) => void;
   onInsertFunction: (entry: FnEntry) => void;
   onLoadStarter: (starter: Starter) => void;
+  finalFocus: React.ComponentProps<typeof Modal>['finalFocus'];
 }
 
-export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunction, onLoadStarter }: FindModalProps) {
+export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunction, onLoadStarter, finalFocus }: FindModalProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -63,7 +71,6 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
     if (open) {
       setQuery('');
       setActiveIdx(0);
-      queueMicrotask(() => searchRef.current?.focus());
     }
   }, [open]);
 
@@ -80,9 +87,14 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
   }, [query]);
 
   const safeIdx = items.length ? Math.min(activeIdx, items.length - 1) : 0;
+  const moveSelection = (dir: number) => {
+    const next = (safeIdx + dir + items.length) % items.length;
+    setActiveIdx(next);
+    document.getElementById(`${listId}-opt-${next}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
 
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Find Function or Example" initialFocus={searchRef}>
+    <Modal open={open} onOpenChange={onOpenChange} title="Find Function or Example" initialFocus={searchRef} finalFocus={finalFocus}>
       <div className="flex flex-col gap-3">
         <SearchField
           ref={searchRef}
@@ -94,17 +106,17 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
             'aria-autocomplete': 'list',
             'aria-activedescendant': items.length ? `${listId}-opt-${safeIdx}` : undefined,
           }}
-          placeholder={`Search ${catalog.length} functions (sin, normalcdf, psych, det)…`}
+          placeholder="Search functions or examples…"
           value={query}
           onValueChange={(v) => { setQuery(v); setActiveIdx(0); }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown' && items.length) {
               e.preventDefault();
-              setActiveIdx((i) => (i + 1) % items.length);
+              moveSelection(1);
             } else if (e.key === 'ArrowUp' && items.length) {
               e.preventDefault();
-              setActiveIdx((i) => (i - 1 + items.length) % items.length);
-            } else if (e.key === 'Enter' && items[safeIdx]) {
+              moveSelection(-1);
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && items[safeIdx]) {
               e.preventDefault();
               onInsertFunction(items[safeIdx]);
               onOpenChange(false);
@@ -115,10 +127,10 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
           }}
         />
 
-        <div className="scroll-area max-h-[52vh] overflow-y-auto">
+        <div role="status" className="sr-only">{items.length || matchingStarters.length ? `${items.length} functions, ${matchingStarters.length} examples` : 'No matches found'}</div>
+        <div className="scroll-area max-h-[52vh] overflow-y-auto overscroll-contain">
           {items.length > 0 && <SectionLabel>{query.trim() ? 'Functions' : 'Suggested & Recent'}</SectionLabel>}
-          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-            <div id={`${listId}-list`} role="listbox" aria-label="Functions">
+          <div id={`${listId}-list`} role="listbox" aria-label="Functions" hidden={!items.length} className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
             {items.map((fn, idx) => (
               <button
                 key={fn.name}
@@ -142,11 +154,8 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
                 <span className="shrink-0 font-mono text-[11px] text-[var(--muted-foreground)]">{fn.bank}</span>
               </button>
             ))}
-            </div>
-            {items.length === 0 && (
-              <div className="px-4 py-6 text-center text-[12.5px] text-[var(--muted-foreground)]">No matching functions</div>
-            )}
           </div>
+          {!items.length && !matchingStarters.length && <EmptyResults>No matches</EmptyResults>}
 
           {matchingStarters.length > 0 && (
             <>
@@ -163,7 +172,6 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
                       <div className="text-[13px] font-medium text-[var(--foreground)]">{s.title}</div>
                       {s.subtitle && <div className="text-[11.5px] text-[var(--muted-foreground)]">{s.subtitle}</div>}
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-[var(--accent)]">Load</span>
                   </button>
                 ))}
               </div>
@@ -218,7 +226,6 @@ export function ModesOverlay({
       open={open}
       onOpenChange={onOpenChange}
       title="Modes & Appearance"
-      action={<Button variant="primary" size="sm" onClick={() => onOpenChange(false)}>Done</Button>}
     >
       <div className="flex flex-col">
         <SectionLabel>Calculation</SectionLabel>
@@ -255,7 +262,6 @@ export function ModesOverlay({
           })}
           <SettingRow
             title="Decimal Places"
-            sub={display.places === null ? 'Automatic precision' : `Round to ${display.places} places`}
             control={
               <div className="inline-flex items-center gap-2.5">
                 <span className="min-w-[32px] text-right font-mono text-[12.5px] text-[var(--muted-foreground)]">
@@ -277,7 +283,6 @@ export function ModesOverlay({
         <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
           <SettingRow
             title="Theme"
-            sub="Light, dark, or whatever the system uses"
             control={
               <Segmented
                 aria-label="Appearance"
@@ -293,7 +298,6 @@ export function ModesOverlay({
           />
           <SettingRow
             title="Accent"
-            sub="Active controls, sliders, and variables"
             control={
               <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Accent color">
                 {ACCENT_SWATCHES.map((s) => (
@@ -317,17 +321,16 @@ export function ModesOverlay({
           />
           <SettingRow
             title="Pure Black OLED"
-            sub="Use #000000 canvas in Dark Mode"
-            control={<Switch aria-label="Pure Black OLED" checked={ui.pureBlack ?? false} onCheckedChange={(c) => onChangeUI({ pureBlack: c })} />}
+            sub="In dark mode"
+            control={<Switch aria-label="Pure Black OLED" checked={ui.pureBlack !== false} onCheckedChange={(c) => onChangeUI({ pureBlack: c })} />}
           />
           <SettingRow
             title="High Contrast"
-            sub="Stronger borders and text separation"
             control={<Switch aria-label="High Contrast" checked={Boolean(ui.contrast)} onCheckedChange={(c) => onChangeUI({ contrast: c })} />}
           />
           <SettingRow
             title="Motion"
-            sub="Turn off transitions and graph glide"
+            sub="Transitions and graph glide"
             control={
               <Segmented
                 aria-label="Motion preference"
@@ -354,9 +357,10 @@ interface HistoryModalProps {
   onInsert: (text: string) => void;
   onDelete: (entry: HistoryEntry) => void;
   onClearAll: () => void;
+  finalFocus: React.ComponentProps<typeof Modal>['finalFocus'];
 }
 
-export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, onClearAll }: HistoryModalProps) {
+export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, onClearAll, finalFocus }: HistoryModalProps) {
   const [query, setQuery] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -370,6 +374,7 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
         open={open}
         onOpenChange={onOpenChange}
         title="Calculation History"
+        finalFocus={finalFocus}
         action={
           entries.length > 0 ? (
             <Button size="sm" variant="destructive" onClick={() => setConfirmClear(true)}>Clear</Button>
@@ -377,15 +382,17 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
         }
       >
         <div className="flex flex-col gap-3">
-          <SearchField
-            aria-label="Search history"
-            placeholder="Filter past calculations…"
-            value={query}
-            onValueChange={setQuery}
-            onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onOpenChange(false); } }}
-          />
+          {entries.length > 0 && (
+            <SearchField
+              aria-label="Search history"
+              placeholder="Search history…"
+              value={query}
+              onValueChange={setQuery}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onOpenChange(false); } }}
+            />
+          )}
           {groups.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-[var(--muted-foreground)]">No history entries yet.</div>
+            <EmptyResults>{entries.length ? 'No matches' : 'No calculations yet.'}</EmptyResults>
           ) : (
             <div className="flex flex-col">
               {groups.map((g) => (
@@ -403,7 +410,7 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
                           className="min-w-0 flex-1 text-left cursor-pointer"
                         >
                           <div className="truncate font-mono text-[13px] font-medium text-[var(--foreground)]">{entry.text}</div>
-                          {entry.result && <div className="font-mono text-[12px] text-[var(--accent)]">= {entry.result}</div>}
+                          {entry.result && <div className="truncate font-mono text-[12px] text-[var(--accent-ink)]" title={entry.result}>= {entry.result}</div>}
                         </button>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className="text-[11px] text-[var(--muted-foreground)]">{entryTime(entry.at)}</span>
@@ -451,55 +458,84 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
 interface SaveSheetDialogProps {
   open: boolean;
   initialName: string;
-  onOpenChange: (open: boolean) => void;
-  /** The saved sheets other than this one: saving under one of their names replaces it, and the dialog says so. */
+  renaming: boolean;
+  onClose: (saved: boolean) => void;
   otherNames: readonly string[];
-  onSave: (name: string) => void;
+  onSave: (name: string, replace: boolean) => Promise<boolean>;
 }
 
-export function SaveSheetDialog({ open, initialName, otherNames, onOpenChange, onSave }: SaveSheetDialogProps) {
+export function SaveSheetDialog({ open, initialName, renaming, otherNames, onClose, onSave }: SaveSheetDialogProps) {
   const [name, setName] = useState(initialName);
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const replaces = otherNames.includes(name.trim());
+  const canSubmit = !!name.trim() && !(renaming && (name.trim() === initialName || replaces));
 
   useEffect(() => {
-    if (open) setName(initialName);
+    if (open) {
+      setName(initialName);
+      setFailed(false);
+    }
   }, [open, initialName]);
 
-  const submit = () => {
-    const clean = name.trim();
-    if (!clean) return;
-    onSave(clean);
-    onOpenChange(false);
+  const submit = async () => {
+    if (!canSubmit || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      if (await onSave(name.trim(), replaces && !renaming)) onClose(true);
+      else setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   return (
     <Modal
       open={open}
-      onOpenChange={onOpenChange}
-      title="Save Sheet"
-      description={replaces ? `A sheet named “${name.trim()}” is already saved. Saving replaces it.` : 'Stored locally in this browser.'}
+      onOpenChange={(open) => { if (!open && !savingRef.current) onClose(false); }}
+      title={renaming ? 'Rename Sheet' : 'Save Sheet'}
+      description={replaces
+        ? renaming ? 'That name is already in use.' : `A sheet named “${name.trim()}” is already saved. Choose Replace to overwrite it.`
+        : 'Stored locally in this browser.'}
+      initialFocus={inputRef}
       maxWidth="max-w-[420px]"
       footer={
         <>
-          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" onClick={submit} disabled={!name.trim()}>{replaces ? 'Replace' : 'Save'}</Button>
+          <Button onClick={() => onClose(false)} disabled={saving}>Cancel</Button>
+          <Button ref={submitRef} variant="primary" onClick={submit} disabled={!canSubmit || saving}>{renaming ? 'Rename' : replaces ? 'Replace' : 'Save'}</Button>
         </>
       }
     >
       <input
+        ref={inputRef}
         type="text"
         aria-label="Sheet name"
         placeholder="Sheet name (e.g. Calculus Lab)"
         value={name}
-        onChange={(e) => setName(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } }}
-        className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--input)] px-3 text-[13.5px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] outline-none focus:border-[var(--accent)]"
+        readOnly={saving}
+        onChange={(e) => { setName(e.target.value); setFailed(false); }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (replaces && !renaming) submitRef.current?.focus();
+          else submit();
+        }}
+        className="dialog-field h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--input)] px-3 text-[13.5px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
       />
+      {failed && <p role="alert" className="mt-2 text-[12px] text-[var(--destructive)]">Could not save the sheet in this browser.</p>}
     </Modal>
   );
 }
 
 interface SheetsModalProps {
+  nameDialog?: React.ReactNode;
   open: boolean;
   currentName: string | null;
   lineCount: number;
@@ -510,8 +546,13 @@ interface SheetsModalProps {
   onSaveCurrent: () => void;
   onOpenSheet: (sheet: WebSavedSheet) => void;
   onDeleteSheet: (name: string) => void;
+  onRenameSheet: (name: string) => void;
+  onDuplicateSheet: (name: string | null) => void;
   onLoadStarter: (starter: Starter) => void;
   onInsertVar: (name: string) => void;
+  finalFocus: React.ComponentProps<typeof Modal>['finalFocus'];
+  announcement: Pick<ToastState, 'id' | 'message'> | null;
+  notice?: React.ReactNode;
 }
 
 export function SheetsModal({
@@ -525,10 +566,17 @@ export function SheetsModal({
   onSaveCurrent,
   onOpenSheet,
   onDeleteSheet,
+  onRenameSheet,
+  onDuplicateSheet,
   onLoadStarter,
   onInsertVar,
+  finalFocus,
+  announcement,
+  notice,
+  nameDialog,
 }: SheetsModalProps) {
   const [query, setQuery] = useState('');
+  const filterRef = useRef<HTMLInputElement>(null);
   const q = query.trim().toLowerCase();
 
   const sheets = useMemo(
@@ -545,6 +593,8 @@ export function SheetsModal({
       open={open}
       onOpenChange={onOpenChange}
       title="Sheets & Examples"
+      finalFocus={finalFocus}
+      footer={notice}
       action={
         <Button variant="primary" size="sm" onClick={() => { onNewSheet(); onOpenChange(false); }}>
           <Plus className="size-3.5" />
@@ -553,7 +603,9 @@ export function SheetsModal({
       }
     >
       <div className="flex flex-col gap-3">
+        <ToastAnnouncement toast={announcement} />
         <SearchField
+          ref={filterRef}
           aria-label="Filter sheets and examples"
           placeholder="Filter sheets or examples…"
           value={query}
@@ -561,47 +613,62 @@ export function SheetsModal({
           onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onOpenChange(false); } }}
         />
 
-        <div className="scroll-area max-h-[54vh] overflow-y-auto">
-          <SectionLabel>Current & Saved Sheets</SectionLabel>
-          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2.5 last:border-b-0">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <FileText className="size-4 shrink-0 text-[var(--muted-foreground)]" />
-                <div className="min-w-0">
-                  <div className="truncate text-[13px] font-semibold">{currentName ?? 'Untitled Sheet'}</div>
-                  <div className="text-[11.5px] text-[var(--muted-foreground)]">
-                    {lineCount} {lineCount === 1 ? 'line' : 'lines'} · Active
+        <div className="scroll-area max-h-[54vh] overflow-y-auto overscroll-contain">
+          {(!q || sheets.length > 0) && (
+            <>
+              <SectionLabel>{q ? 'Saved sheets' : 'Current & Saved Sheets'}</SectionLabel>
+              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+                {!q && <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2.5 last:border-b-0 max-[360px]:flex-wrap max-[360px]:gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5 max-[360px]:basis-full">
+                    <FileText className="size-4 shrink-0 text-[var(--muted-foreground)]" />
+                    <div className="min-w-0">
+                      <div title={currentName ?? undefined} className="truncate text-[13px] font-semibold">{currentName ?? 'Untitled Sheet'}</div>
+                      <div className="text-[11.5px] text-[var(--muted-foreground)]">
+                        {lineCount} {lineCount === 1 ? 'line' : 'lines'}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-              <Button size="sm" onClick={() => { onOpenChange(false); onSaveCurrent(); }}>Save…</Button>
-            </div>
-            {sheets.map((s) => (
-              <div
-                key={s.name}
-                className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2 last:border-b-0 hover:bg-[var(--surface-hover)]"
-              >
-                <button
-                  type="button"
-                  onClick={() => { onOpenSheet(s); onOpenChange(false); }}
-                  className="min-w-0 flex-1 text-left cursor-pointer"
-                >
-                  <div className="truncate text-[13px] font-medium">{s.name}</div>
-                  <div className="text-[11.5px] text-[var(--muted-foreground)]">
-                    {s.doc.rows.length} {s.doc.rows.length === 1 ? 'line' : 'lines'}
+                  <div className="flex shrink-0 items-center gap-1 max-[360px]:ml-auto">
+                    <Button size="sm" onClick={onSaveCurrent}>Save…</Button>
+                    {!currentName && <Button size="sm" onClick={() => onDuplicateSheet(null)}>Duplicate</Button>}
                   </div>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${s.name}`}
-                  onClick={() => onDeleteSheet(s.name)}
-                  className="inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[color-mix(in_srgb,var(--destructive)_14%,transparent)] hover:text-[var(--destructive)] cursor-pointer"
-                >
-                  <Trash2 className="size-3.5" />
-                </button>
+                </div>}
+                {sheets.map((s) => (
+                  <div
+                    key={s.name}
+                    className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2 last:border-b-0 hover:bg-[var(--surface-hover)]"
+                  >
+                    <button
+                      type="button"
+                      title={s.name}
+                      onClick={() => { onOpenSheet(s); onOpenChange(false); }}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="truncate text-[13px] font-medium">{s.name}</div>
+                      <div className="text-[11.5px] text-[var(--muted-foreground)]">
+                        {s.doc.rows.length} {s.doc.rows.length === 1 ? 'line' : 'lines'}
+                      </div>
+                    </button>
+                    <Button size="icon-sm" variant="ghost" aria-label={`Rename ${s.name}`} title="Rename sheet" onClick={() => onRenameSheet(s.name)}>
+                      <Pencil className="size-3.5" />
+                    </Button>
+                    <Button size="icon-sm" variant="ghost" aria-label={`Duplicate ${s.name}`} title="Duplicate sheet" onClick={() => onDuplicateSheet(s.name)}>
+                      <Copy className="size-3.5" />
+                    </Button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${s.name}`}
+                      onClick={() => { filterRef.current?.focus(); onDeleteSheet(s.name); }}
+                      className="inline-flex size-6.5 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[color-mix(in_srgb,var(--destructive)_14%,transparent)] hover:text-[var(--destructive)] cursor-pointer"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          )}
+          {q && !sheets.length && !starters.length && <EmptyResults>No matches</EmptyResults>}
 
           {variables.length > 0 && !q && (
             <>
@@ -614,11 +681,11 @@ export function SheetsModal({
                     onClick={() => { onInsertVar(v.name); onOpenChange(false); }}
                     className="flex w-full items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2 text-left last:border-b-0 hover:bg-[var(--surface-hover)] cursor-pointer"
                   >
-                    <div className="flex items-center gap-2">
-                      <Variable className="size-3.5 text-[var(--accent)]" />
-                      <span className="font-mono text-[13px] font-semibold">{v.name}</span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Variable className="size-3.5 shrink-0 text-[var(--accent-ink)]" />
+                      <span title={v.name} className="truncate font-mono text-[13px] font-semibold">{v.name}</span>
                     </div>
-                    <span className="font-mono text-[12px] text-[var(--muted-foreground)]">{v.value}</span>
+                    <span title={v.value} className="max-w-[44%] truncate font-mono text-[12px] text-[var(--muted-foreground)]">{v.value}</span>
                   </button>
                 ))}
               </div>
@@ -637,13 +704,12 @@ export function SheetsModal({
                     className="flex w-full items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2 text-left last:border-b-0 hover:bg-[var(--surface-hover)] cursor-pointer"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <Sparkles className="size-3.5 shrink-0 text-[var(--accent)]" />
+                      <Sparkles className="size-3.5 shrink-0 text-[var(--accent-ink)]" />
                       <div className="min-w-0">
                         <div className="text-[13px] font-medium">{s.title}</div>
                         {s.subtitle && <div className="text-[11.5px] text-[var(--muted-foreground)]">{s.subtitle}</div>}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-[var(--accent)]">Load</span>
                   </button>
                 ))}
               </div>
@@ -651,13 +717,36 @@ export function SheetsModal({
           )}
         </div>
       </div>
+      {nameDialog}
     </Modal>
   );
 }
 
-export function PrivacyModal({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+type HelpModalProps = Pick<React.ComponentProps<typeof Modal>, 'open' | 'onOpenChange' | 'finalFocus'>;
+
+export function ShortcutsModal({ showKeypadShortcut, ...props }: HelpModalProps & { showKeypadShortcut: boolean }) {
+  const commands = Object.entries(shortcuts).filter(([id]) => showKeypadShortcut || id !== 'keypad');
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Privacy">
+    <Modal {...props} title="Keyboard Shortcuts">
+      <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 text-[13px]">
+        {commands.map(([, { label, keys }]) => (
+          <div key={keys} className="contents">
+            <dt>{label}</dt>
+            <dd><kbd className="text-[12px] text-[var(--muted-foreground)]">{shortcutLabel(keys)}</kbd></dd>
+          </div>
+        ))}
+        <dt>Submit an expression</dt><dd><kbd>Enter</kbd></dd>
+        <dt>Close a dialog or cancel an edit</dt><dd><kbd>Esc</kbd></dd>
+      </dl>
+      <p className="mt-4 text-[13px] leading-relaxed text-[var(--muted-foreground)]">While you edit text, Undo and Redo apply to the field. Leave the field to clear the sheet or start a new one.</p>
+      <a href={FUNCTION_REFERENCE_URL} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block text-[13px] text-[var(--accent-ink)] underline">Function reference</a>
+    </Modal>
+  );
+}
+
+export function PrivacyModal(props: HelpModalProps) {
+  return (
+    <Modal {...props} title="Privacy">
       <div className="space-y-3 text-[13px] leading-relaxed text-[var(--muted-foreground)]">
         <p className="font-medium text-[var(--foreground)]">{PRIVACY_INTRO}</p>
         <p className="font-mono text-[11px]">Updated {PRIVACY_UPDATED}</p>
@@ -665,10 +754,10 @@ export function PrivacyModal({ open, onOpenChange }: { open: boolean; onOpenChan
           <div key={section.heading} className="space-y-1">
             <h3 className="text-[13.5px] font-semibold text-[var(--foreground)]">{section.heading}</h3>
             {section.paragraphs.map((p, i) => (
-              <p key={i}>
+              <p key={i} className="[overflow-wrap:anywhere]">
                 {privacyParts(p).map((part, pi) =>
                   part.href ? (
-                    <a key={pi} href={part.href} target="_blank" rel="noopener noreferrer" className="text-[var(--accent)] underline">
+                    <a key={pi} href={part.href} target="_blank" rel="noopener noreferrer" className="text-[var(--accent-ink)] underline">
                       {part.text}
                     </a>
                   ) : (

@@ -1,4 +1,5 @@
-import { CalcError, EMPTY_PARENS, ENDS_EARLY, unclosedText, unexpectedText, unmatchedText } from './errors';
+import { children } from './ast';
+import { CalcError, EMPTY_PARENS, ENDS_EARLY, MAX_EXPR_DEPTH, MAX_EXPR_LENGTH, TOO_BIG, unclosedText, unexpectedText, unmatchedText } from './errors';
 import { lexedText, PREFIX_FUNCS, tokenize, type Token } from './lexer';
 import { Lru } from './memo';
 
@@ -39,6 +40,8 @@ const SERIES: Record<string, string> = { sum: 'sum', Σ: 'sum', prod: 'prod', Π
 const DIFFERENTIAL = /^d(\p{L}(?:_[\p{L}\p{N}]+)?)$/u;
 /** The name the derivative of f'(a) is taken along. It is bound inside the call, so it can't meet a name of the sheet's. */
 const PRIME_VAR = 'x';
+/** Flat arithmetic builds a left-leaning tree. Allow a longer chain than recursive grammar calls. */
+const MAX_TREE_DEPTH = 512;
 
 export const isHeading = (line: string): boolean => line.trimStart().startsWith('#');
 
@@ -48,6 +51,8 @@ const endsInPercent = (n: Node): boolean =>
 
 class Parser {
   private i = 0;
+  private depth = 0;
+  private maxDepth: number;
   private absDepth = 0;
   /** How many [ ] the parser is inside. */
   private rows = 0;
@@ -59,6 +64,8 @@ class Parser {
   constructor(private toks: Token[], spans?: Map<Node, [number, number]>) {
     this.limit = toks.length - 1;
     this.spans = spans;
+    // Span tracking wraps grammar rules, so it uses more stack frames per level.
+    this.maxDepth = spans ? MAX_EXPR_DEPTH / 2 : MAX_EXPR_DEPTH;
     if (!spans) return;
     // Each part's place in the text: the tokens its rule took, from the first one's start to where the next one starts.
     for (const rule of SPANNED) {
@@ -69,6 +76,16 @@ class Parser {
         if (!spans.has(n) && this.i > from) spans.set(n, [this.toks[from].pos, this.peek().pos]);
         return n;
       };
+    }
+  }
+  /** Counts recursive grammar calls, including parentheses that leave no node in the tree. */
+  private nested(read: () => Node): Node {
+    if (this.depth >= this.maxDepth) throw new CalcError(TOO_BIG);
+    this.depth++;
+    try {
+      return read.call(this);
+    } finally {
+      this.depth--;
     }
   }
   private mark(n: Node, from: number): Node {
@@ -158,6 +175,7 @@ class Parser {
         throw new CalcError(unmatchedText(t.value), t.pos);
       throw new CalcError(unexpectedText(t.value), t.pos);
     }
+    checkTreeDepth(n, 1);
     return n;
   }
 
@@ -274,11 +292,11 @@ class Parser {
   parseUnary(): Node {
     if (this.isOp('-')) {
       this.i++;
-      return { k: 'un', op: '-', a: this.parseUnary() };
+      return { k: 'un', op: '-', a: this.nested(this.parseUnary) };
     }
     if (this.isOp('+')) {
       this.i++;
-      return this.parseUnary();
+      return this.nested(this.parseUnary);
     }
     return this.parsePower();
   }
@@ -287,7 +305,7 @@ class Parser {
     const base = this.parsePostfix();
     if (this.isOp('^')) {
       this.i++;
-      const exp = this.parseUnary();
+      const exp = this.nested(this.parseUnary);
       return { k: 'bin', op: '^', a: base, b: exp };
     }
     return base;
@@ -402,7 +420,7 @@ class Parser {
     }
     if (this.isOp('-')) {
       this.i++;
-      return { k: 'un', op: '-', a: this.parseBound() };
+      return { k: 'un', op: '-', a: this.nested(this.parseBound) };
     }
     return this.parsePostfix();
   }
@@ -462,7 +480,7 @@ class Parser {
     // sin -30 is sin(−30): a minus right after a function name can only be the input's sign.
     if (this.isOp('-')) {
       this.i++;
-      return this.mark({ k: 'un', op: '-', a: this.parseBareArg() }, from);
+      return this.mark({ k: 'un', op: '-', a: this.nested(this.parseBareArg) }, from);
     }
     let a = this.parsePower();
     while (this.startsImplicit()) {
@@ -493,6 +511,10 @@ class Parser {
   }
 
   parsePrimary(): Node {
+    return this.nested(this.readPrimary);
+  }
+
+  private readPrimary(): Node {
     const t = this.next();
     if (t.type === 'num') return { k: 'num', v: t.num!, s: t.value };
     if (t.type === 'str') return { k: 'str', s: t.value };
@@ -626,7 +648,7 @@ class Parser {
   private rootArg(): Node {
     if (this.isOp('-')) {
       this.i++;
-      return { k: 'un', op: '-', a: this.rootArg() };
+      return { k: 'un', op: '-', a: this.nested(this.rootArg) };
     }
     return this.isOp('(') ? this.parsePrimary() : this.parsePostfix();
   }
@@ -670,6 +692,12 @@ class Parser {
     });
     return { k: 'piece', branches };
   }
+}
+
+/** Iterative grammar rules can build a deep tree too, such as a long chain of additions. */
+function checkTreeDepth(n: Node, depth: number): void {
+  if (depth > MAX_TREE_DEPTH) throw new CalcError(TOO_BIG);
+  for (const child of children(n)) checkTreeDepth(child, depth + 1);
 }
 
 /** The rules whose parts get a span. Together they make every operation, call and bracket. */
@@ -718,6 +746,7 @@ const parsed = new Lru<string, Node | CalcError>(2000);
  * error) across evaluations; that also lets later stages cache by node.
  */
 export function parse(src: string): Node {
+  if (src.length > MAX_EXPR_LENGTH) throw new CalcError(TOO_BIG);
   let hit = parsed.get(src);
   if (hit === undefined) {
     try {

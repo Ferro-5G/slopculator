@@ -297,7 +297,7 @@ export function psychScene(states: readonly PsychState[], size: Size, opts: { vi
   // Each state: across to its dew point on saturation, its point, and its name.
   for (const { s, x, y, xd } of pts) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    if (x - xd > 14) {
+    if (Number.isFinite(xd) && x - xd > 14) {
       marks.push({ t: 'line', pane: 0, x1: x - 8, y1: y, x2: xd + 4, y2: y, tone: s.tone, w: 1.2, dash: [3, 3], op: 0.65 });
       marks.push({ t: 'path', pane: 0, d: `M${(xd + 3.2).toFixed(1)},${y.toFixed(1)}A3.2,3.2 0 1 0 ${(xd - 3.2).toFixed(1)},${y.toFixed(1)}A3.2,3.2 0 1 0 ${(xd + 3.2).toFixed(1)},${y.toFixed(1)}`, stroke: s.tone, w: 1.4 });
     }

@@ -6,7 +6,7 @@
 // platforms draw the marks.
 import { evaluateFigureParts, lineDefines, parseLineSpanned, type RowInput, type RowResult } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
-import { normPdf } from '../engine/numeric';
+import { maxOf, minOf, normPdf, rangeFraction, rangeStep, scaledDifference } from '../engine/numeric';
 import type { Node, Spanned } from '../engine/parser';
 import type { Value } from '../engine/values';
 import { listSummary, riemannRule, type ListSummary, type RiemannRule } from '../engine/builtins';
@@ -18,6 +18,7 @@ import { wholeAwareRange, type SliderRange } from './slider';
 import { niceStep, tickValues } from './ticks';
 import { tagNumber } from './wiretags';
 import { fitParams, isFitLine, listNumbers, R2_PORT, STATS_MIN } from './ports';
+import { goodPlotView } from './plotmodel';
 
 export type { RiemannRule };
 export type FigureKind = 'unit-circle' | 'tangent' | 'riemann' | 'normal' | 'matrix' | 'stats' | 'pairs';
@@ -117,9 +118,9 @@ export function figureKind(text: string, result?: RowResult, paired = false): Fi
     if (xs && xs.length >= STATS_MIN && !paired) return 'stats';
     if (pointPairs(result.value).length >= 3) return 'pairs';
   }
-  if (root.k === 'call' && !root.base) {
+  if (root.k === 'call' && !root.base && Object.hasOwn(CALLS, root.name)) {
     const c = CALLS[root.name];
-    if (c && c.args.includes(root.args.length)) return c.kind;
+    if (c.args.includes(root.args.length)) return c.kind;
   }
   if (result ? isMatrix2(result.value) : root.k === 'bracket' && root.items.length === 2 && root.items.every((r) => r.k === 'bracket' && r.items.length === 2)) return 'matrix';
   return null;
@@ -263,6 +264,7 @@ export function figureData(scope: FigureScope): FigureData | null {
       const { parts } = evaluateFigureParts(rows, scope.settings, index, args, []);
       const [lo, hi, mu = 0, sigma = 1] = parts.map(numOf);
       if (lo === null || hi === null || mu === null || sigma === null || !(sigma > 0)) return null;
+      if (!goodPlotView({ xmin: mu - 4 * sigma, xmax: mu + 4 * sigma, ymin: 0, ymax: normPdf(0) / sigma })) return null;
       return { kind, text, lo, hi, mu, sigma, area: result.value, args: [ref(args[0]), ref(args[1])] };
     }
     case 'stats': {
@@ -491,8 +493,15 @@ const r1 = (v: number) => Math.round(v * 10) / 10;
 /** Maps from a view to a pane. */
 interface Map2 { X: (x: number) => number; Y: (y: number) => number; ix: (px: number) => number; iy: (py: number) => number }
 function map2(pane: Rect, x0: number, x1: number, y0: number, y1: number): Map2 {
-  const sx = pane.w / (x1 - x0 || 1), sy = pane.h / (y1 - y0 || 1);
-  return { X: (x) => pane.x + (x - x0) * sx, Y: (y) => pane.y + (y1 - y) * sy, ix: (px) => x0 + (px - pane.x) / sx, iy: (py) => y1 - (py - pane.y) / sy };
+  const xWidth = x1 - x0 || 1, yWidth = y1 - y0 || 1;
+  const position = (t: number, lo: number, hi: number, width: number) =>
+    Number.isFinite(width) ? lo + t * width : lo * (1 - t) + hi * t;
+  return {
+    X: (x) => pane.x + (x0 === x1 ? x - x0 : rangeFraction(x, x0, x1)) * pane.w,
+    Y: (y) => pane.y + (y0 === y1 ? y1 - y : rangeFraction(y, y1, y0)) * pane.h,
+    ix: (px) => position((px - pane.x) / pane.w, x0, x1, xWidth),
+    iy: (py) => position((py - pane.y) / pane.h, y1, y0, -yWidth),
+  };
 }
 
 /** A curve sampled at every other pixel across a pane, lifting the pen where it leaves the plot far or isn't defined. */
@@ -590,12 +599,12 @@ export function figureView(data: FigureData): FigureView {
     case 'stats': { const b = histogramBins(data.xs, data.sum); return { kind: 'stats', lo: b.lo, hi: b.hi, width: b.width }; }
     case 'pairs': {
       const span = (vs: number[]): [number, number] => {
-        let lo = Math.min(...vs), hi = Math.max(...vs);
-        if (!(hi > lo)) { lo -= 1; hi += 1; }
-        const pad = (hi - lo) * 0.08;
+        let lo = minOf(vs), hi = maxOf(vs);
+        const half = rangeStep(lo, hi, 2);
+        const pad = Math.max(0.16 * half, 2e-12 * Math.max(Math.abs(lo), Math.abs(hi)), half === 0 ? 1.16 : 0);
         // 0 comes into view when it's near: data from 2 to 20 reads against 0.
-        if (lo > 0 && lo < (hi - lo) * 0.4) lo = 0; else lo -= pad;
-        if (hi < 0 && -hi < (hi - lo) * 0.4) hi = 0; else hi += pad;
+        if (lo > 0 && lo < half * 0.8) lo = 0; else lo = Math.max(-Number.MAX_VALUE, lo - pad);
+        if (hi < 0 && -hi < half * 0.8) hi = 0; else hi = Math.min(Number.MAX_VALUE, hi + pad);
         return [lo, hi];
       };
       const [x0, x1] = span(data.pts.map((p) => p[0])), [y0, y1] = span(data.pts.map((p) => p[1]));
@@ -620,20 +629,29 @@ export const MAX_BINS = 60;
  */
 export function histogramBins(xs: readonly number[], sum: ListSummary = listSummary(xs)): { lo: number; hi: number; width: number; counts: number[] } {
   const range = sum.max - sum.min;
-  let width: number;
-  if (!(range > 0)) width = niceFloor(Math.abs(sum.min) * 0.1 || 1);
-  else {
-    const sturges = range / (Math.ceil(Math.log2(sum.n)) + 1);
-    const iqr = sum.q3 - sum.q1;
-    const fd = iqr > 0 ? (2 * iqr) / Math.cbrt(sum.n) : Infinity;
-    width = niceFloor(Math.min(sturges, fd));
-    while (range / width > MAX_BINS) width = niceStep(width * 1.5);
-  }
+  const sturges = Math.ceil(Math.log2(sum.n)) + 1;
+  const iqr = sum.q3 - sum.q1;
+  const fd = iqr > 0 ? (2 * iqr) / Math.cbrt(sum.n) : Infinity;
+  const width = niceFloor(range === 0 ? Math.abs(sum.min) * 0.1 || 1 : Math.max(range / MAX_BINS, Math.min(range / sturges, fd)));
   const lo = Math.floor(sum.min / width + 1e-9) * width;
-  const k = Math.max(1, Math.floor((sum.max - lo) / width + 1e-9) + (range > 0 && Math.abs((sum.max - lo) / width - Math.round((sum.max - lo) / width)) < 1e-9 ? 0 : 1));
-  const counts = new Array<number>(k).fill(0);
-  for (const x of xs) counts[Math.min(k - 1, Math.max(0, Math.floor((x - lo) / width + 1e-9)))]++;
-  return { lo, hi: lo + k * width, width, counts };
+  const n = (sum.max - lo) / width;
+  const k = Math.max(1, Math.floor(n + 1e-9) + (range > 0 && Math.abs(n - Math.round(n)) < 1e-9 ? 0 : 1));
+  const hi = lo + k * width;
+  if (k <= MAX_BINS && Number.isFinite(lo) && Number.isFinite(hi) && lo < hi && hi >= sum.max) {
+    const counts = new Array<number>(k).fill(0);
+    for (const x of xs) counts[Math.min(k - 1, Math.max(0, Math.floor((x - lo) / width + 1e-9)))]++;
+    return { lo, hi, width, counts };
+  }
+  // Rounded bin edges can overflow at the ends of the number range. Divide the data's own interval instead.
+  if (range === 0) {
+    const pad = Math.abs(sum.min) * 0.1 || 1;
+    const a = Math.max(-Number.MAX_VALUE, sum.min - pad), b = Math.min(Number.MAX_VALUE, sum.max + pad);
+    return { lo: a, hi: b, width: b - a, counts: [xs.length] };
+  }
+  const count = Math.min(sturges, MAX_BINS);
+  const counts = new Array<number>(count).fill(0);
+  for (const x of xs) counts[Math.min(count - 1, Math.floor(rangeFraction(x, sum.min, sum.max) * count))]++;
+  return { lo: sum.min, hi: sum.max, width: Math.max(Number.MIN_VALUE, rangeStep(sum.min, sum.max, count)), counts };
 }
 
 /** Each figure's geometry: its panes and maps, shared by the drawing and the drag so they always agree. */
@@ -792,7 +810,7 @@ export function figureScene(data: FigureData, size: Size, opts: { view?: FigureV
       const { pane, plot, m } = normalFrame(size, v);
       panes = [pane];
       const { mu, sigma, lo, hi } = data;
-      const pdf = (x: number) => normPdf((x - mu) / sigma) / sigma;
+      const pdf = (x: number) => normPdf(scaledDifference(x, mu, sigma)) / sigma;
       const base = m.Y(0);
       for (let k = -3; k <= 3; k++) { const x = Math.round(m.X(mu + k * sigma)) + 0.5; marks.push({ t: 'line', pane: 0, x1: x, y1: plot.y - 12, x2: x, y2: base, tone: k ? 'grid' : 'grid2', w: 1 }); }
       const a = Math.max(lo, v.x0), z = Math.min(hi, v.x1);
@@ -804,7 +822,7 @@ export function figureScene(data: FigureData, size: Size, opts: { view?: FigureV
       }
       marks.push({ t: 'path', pane: 0, d: curvePath(pdf, m, plot), stroke: 'teal', w: 2.4 });
       marks.push({ t: 'line', pane: 0, x1: plot.x - 6, y1: Math.round(base) + 0.5, x2: plot.x + plot.w + 6, y2: Math.round(base) + 0.5, tone: 'axis', w: 1.2 });
-      const dp = Math.max(0, 1 - Math.floor(Math.log10(sigma)));
+      const dp = Math.max(0, Math.min(100, 1 - Math.floor(Math.log10(sigma))));
       for (let k = -3; k <= 3; k++) {
         const x = m.X(mu + k * sigma);
         if (size.w > 380 || k % 2 === 0) text(0, x, base + 7, String(Number((mu + k * sigma).toFixed(dp))).replace('-', '−'), 'tick', { size: 11.5, weight: 500, base: 'top' });
@@ -877,21 +895,23 @@ export function figureScene(data: FigureData, size: Size, opts: { view?: FigureV
       const { sum } = data;
       const bins = histogramBins(data.xs, sum);
       const pad = { l: 14, r: 14, t: 34, b: 26 };
-      const X = (x: number) => pad.l + ((x - v.lo) / (v.hi - v.lo || 1)) * (size.w - pad.l - pad.r);
+      const plotWidth = size.w - pad.l - pad.r;
+      const X = (x: number) => pad.l + rangeFraction(x, v.lo, v.hi) * plotWidth;
       const axisY = size.h - pad.b, boxH = 16, boxY = axisY - 10 - boxH, histB = boxY - 10;
       const top = Math.max(1, ...bins.counts);
       const Yh = (n: number) => histB - (n / top) * (histB - pad.t);
       const sd = sum.s;
       // The band one s either side of the mean, under the bars.
       if (sd !== null && sd > 0) {
-        const a = X(sum.mean - sd), b = X(sum.mean + sd);
+        const a = X(Math.max(v.lo, sum.mean - sd)), b = X(Math.min(v.hi, sum.mean + sd));
         marks.push({ t: 'path', pane: 0, d: `M${a.toFixed(1)},${pad.t - 14}H${b.toFixed(1)}V${histB}H${a.toFixed(1)}Z`, fill: 'violet', fillOp: 0.08 });
         for (const x of [a, b]) marks.push({ t: 'line', pane: 0, x1: Math.round(x) + 0.5, y1: pad.t - 14, x2: Math.round(x) + 0.5, y2: histB, tone: 'violet', w: 1, dash: [3, 3], op: 0.5 });
       }
       let bars = '', tops = '';
+      const barLeft = X(bins.lo), barWidth = (X(bins.hi) - barLeft) / bins.counts.length;
       bins.counts.forEach((n, k) => {
         if (!n) return;
-        const x = X(bins.lo + k * bins.width) + 1, w = Math.max(1, X(bins.lo + (k + 1) * bins.width) - X(bins.lo + k * bins.width) - 2), y = Yh(n);
+        const x = barLeft + k * barWidth + 1, w = Math.max(1, barWidth - 2), y = Yh(n);
         bars += `M${x.toFixed(1)},${y.toFixed(1)}H${(x + w).toFixed(1)}V${histB}H${x.toFixed(1)}Z`;
         tops += `M${x.toFixed(1)},${(y + 1).toFixed(1)}H${(x + w).toFixed(1)}`;
       });
@@ -908,14 +928,14 @@ export function figureScene(data: FigureData, size: Size, opts: { view?: FigureV
       marks.push({ t: 'line', pane: 0, x1: mx, y1: pad.t - 14, x2: mx, y2: boxY + boxH + 4, tone: 'ink', w: 1.5 });
       text(0, mx - 6, pad.t - 21, 'x̄', 'ink', { math: true, size: 16, weight: 500, anchor: 'end' });
       if (sd !== null && sd > 0) {
-        const sx = X(sum.mean + sd), sy = pad.t - 23;
+        const sx = X(Math.min(v.hi, sum.mean + sd)), sy = pad.t - 23;
         if (sx - mx > 10) {
           marks.push({ t: 'path', pane: 0, d: `M${mx + 3},${sy}H${sx.toFixed(1)}M${sx.toFixed(1)},${sy - 4}V${sy + 4}`, stroke: 'violet', w: 1.2, op: 0.9 });
           text(0, sx + 5, sy, 's', 'violet', { math: true, size: 16, weight: 500, anchor: 'start' });
         }
       }
       marks.push({ t: 'line', pane: 0, x1: pad.l, y1: axisY + 0.5, x2: size.w - pad.r, y2: axisY + 0.5, tone: 'axis', w: 1.2 });
-      const st = niceStep((v.hi - v.lo) / Math.max(3, Math.min(6, Math.floor(size.w / 70))));
+      const st = niceStep(rangeStep(v.lo, v.hi, Math.max(3, Math.min(6, Math.floor(size.w / 70)))));
       for (const t of tickValues(v.lo, v.hi, st)) {
         const x = X(t);
         if (x < pad.l + 8 || x > size.w - pad.r - 8) continue;
@@ -930,7 +950,7 @@ export function figureScene(data: FigureData, size: Size, opts: { view?: FigureV
       panes = [pane];
       const plot: Rect = { x: 40, y: 12, w: size.w - 54, h: size.h - 40 };
       const m = map2(plot, v.x0, v.x1, v.y0, v.y1);
-      const gx = niceStep((v.x1 - v.x0) / 5), gy = niceStep((v.y1 - v.y0) / 5);
+      const gx = niceStep(rangeStep(v.x0, v.x1, 5)), gy = niceStep(rangeStep(v.y0, v.y1, 5));
       for (const x of tickValues(v.x0, v.x1, gx)) {
         const px = Math.round(m.X(x)) + 0.5;
         marks.push({ t: 'line', pane: 0, x1: px, y1: plot.y, x2: px, y2: plot.y + plot.h, tone: 'grid', w: 1 });
@@ -948,9 +968,7 @@ export function figureScene(data: FigureData, size: Size, opts: { view?: FigureV
         let res = '';
         for (const [x, y] of data.pts) { const fy = f(x); if (Number.isFinite(fy)) res += `M${m.X(x).toFixed(1)},${m.Y(y).toFixed(1)}V${m.Y(fy).toFixed(1)}`; }
         if (res) marks.push({ t: 'path', pane: 0, d: res, stroke: 'amber', w: 1, op: 0.35 });
-        const d = data.line
-          ? `M${plot.x},${m.Y(data.line.intercept + data.line.slope * v.x0).toFixed(1)}L${plot.x + plot.w},${m.Y(data.line.intercept + data.line.slope * v.x1).toFixed(1)}`
-          : curvePath(f, m, plot);
+        const d = curvePath(f, m, plot);
         marks.push({ t: 'path', pane: 0, d, stroke: 'amber', w: 2.2 });
       }
       for (const [x, y] of data.pts) marks.push({ t: 'dot', pane: 0, x: m.X(x), y: m.Y(y), r: 3.6, tone: 'ink' });
@@ -1137,7 +1155,8 @@ export function markSvg(m: FigMark): string {
 
 /** A scene's wells and marks as SVG, in draw order; a run of marks on one pane shares its clip. */
 export function sceneSvg(id: string, scene: Pick<FigureScene, 'panes' | 'marks'>): string {
-  const safeId = id.replace(/[^A-Za-z0-9_-]/g, '_');
+  // Encode the separator too so distinct row IDs always get distinct clip paths.
+  const safeId = id.replace(/[^A-Za-z0-9-]/gu, (ch) => `_${ch.codePointAt(0)!.toString(16)}_`);
   const clip = (i: number) => `fc-${safeId}-${i}`;
   let s = '<defs>' + scene.panes.map((p, i) => `<clipPath id="${clip(i)}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="6"/></clipPath>`).join('') + '</defs>';
   s += scene.panes.map((p) => `<rect class="fw" x="${p.x + 0.5}" y="${p.y + 0.5}" width="${p.w - 1}" height="${p.h - 1}" rx="6"/>`).join('');

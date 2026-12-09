@@ -93,6 +93,20 @@ describe('a plot partly covered by floating controls', () => {
     expect(toPx(0)).toBeCloseTo(500, 6);
   });
 
+  it('centres home and fits points beside the sheet with square axes', () => {
+    const w = 780, h = 700;
+    const cover = { left: 428, top: 64, bottom: 72 };
+    const xAt = (x: number, v: ReturnType<typeof homeView>) => w * (x - v.xmin) / (v.xmax - v.xmin);
+    const home = homeView(w, h, cover);
+    expect(xAt(0, home)).toBeCloseTo(604, 6);
+    expect(isHomeView(home, w, h, cover)).toBe(true);
+    const item: GraphItem = { type: 'points', pts: [[-3, -4], [3, 4]] };
+    const fit = fitBounds([item], w, h, binomPeakAtMean, cover)!;
+    expect(isSquareView(fit.view, w, h)).toBe(true);
+    expect(xAt(-3, fit.view)).toBeGreaterThan(cover.left);
+    expect(xAt(3, fit.view)).toBeLessThan(w);
+  });
+
   it.each<GraphItem>([
     { type: 'points', pts: [[-3, -4], [3, 4]] },
     { type: 'polygon', pts: [[-3, -4], [3, -4], [3, 4]] },

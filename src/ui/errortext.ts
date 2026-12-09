@@ -209,7 +209,7 @@ export function errorFixes(text: string, error: string, isUnit: (name: string) =
 
 export function lineErrorText(text: string, error: string, isUnit: (name: string) => boolean, other?: (name: string) => string | null): string {
   const thousands = thousandsFix(text, error);
-  if (thousands) return `Commas don't group digits here, so this reads as two numbers. ${thousands.title.split(': ')[1]}.`;
+  if (thousands) return `Commas don't group digits. Remove them to enter one number.`;
   return unitMessage(text, error, isUnit, other) ?? friendlyError(error);
 }
 

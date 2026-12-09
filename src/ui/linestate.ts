@@ -1,7 +1,7 @@
 import { BUILTINS } from '../engine/builtins';
 import type { LineWarning } from '../engine/diagnostics';
 import { lineName, type RowInput, type RowResult } from '../engine/document';
-import { formatNumber, plainValue, type DisplayOpts } from '../engine/format';
+import { formatNumber, plainValue, valueExpression, type DisplayOpts } from '../engine/format';
 import { isUnit, otherUnit } from '../engine/units';
 import { isDist, type Value } from '../engine/values';
 import { emptyArgumentHint, inEmptyArgument, USAGE } from './complete';
@@ -83,12 +83,13 @@ export function lineLabel(r: RowResult | undefined, index: number, lettersOn: bo
   return { label: r?.lineName ?? (unlettered ? lineName(index) : String(index + 1)), unlettered };
 }
 
-/** What Copy result takes from a line: a shaded curve's probability, nothing from an unshaded one, otherwise its value. */
-export function copyableValue(r: RowResult | undefined, o: DisplayOpts): (() => string) | undefined {
+/** What Copy result takes from a line. A report can be recalled by its name or calculation. */
+export function copyableValue(r: RowResult | undefined, source?: string): (() => string) | undefined {
   if (!r || r.error) return undefined;
-  const { value, distProb, prob, precise } = r;
-  if (distProb !== undefined) return () => plainValue(distProb, o, true);
-  return value !== undefined && !isDist(value) ? () => plainValue(value, o, prob, precise) : undefined;
+  const { value, distProb, precise } = r;
+  if (distProb !== undefined) return () => String(distProb);
+  if (value === undefined || isDist(value)) return undefined;
+  return () => valueExpression(value, precise) ?? r.defines ?? source ?? '';
 }
 
 export interface BlockQuickAction {
@@ -99,10 +100,10 @@ export interface BlockQuickAction {
 }
 
 /** Quick actions shown on mobile when a canvas block is tapped once to select it. */
-export function selectedBlockActions(row: RowInput & { hidden?: boolean }, r: RowResult | undefined, o: DisplayOpts): BlockQuickAction[] {
+export function selectedBlockActions(row: RowInput & { hidden?: boolean }, r: RowResult | undefined): BlockQuickAction[] {
   const out: BlockQuickAction[] = [];
   if (row.kind === 'expr') out.push({ id: 'edit', label: 'Edit', primary: true });
-  if (copyableValue(r, o)) out.push({ id: 'copy', label: 'Copy' });
+  if (copyableValue(r, row.kind === 'expr' ? row.text : undefined)) out.push({ id: 'copy', label: 'Copy' });
   if (r && r.graph.length > 0) out.push({ id: 'toggleGraph', label: row.hidden ? 'Show' : 'Hide' });
   out.push({ id: 'delete', label: 'Delete', danger: true });
   out.push({ id: 'more', label: '⋯' });
