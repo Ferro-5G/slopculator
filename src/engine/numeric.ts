@@ -324,9 +324,10 @@ export function binomPdf(n: number, p: number, k: number): number {
   if (p === 0) return k === 0 ? 1 : 0;
   if (p === 1) return k === n ? 1 : 0;
   if (n <= 1000) {
-    const c = nCr(n, k);
-    if (Number.isFinite(c)) {
-      const v = c * Math.pow(p, k) * Math.pow(1 - p, n - k);
+    const left = Math.pow(p, k), right = Math.pow(1 - p, n - k);
+    // A large coefficient can hide precision already lost to a subnormal power.
+    if (left >= 2 ** -1022 && right >= 2 ** -1022) {
+      const v = nCr(n, k) * left * right;
       if (v > 1e-300) return v;
     }
   }
@@ -640,6 +641,15 @@ function tUpper(t: number, nu: number): number {
   if (nu === Infinity) return normCdf(-t);
   if (t === Infinity) return 0;
   if (t === -Infinity) return 1;
+  if (nu === 1) return Math.atan2(1, t) / Math.PI;
+  if (Math.abs(t) > 1e150) {
+    // I_x(a, 1/2) = x^a / (a B(a, 1/2)) to relative O(x). x ≈ ν/t² can underflow before x^a.
+    // Even the three-degree tail is below the smallest double here. Larger degrees have smaller tails.
+    const a = nu / 2;
+    const tail = nu >= 3 ? 0 : Math.exp(a * (Math.log(nu) - 2 * Math.log(Math.abs(t)))
+      + lgamma(a + 0.5) - lgamma(a + 1) - Math.log(2 * SQRT_PI));
+    return t > 0 ? tail : 1 - tail;
+  }
   const t2 = t * t;
   const [I] = betaRegPair(nu / 2, 0.5, nu / (nu + t2), t2 / (nu + t2));
   return t >= 0 ? 0.5 * I : 1 - 0.5 * I;
@@ -647,13 +657,16 @@ function tUpper(t: number, nu: number): number {
 
 export function tPdf(t: number, nu: number): number {
   if (nu === Infinity) return normPdf(t);
+  const z = t / Math.sqrt(nu);
+  const logShape = Math.abs(z) < 1e150 ? Math.log1p(z * z) : 2 * Math.log(Math.abs(t)) - Math.log(nu);
+  const logScale = 0.5 * (Math.log(nu) + Math.log(Math.PI));
   const a = nu / 2;
   if (a > 16) {
     // lnΓ(a + ½) − lnΓ(a) in Stirling form, where the two lnΓ are about 1e13 for a difference of 14.
     const ratio = a * Math.log1p(0.5 / (a - 1)) + 0.5 * Math.log(a - 1) - 0.5 + stirlerr(a - 0.5) - stirlerr(a - 1);
-    return Math.exp(ratio - 0.5 * Math.log(nu * Math.PI) - ((nu + 1) / 2) * Math.log1p((t * t) / nu));
+    return Math.exp(ratio - logScale - ((nu + 1) / 2) * logShape);
   }
-  return Math.exp(lgamma((nu + 1) / 2) - lgamma(nu / 2) - 0.5 * Math.log(nu * Math.PI) - ((nu + 1) / 2) * Math.log1p((t * t) / nu));
+  return Math.exp(lgamma((nu + 1) / 2) - lgamma(nu / 2) - logScale - ((nu + 1) / 2) * logShape);
 }
 
 /** P(a ≤ T ≤ b), working in whichever tail keeps precision. */

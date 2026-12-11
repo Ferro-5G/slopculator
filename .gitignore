@@ -7,6 +7,7 @@ mobile/.expo/
 mobile/android/
 mobile/ios/
 dist-site/
+dist-node/
 /redline-web/
 .DS_Store
 Thumbs.db

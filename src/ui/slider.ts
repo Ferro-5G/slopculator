@@ -58,8 +58,10 @@ function decimalParts(value: number): { digits: bigint; exponent: number } {
   return { digits: BigInt(mantissa.replace('.', '')), exponent: Number(exponent) - places };
 }
 
-function sliderStop(position: number, { min, max, step }: SliderRange): number {
-  if (position === min || position === max || !(step > 0) || !Number.isFinite(step)) return position;
+export function sliderStop(position: number, { min, max, step }: SliderRange): number {
+  if (position <= min) return min;
+  if (position >= max) return max;
+  if (!(step > 0) || !Number.isFinite(step)) return position;
   const offset = position - min;
   const index = Math.round(Number.isFinite(offset) ? offset / step : (position / 2 - min / 2) / (step / 2));
   if (!Number.isSafeInteger(index)) return position;
@@ -71,6 +73,21 @@ function sliderStop(position: number, { min, max, step }: SliderRange): number {
   return Math.max(min, Math.min(max, Number(`${digits}e${exponent}`)));
 }
 
+/** The thumb's fraction along a finite range, including ranges wider than a double. */
+export function sliderFraction(value: number, min: number, max: number): number {
+  if (value <= min || max <= min) return 0;
+  if (value >= max) return 1;
+  const span = max - min;
+  return Number.isFinite(span) ? (value - min) / span : (value / 2 - min / 2) / (max / 2 - min / 2);
+}
+
+export function sliderPosition(fraction: number, min: number, max: number): number {
+  if (fraction <= 0 || max <= min) return min;
+  if (fraction >= 1) return max;
+  const span = max - min;
+  return Number.isFinite(span) ? min + fraction * span : min * (1 - fraction) + max * fraction;
+}
+
 /** Sweeps between the ends and turns round at each. A 1× sweep takes four seconds. Limit each frame to 50 ms after a stall. */
 export function stepSliderAnimation(position: number, range: SliderRange, dir: SliderDirection, dtSec: number, speed = 1): SliderAnimationFrame {
   const { min, max } = range;
@@ -80,9 +97,7 @@ export function stepSliderAnimation(position: number, range: SliderRange, dir: S
   const travel = Number.isFinite(speed) && speed > 0 ? (elapsed / 4) * speed : 0;
   if (!travel) return { position: start, value: sliderStop(start, range), dir, done: false };
 
-  // A range straddling zero can have a span greater than a double can represent.
-  const span = max - min;
-  const unit = Number.isFinite(span) ? (start - min) / span : (start / 2 - min / 2) / (max / 2 - min / 2);
+  const unit = sliderFraction(start, min, max);
   // There and back is a cycle of 2. Reduce the distance first, so even a large speed keeps its place in the cycle.
   let next = (unit + dir * (travel % 2)) % 2;
   if (next < 0) next += 2;
@@ -91,7 +106,6 @@ export function stepSliderAnimation(position: number, range: SliderRange, dir: S
     dir = dir === 1 ? -1 : 1;
   } else if (next === 1) dir = -1;
   else if (next === 0) dir = 1;
-  const advanced = next === 0 ? min : next === 1 ? max
-    : Number.isFinite(span) ? min + next * span : min * (1 - next) + max * next;
+  const advanced = sliderPosition(next, min, max);
   return { position: advanced, value: sliderStop(advanced, range), dir, done: false };
 }

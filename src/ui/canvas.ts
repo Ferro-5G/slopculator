@@ -170,15 +170,27 @@ export const graphOf = (row: { example?: boolean }): string => (isExampleRow(row
 /** Whether a row's curves belong on the sheet's graph (every front end's main graph), rather than the example's. */
 export const onSheetGraph = (row: { example?: boolean }): boolean => !isExampleRow(row);
 
+function wiresBy(wires: readonly Wire[], end: 'from' | 'to'): Map<string, Wire[]> {
+  const groups = new Map<string, Wire[]>();
+  for (const wire of wires) {
+    const key = wire[end];
+    const group = groups.get(key);
+    if (group) group.push(wire);
+    else groups.set(key, [wire]);
+  }
+  return groups;
+}
+
 /** The lines a change to `from` reaches, nearest first: hop 1 reads it directly, hop 2 reads one of those, and so on. */
 export function pulseOrder(wires: readonly Wire[], from: string): { id: string; hop: number }[] {
   const out: { id: string; hop: number }[] = [];
   const seen = new Set([from]);
+  const outgoing = wiresBy(wires, 'from');
   let frontier = [from];
   for (let hop = 1; frontier.length; hop++) {
     const next: string[] = [];
-    for (const id of frontier) for (const w of wires) {
-      if (w.from !== id || seen.has(w.to)) continue;
+    for (const id of frontier) for (const w of outgoing.get(id) ?? []) {
+      if (seen.has(w.to)) continue;
       seen.add(w.to);
       next.push(w.to);
       out.push({ id: w.to, hop });
@@ -336,11 +348,15 @@ export const FLOW: Pick<FlowOptions, 'origin' | 'colGap' | 'rowGap' | 'wireGap' 
  * deepest block above it that it reads. A wire up the column doesn't count, so lines that read each other can't loop.
  */
 export function stepDepths(ids: readonly string[], wires: readonly Wire[]): Map<string, number> {
-  const at = new Map(ids.map((id, k) => [id, k]));
+  const incoming = wiresBy(wires, 'to');
+  const at = new Map(ids.map((id, i) => [id, i]));
   const out = new Map<string, number>();
   for (const id of ids) {
     let d = 0;
-    for (const w of wires) if (w.to === id && (at.get(w.from) ?? Infinity) < at.get(id)!) d = Math.max(d, (out.get(w.from) ?? 0) + 1);
+    for (const w of incoming.get(id) ?? []) {
+      const depth = out.get(w.from);
+      if (depth !== undefined && at.get(w.from)! < at.get(id)!) d = Math.max(d, depth + 1);
+    }
     out.set(id, d);
   }
   return out;
@@ -374,24 +390,31 @@ export function flowLayout(blocks: readonly FlowBlock[], wires: readonly Wire[],
   // Each slider's first consumer among the blocks that flow, in sheet order. A slider that feeds any curve or figure
   // stays in the left column (above its first curve/figure consumer) so data flows left to right instead of wiring
   // backwards across the graph from the values column.
-  const firstUse = new Map<string, string>();
+  const outgoing = wiresBy(wires, 'from');
+  const slidersBefore = new Map<string, FlowBlock[]>();
+  const attached = new Set<FlowBlock>();
   for (const b of free) {
     if (b.kind !== 'slider') continue;
-    const uses = wires.filter((w) => w.from === b.id && byId.has(w.to) && byId.get(w.to)!.kind !== 'example' && byId.get(w.to)!.kind !== 'slider').map((w) => w.to);
+    const uses = (outgoing.get(b.id) ?? []).filter((w) => byId.has(w.to) && byId.get(w.to)!.kind !== 'example' && byId.get(w.to)!.kind !== 'slider').map((w) => w.to);
     const leftUses = uses.filter((id) => {
       const k = byId.get(id)!.kind;
       return k === 'line' || k === 'figure';
     });
     const pick = leftUses.length ? leftUses : uses;
     pick.sort((p, q) => order.get(p)! - order.get(q)!);
-    if (pick.length) firstUse.set(b.id, pick[0]);
+    if (pick.length) {
+      attached.add(b);
+      const sliders = slidersBefore.get(pick[0]);
+      if (sliders) sliders.push(b);
+      else slidersBefore.set(pick[0], [b]);
+    }
   }
   const example: FlowBlock[] = [], lines: FlowBlock[] = [], values: FlowBlock[] = [];
   for (const b of free) {
     if (b.kind === 'example') { example.push(b); continue; }
-    if (b.kind === 'slider') { if (!firstUse.has(b.id)) lines.push(b); continue; }
+    if (b.kind === 'slider') { if (!attached.has(b)) lines.push(b); continue; }
     const col = b.kind === 'line' || b.kind === 'figure' ? lines : values;
-    for (const sl of free) if (sl.kind === 'slider' && firstUse.get(sl.id) === b.id) col.push(sl);
+    for (const slider of slidersBefore.get(b.id) ?? []) col.push(slider);
     col.push(b);
   }
   const { origin, colGap, rowGap } = opts;
@@ -414,22 +437,29 @@ export function flowLayout(blocks: readonly FlowBlock[], wires: readonly Wire[],
     let prev: FlowBlock | null = null;
     /** The widest block in the column so far: a column that runs out of room continues just past it. */
     let colW = 0;
+    // Earlier blocks in this column end above y. At a wrap the new column must check them again.
+    let obstacleCount = pinned.length;
     for (const b of col) {
       // A wire straight down from the block above needs room for its tag.
-      if (prev && opts.wireGap && wires.some((wi) => wi.from === prev!.id && wi.to === b.id && wi.name)) y += opts.wireGap;
+      if (prev && opts.wireGap && outgoing.get(prev.id)?.some((wi) => wi.to === b.id && wi.name)) y += opts.wireGap;
       const dx = indent(b);
       const tall = (top: number) => (b.below ? { x: x + dx, y: top, w: Math.max(b.size.w, b.below.w), h: b.size.h + BELOW_GAP + b.below.h } : { x: x + dx, y: top, ...b.size });
       for (let tries = 0; tries < 200; tries++) {
-        if ((y > top || top > origin.y) && y + b.size.h > bottom(x, w)) { x = past ?? x + (colW || w) + colGap; past = undefined; y = top = origin.y; colW = 0; continue; }
-        const hit = pinned.find((o) => overlaps(tall(y), o, rowGap - 1));
+        if ((y > top || top > origin.y) && y + b.size.h > bottom(x, w)) { x = past ?? x + (colW || w) + colGap; past = undefined; y = top = origin.y; colW = 0; obstacleCount = pinned.length; continue; }
+        const rect = tall(y);
+        let hit: Rect | undefined;
+        for (let i = 0; i < obstacleCount; i++) {
+          if (overlaps(rect, pinned[i], rowGap - 1)) { hit = pinned[i]; break; }
+        }
         if (!hit) break;
         y = hit.y + hit.h + rowGap;
       }
       out.set(b.id, { x: x + dx, y, ...b.size });
       colW = Math.max(colW, dx + Math.max(b.size.w, b.below?.w ?? 0));
-      pinned.push(tall(y));
+      const placed = tall(y);
+      pinned.push(placed);
       if (b.below) out.set(belowKey(b.id), { x: x + dx, y: y + b.size.h + BELOW_GAP, ...b.below });
-      y = tall(y).y + tall(y).h + rowGap;
+      y = placed.y + placed.h + rowGap;
       prev = b;
     }
     last = { x, w: colW, y };

@@ -1,5 +1,6 @@
 // Unit table for convert(x, "from", "to"). Each unit maps to a base unit per dimension:
 // base = (x + off) · k, so temperatures (affine) and plain scale factors share one formula.
+import { tokenize } from './lexer';
 import { fail, failOverflow, MAX_EXPR_LENGTH } from './errors';
 import { binaryExponent, timesPowerOfTwo } from './numeric';
 
@@ -7,6 +8,7 @@ interface Unit {
   dim: string;
   k: number;
   off: number;
+  pressureReference?: 'gauge' | 'absolute';
   name: string;
   powers?: number[];
   exponent?: number;
@@ -148,14 +150,19 @@ add('angle', 2 * Math.PI, ['turn', 'turns', 'rev', 'revs', 'revolution', 'revolu
 add('angle', Math.PI / 10800, ['arcmin', 'arcminute', 'arcminutes']);
 add('angle', Math.PI / 648000, ['arcsec', 'arcsecond', 'arcseconds']);
 
-// Pressure (pascals). Gauge pressures convert by scale alone, so psi to kPa works for either kind of reading.
+// Unqualified pressure units keep the reading's reference. Two explicit references use standard atmosphere.
 add('pressure', 1, ['Pa', 'pascal', 'pascals']);
 add('pressure', 100, ['hPa']);
 add('pressure', 1000, ['kPa']);
 add('pressure', 1e6, ['MPa']);
 add('pressure', 1e5, ['bar', 'bars']);
 add('pressure', 100, ['mbar', 'millibar', 'millibars']);
-add('pressure', 6894.757293168, ['psi', 'psig', 'psia', 'lb/in2']);
+const PA_PER_PSI = 6894.757293168;
+add('pressure', PA_PER_PSI, ['psi', 'lb/in2']);
+add('pressure', PA_PER_PSI, ['psig']).pressureReference = 'gauge';
+add('pressure', PA_PER_PSI, ['psia']).pressureReference = 'absolute';
+add('pressure', 1000, ['kPag', 'kPa gauge']).pressureReference = 'gauge';
+add('pressure', 1000, ['kPaa', 'kPa absolute']).pressureReference = 'absolute';
 add('pressure', 101325, ['atm', 'atmosphere', 'atmospheres']);
 add('pressure', 3386.389, ['inHg', 'in Hg', 'in. Hg', 'inches of mercury']);
 add('pressure', 133.322387415, ['mmHg', 'mm Hg', 'torr', 'Torr']);
@@ -327,6 +334,8 @@ export function unitConverter(from: string, to: string): (x: number) => number {
   const ratio = a.k / b.k;
   const exponent = (a.exponent ?? 0) - (b.exponent ?? 0);
   const scale = timesPowerOfTwo(ratio, exponent);
+  const changeReference = a.pressureReference && b.pressureReference && a.pressureReference !== b.pressureReference;
+  const offsetInTarget = changeReference ? (a.pressureReference === 'gauge' ? 101325 : -101325) / b.k : -b.off;
   return (x) => {
     if (!Number.isFinite(x)) fail('The value to convert must be finite');
     if (a.dim === 'temperature' && x < -a.off) fail(`Temperature can't be below absolute zero (${-a.off} ${a.name})`);
@@ -340,7 +349,7 @@ export function unitConverter(from: string, to: string): (x: number) => number {
         mid = timesPowerOfTwo((offset / 2 ** shift) * ratio, shift + exponent);
       }
     }
-    const result = mid - b.off;
+    const result = mid + offsetInTarget;
     if (!Number.isFinite(result)) failOverflow(`The result in ${b.name} is too large to calculate`);
     return snap(result, Math.abs(mid));
   };
@@ -369,10 +378,29 @@ function snap(r: number, scale: number): number {
  */
 export function unitPhrase(text: string, known: (name: string) => boolean = isUnit): string | null {
   if (text.length > MAX_EXPR_LENGTH) return null;
-  const m = /^\s*(?:convert\s+)?(-?(?:\d[\d,]*(?:\.\d*)?|\.\d+))\s*([^\s\d(),"=+*/^-][^\s(),"=+*^]*(?:\^\d)?)\s+(?:to|in|into|as|->|→)\s+([^\s(),"=+*^]+(?:\^\d)?)\s*$/i.exec(text);
-  if (!m) return null;
-  // m^2 is how a keyboard writes m², which the table knows as m2.
-  const from = m[2], to = m[3];
-  if (!known(from) || !known(to)) return null;
-  return `convert(${m[1].replace(/,/g, '')}, "${from}", "${to}")`;
+  const separator = /\s(?:to|in|into|as|->|→)\s/i.exec(text);
+  if (!separator) return null;
+  const left = text.slice(0, separator.index).trim();
+  const to = text.slice(separator.index + separator[0].length).trim();
+  const prefix = /^(?:convert\s+)?([+−-]?[\d.,]+(?:[ \u00a0\u2009\u202f][\d.,]+)*(?:[eᴇ][+−⁻–-]?\d+)?)/i.exec(left);
+  if (!prefix) return null;
+  const from = left.slice(prefix[0].length).trim();
+  if (!from || !to || !known(from) || !known(to)) return null;
+
+  let quantity = prefix[1];
+  if (quantity.includes(',')) {
+    if (!/^[+−-]?\d{1,3}(?:,\d{3})+(?:\.\d*)?(?:[eᴇ][+−⁻–-]?\d+)?$/i.test(quantity)) return null;
+    quantity = quantity.replace(/,/g, '');
+  }
+  // Require one signed literal. A space can also mean multiplication in an expression.
+  try {
+    const tokens = tokenize(quantity);
+    const signed = tokens[0].type === 'op' && ['+', '-'].includes(tokens[0].value);
+    const number = tokens[signed ? 1 : 0];
+    if (number.type !== 'num' || tokens.length !== (signed ? 3 : 2)) return null;
+    const value = (signed ? tokens[0].value : '') + number.value;
+    return `convert(${value}, ${JSON.stringify(from)}, ${JSON.stringify(to)})`;
+  } catch {
+    return null;
+  }
 }

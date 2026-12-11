@@ -110,13 +110,14 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
           value={query}
           onValueChange={(v) => { setQuery(v); setActiveIdx(0); }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown' && items.length) {
               e.preventDefault();
               moveSelection(1);
             } else if (e.key === 'ArrowUp' && items.length) {
               e.preventDefault();
               moveSelection(-1);
-            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && items[safeIdx]) {
+            } else if (e.key === 'Enter' && items[safeIdx]) {
               e.preventDefault();
               onInsertFunction(items[safeIdx]);
               onOpenChange(false);

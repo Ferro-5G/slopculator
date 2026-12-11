@@ -13,6 +13,7 @@ import type { FigureEdit } from '../ui/figures';
 import { copyableValue } from '../ui/linestate';
 import { wholeAwareRange, type SliderRange } from '../ui/slider';
 import type { SheetNames } from '../ui/typeset';
+import { nextTableColumn } from '../ui/tables';
 import { canUnfold, stepAnswer, unfoldSteps } from '../ui/unfold';
 import { copyText } from './clipboard';
 import { downloadBlob, fileDate } from './download';
@@ -282,8 +283,7 @@ export function RowCard({
       ...(result?.error ? [{ text: friendlyError(result.error), error: true }] : []),
     ];
     const addCol = () => {
-      const nextIdx = row.columns.length + 1;
-      onUpdateRow(row.id, { columns: [...row.columns, { header: `c${nextIdx}`, cells: Array<string>(rowCount).fill('') }] });
+      onUpdateRow(row.id, { columns: [...row.columns, nextTableColumn(rows, row.columns, rowCount)] });
     };
 
     return (

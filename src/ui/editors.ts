@@ -1,13 +1,14 @@
+export { sheetNames as definedNames } from './links';
+
 export interface EditorSize { min: number; max: number; start: number }
 
 export const stepSize = (size: EditorSize, now: number, by: -1 | 1): number => Math.min(size.max, Math.max(size.min, now + by));
 
-export function definedNames(rows: readonly ({ kind: 'expr'; text: string } | { kind: 'table' })[]): Set<string> {
-  return new Set(rows.flatMap((r) => {
-    // A function's name counts too (`f(x) = …`): a list or matrix given it would define the name twice.
-    const m = r.kind === 'expr' ? /^\s*([\p{L}_][\p{L}\p{N}_]*)\s*(?:\([^()=]*\)\s*)?=(?!=)/u.exec(r.text) : null;
-    return m ? [m[1]] : [];
-  }));
+/** A shared suffix keeps x1 and y1 together even when only one of them is taken. */
+export function freeSuffix(used: ReadonlySet<string>, bases: readonly string[], start = 1): number {
+  let i = start;
+  while (bases.some((base) => used.has(base + i))) i++;
+  return i;
 }
 
 /** The first of an editor's names no line defines: a name a line already has would break both lines. Empty when all are taken. */

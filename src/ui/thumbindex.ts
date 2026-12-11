@@ -84,13 +84,20 @@ export function tileKey(tile: Tile, fluid: string = FLUIDS[0].key.ins!): Key {
 
 const si = (bank: string) => t(bank, 'SI', 'IP → SI', 'use metric (SI) units for the last argument');
 
+function tab(info: Omit<Tab, 'pages'>, loadPages: () => Page[]): Tab {
+  let pages: Page[] | undefined;
+  return { ...info, get pages() { return pages ??= loadPages(); } };
+}
+
 export const TABS: Tab[] = [
-  {
-    name: 'Math',
-    subtitle: 'Trig, logs, algebra, calculus, graphing & units',
-    glyph: 'ƒ',
-    symbol: 'function',
-    pages: [
+  tab(
+    {
+      name: 'Math',
+      subtitle: 'Trig, logs, algebra, calculus, graphing & units',
+      glyph: 'ƒ',
+      symbol: 'function',
+    },
+    () => [
       {
         name: 'Basic',
         note: 'Core trig, logs, powers, roots & equation solver',
@@ -157,13 +164,15 @@ export const TABS: Tab[] = [
         ],
       },
     ],
-  },
-  {
-    name: 'Stats',
-    subtitle: 'Normal curve, data summary, regression & inference',
-    glyph: 'x̄',
-    symbol: 'chart.bar',
-    pages: [
+  ),
+  tab(
+    {
+      name: 'Stats',
+      subtitle: 'Normal curve, data summary, regression & inference',
+      glyph: 'x̄',
+      symbol: 'chart.bar',
+    },
+    () => [
       {
         name: 'Normal',
         note: 'Normal curve areas, z-scores, percentiles & bell plots',
@@ -197,13 +206,15 @@ export const TABS: Tab[] = [
         ],
       },
     ],
-  },
-  {
-    name: 'Chance',
-    subtitle: 'Binomial, Poisson, permutations & expected value',
-    glyph: '⚄',
-    symbol: 'dice',
-    pages: [
+  ),
+  tab(
+    {
+      name: 'Chance',
+      subtitle: 'Binomial, Poisson, permutations & expected value',
+      glyph: '⚄',
+      symbol: 'dice',
+    },
+    () => [
       {
         name: 'Chance',
         note: 'Binomial & Poisson probabilities, counting & expected value',
@@ -217,13 +228,15 @@ export const TABS: Tab[] = [
         ],
       },
     ],
-  },
-  {
-    name: 'Matrix',
-    subtitle: 'Matrices, linear systems, vectors & transforms',
-    glyph: '[ ]',
-    symbol: 'square.grid.3x3',
-    pages: [
+  ),
+  tab(
+    {
+      name: 'Matrix',
+      subtitle: 'Matrices, linear systems, vectors & transforms',
+      glyph: '[ ]',
+      symbol: 'square.grid.3x3',
+    },
+    () => [
       {
         name: 'Matrix',
         note: 'Build matrices below — plus det, inv, rref & eigen',
@@ -246,13 +259,15 @@ export const TABS: Tab[] = [
         ],
       },
     ],
-  },
-  {
-    name: 'HVAC',
-    subtitle: 'Refrigerants, psychrometrics, coils, ducts & hydronics',
-    glyph: '❄',
-    symbol: 'snowflake',
-    pages: [
+  ),
+  tab(
+    {
+      name: 'HVAC',
+      subtitle: 'Refrigerants, psychrometrics, coils, ducts & hydronics',
+      glyph: '❄',
+      symbol: 'snowflake',
+    },
+    () => [
       {
         name: 'Refrig',
         note: 'Pick a refrigerant above — superheat, subcool & PT tables',
@@ -308,7 +323,7 @@ export const TABS: Tab[] = [
         ],
       },
     ],
-  },
+  ),
 ];
 
 export function tileFor(name: string): { tab: number; page: number; tile: number } | null {

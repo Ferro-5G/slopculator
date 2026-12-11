@@ -11,7 +11,7 @@ import {
 } from './values';
 import {
   factorial, nCr, nPr, normCdf, normalDensity, normBetween, invNormStd, binomPdf, binomRange, isWhole, ridders, integrate,
-  maxOf, minOf, hypotOf, roundTo, gcdOf, centeredData, unscaleProduct, scaledDifference,
+  maxOf, minOf, hypotOf, roundTo, gcdOf, centeredData, unscaleProduct, scaledDifference, scaledProductSum, timesPowerOfTwo,
 } from './numeric';
 import { registerMore } from './more';
 import { registerHvac } from './hvac';
@@ -172,14 +172,11 @@ function data(a: Value[], fn: string): number[] {
   return xs;
 }
 function mean(xs: readonly number[]): number {
-  let sum = 0, largest = 0;
-  for (const x of xs) {
-    sum += x;
-    largest = Math.max(largest, Math.abs(x));
-  }
-  if (Number.isFinite(sum)) return tidy(sum / xs.length, largest);
-  const data = centeredData(xs);
-  return tidy(data.mean * data.scale, largest);
+  const sum = dotProduct(xs.length, (i) => xs[i], () => 1, false);
+  if (Number.isFinite(sum)) return tidy(sum / xs.length);
+  if (xs.some((x) => !Number.isFinite(x))) fail('Statistics need finite data');
+  const { mantissa, exponent } = scaledProductSum(xs.map((x) => [x]));
+  return tidy(timesPowerOfTwo(mantissa / xs.length, exponent));
 }
 /** Interpolate without adding like-signed extremes or subtracting opposite-signed extremes. */
 function interpolate(lo: number, hi: number, t: number): number {
@@ -336,24 +333,44 @@ def(['hmean', 'harmean'], {
   min: 1, max: Infinity, usage: 'hmean(list): harmonic mean of positive numbers', fn: (a) => {
     const xs = data(a, 'hmean');
     if (xs.some((x) => x <= 0)) fail('hmean needs every value to be positive');
-    return tidy(xs.length / xs.reduce((s, x) => s + 1 / x, 0));
+    const least = minOf(xs);
+    if (least === Infinity) return Infinity;
+    // Each term is at most one, even when a reciprocal would overflow.
+    return tidy(least / (xs.reduce((sum, x) => sum + least / x, 0) / xs.length));
   },
 });
 def('wmean', {
   min: 2, max: 2, usage: 'wmean(values, weights)', fn: (a) => {
     const xs = nums(a[0], 'values'), ws = nums(a[1], 'weights');
     if (xs.length !== ws.length) fail(`${xs.length} values but ${ws.length} weights`);
-    if (ws.some((w) => w < 0)) fail('Weights can\'t be negative');
-    const total = ws.reduce((s, w) => s + w, 0);
+    let total = 0, lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < ws.length; i++) {
+      const w = ws[i];
+      if (w < 0) fail("Weights can't be negative");
+      if (!Number.isFinite(w)) fail('Weights must be finite');
+      if (w === 0) continue;
+      total += w;
+      lo = Math.min(lo, xs[i]);
+      hi = Math.max(hi, xs[i]);
+    }
     if (total === 0) fail('The weights add to 0');
-    return tidy(xs.reduce((s, x, k) => s + x * ws[k], 0) / total, xs.reduce((s, x, k) => s + Math.abs(x * ws[k]), 0) / total);
+    if (lo === hi) return lo;
+    const sum = dotProduct(xs.length, (i) => ws[i] === 0 ? 0 : xs[i], (i) => ws[i], false);
+    let average = sum / total;
+    if (Number.isFinite(lo) && Number.isFinite(hi)
+      && (!Number.isFinite(total) || !Number.isFinite(sum) || Math.abs(sum) < 2 ** -1022)) {
+      // Divide mantissas before restoring their relative scale: either sum may be outside the float range.
+      const numerator = scaledProductSum(xs.map((x, i) => [x, ws[i]]));
+      const denominator = scaledProductSum(ws.map((w) => [w]));
+      average = timesPowerOfTwo(numerator.mantissa / denominator.mantissa, numerator.exponent - denominator.exponent);
+    }
+    return Math.max(lo, Math.min(hi, tidy(average)));
   },
 });
 def('mad', {
   min: 1, max: Infinity, usage: 'mad(list): mean absolute deviation from the mean', fn: (a) => {
-    const xs = data(a, 'mad');
-    const m = xs.reduce((s, x) => s + x, 0) / xs.length;
-    return tidy(xs.reduce((s, x) => s + Math.abs(x - m), 0) / xs.length, xs.length * maxOf(xs.map(Math.abs)));
+    const { centered, scale } = centeredData(data(a, 'mad'));
+    return tidy((centered.reduce((sum, x) => sum + Math.abs(x), 0) / centered.length) * scale);
   },
 });
 def('zscores', {
@@ -700,7 +717,20 @@ function boundVar(args: Node[], fallback: string): string {
 function equationNode(n: Node): Node {
   if (n.k === 'rel') {
     if (n.ops.length !== 1 || n.ops[0] !== '=') fail('solve needs an equation like 2^x = 10, or an expression equal to 0');
-    return { k: 'bin', op: '-', a: n.items[0], b: n.items[1] };
+    const [lhs, rhs] = n.items;
+    if (rhs.k === 'num' && rhs.v === 0) n = lhs;
+    else if (lhs.k === 'num' && lhs.v === 0) n = rhs;
+    else return { k: 'bin', op: '-', a: lhs, b: rhs };
+  }
+  // Nonzero constant factors cannot change a root, but can flatten a neighborhood to zero in doubles.
+  const nonzero = (m: Node) => {
+    const literal = m.k === 'un' ? m.a : m;
+    return literal.k === 'num' && Number.isFinite(literal.v) && literal.v !== 0;
+  };
+  while (n.k === 'bin') {
+    if (n.op === '*' && nonzero(n.a)) n = n.b;
+    else if ((n.op === '*' || n.op === '/') && nonzero(n.b)) n = n.a;
+    else break;
   }
   return n;
 }
@@ -759,19 +789,22 @@ function secant(F: (x: number) => number, x0: number): number | null {
     if (d === 0) break;
     const c = b - (fb / d) * (b - a);
     a = b; fa = fb; b = c; fb = F(b);
-    if (Math.abs(b - a) < 1e-14 * Math.max(1, Math.abs(b))) break;
+    if (Math.abs(b - a) < 1e-14 * Math.max(1, Math.abs(b))) {
+      return Number.isFinite(fb) && Math.abs(fb) <= 1e-12 * residual ? b : null;
+    }
   }
-  return Number.isFinite(fb) && Math.abs(fb) <= 1e-12 * residual ? b : null;
+  // A reciprocal's residual shrinks indefinitely while the iterates run away.
+  return null;
 }
 
 function bisect(F: (x: number) => number, lo: number, hi: number, flo = F(lo)): number {
   for (let k = 0; k < 200; k++) {
-    const mid = (lo + hi) / 2;
+    const mid = lo + (hi - lo) / 2;
     const fm = F(mid);
     if (fm === 0 || mid === lo || mid === hi) return mid;
     if (Math.sign(fm) === Math.sign(flo)) { lo = mid; flo = fm; } else hi = mid;
   }
-  return (lo + hi) / 2;
+  return lo + (hi - lo) / 2;
 }
 
 /**
@@ -801,27 +834,30 @@ const SCAN_STEPS = 4000;
 function scanRoots(F: (x: number) => number, lo: number, hi: number, touching = false): number[] {
   const steps = SCAN_STEPS;
   const out: number[] = [];
-  const h = (hi - lo) / steps;
-  let x0 = lo, f0 = F(lo), before = NaN;
+  const width = hi - lo;
+  const h = Number.isFinite(width) ? width / steps : hi / steps - lo / steps;
+  let x0 = lo, f0 = F(lo), before = NaN, previousX = lo;
   for (let k = 1; k <= steps; k++) {
-    const x1 = k === steps ? hi : lo + k * h, f1 = F(x1);
+    const x1 = k === steps ? hi : Number.isFinite(width) ? lo + k * h : (1 - k / steps) * lo + (k / steps) * hi;
+    const f1 = F(x1);
     if (f0 === 0) out.push(x0);
     else if (Number.isFinite(f0) && Number.isFinite(f1) && f1 !== 0 && Math.sign(f0) !== Math.sign(f1)) {
       const r = bisect(F, x0, x1, f0);
       // A sign change across a pole (like 1/x at 0) is not a root.
-      if (Math.abs(F(r)) < 1e-6 * Math.max(Math.abs(f0), Math.abs(f1))) out.push(r);
+      if (Math.abs(F(r)) / Math.max(Math.abs(f0), Math.abs(f1)) < 1e-6) out.push(r);
     }
     if (touching && k >= 2) {
-      const r = touchRoot(F, x0 - h, x0, x1, before, f0, f1);
+      const r = touchRoot(F, previousX, x0, x1, before, f0, f1);
       if (r !== null) out.push(r);
     }
     before = f0;
+    previousX = x0;
     x0 = x1; f0 = f1;
   }
   if (f0 === 0) out.push(x0);
   const roots = [...new Set(out.map((r) => Number(r.toPrecision(13))))];
   if (!touching) return roots;
-  return roots.sort((a, b) => a - b).filter((r, k, all) => k === 0 || r - all[k - 1] > 1e-9 * Math.max(1, Math.abs(r)));
+  return roots.sort((a, b) => a - b).filter((r, k, all) => k === 0 || r - all[k - 1] > Math.max(h * 1e-9, 8 * Number.EPSILON * Math.abs(r)));
 }
 
 // ---------- calculus ----------

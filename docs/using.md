@@ -31,6 +31,7 @@ Write math naturally: `2x`, `3(4 + 5)`, `sin 30`, `√16`, `|x|`, `5!`, and `x²
 | `tax * 2` | Tells you `tax` is undefined and shows how to define it |
 | `1,250` | Offers `1250` |
 | `5 mi to km` | Evaluates as `convert(5, "mi", "km")` (`72 F to C` and `5 mi in km` work too) |
+| `0 psig to kPaa` | Returns 101.325 kPa absolute at standard atmospheric pressure. Use psig/psia or kPag/kPaa to specify both references. Plain psi and kPa scale the reading without changing its reference. |
 | `5 ft + 3 in` | Offers `5 + convert(3, "in", "ft")` |
 | `3 m + 2 s` | Reports that length and time cannot be added |
 | `percentile(0.95)` | Offers `invNorm(0.95)` for a normal percentile (`percentile(list, p)` is for lists) |

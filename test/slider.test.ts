@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { niceCeil, wholeAwareRange } from '../src/ui/slider';
+import { niceCeil, sliderFraction, sliderPosition, sliderStop, wholeAwareRange } from '../src/ui/slider';
 
 const lands = (value: number, r: { min: number; step: number }) => {
   const k = (value - r.min) / r.step;
@@ -64,5 +64,29 @@ describe('wholeAwareRange', () => {
   it('keeps a range the user set', () => {
     const own = { min: 1, max: 4, step: 0.5 };
     expect(wholeAwareRange(24.99, own)).toBe(own);
+  });
+});
+
+describe('slider touch and accessibility input', () => {
+  const min = -1.7e308, max = 1.7e308;
+  it.each([[0, min], [0.25, -8.5e307], [0.5, 0], [0.75, 8.5e307], [1, max]])(
+    'maps a fraction of %s back to its position on a wide track', (fraction, value) => {
+      expect(sliderFraction(value, min, max)).toBeCloseTo(fraction, 15);
+      const position = sliderPosition(fraction, min, max);
+      if (value === 0) expect(position).toBe(0);
+      else expect(position / value).toBeCloseTo(1, 15);
+    },
+  );
+  it('clamps a drag outside either end and reaches an off-grid endpoint', () => {
+    const r = { min: 1, max: 2, step: 0.3 };
+    expect(sliderStop(sliderPosition(-0.5, r.min, r.max), r)).toBe(1);
+    expect(sliderStop(sliderPosition(1.5, r.min, r.max), r)).toBe(2);
+    expect(sliderStop(2.3, r)).toBe(2);
+    expect(sliderStop(1.31, r)).toBe(1.3);
+  });
+  it('keeps single-step changes beyond ten digits', () => {
+    const r = { min: 10_000_000_000, max: 10_000_000_020, step: 1 };
+    expect(sliderStop(r.min + 1, r)).toBe(r.min + 1);
+    expect(sliderStop(r.max - 1, r)).toBe(r.max - 1);
   });
 });

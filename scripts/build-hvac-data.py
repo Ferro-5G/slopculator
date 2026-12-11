@@ -166,15 +166,46 @@ def sig(x, n):
     s = f'{r:.{max(d, 0)}f}'
     if '.' in s:
         s = s.rstrip('0').rstrip('.')
-    if s.startswith('0.'):
-        s = s[1:]
-    elif s.startswith('-0.'):
-        s = '-' + s[2:]
     return s or '0'
 
 
 def arr(xs, f):
     return '[' + ','.join(f(x) for x in xs) + ']'
+
+
+def base36(n):
+    if n < 0:
+        return '-' + base36(-n)
+    alphabet = '0123456789abcdefghijklmnopqrstuvwxyz'
+    digits = ''
+    while n:
+        n, digit = divmod(n, 36)
+        digits = alphabet[digit] + digits
+    return digits or '0'
+
+
+def packed_row(values, places):
+    previous, deltas = 0, []
+    for value in values:
+        whole, _, fraction = value.partition('.')
+        current = int(whole + fraction.ljust(places, '0'))
+        deltas.append(base36(current - previous))
+        previous = current
+    return ' '.join(deltas)
+
+
+def packed_grid(rows, places):
+    # Round at the same precision as the saturation data, then store integer differences.
+    return json.dumps(';'.join(packed_row([f'{x:.{places}f}' for x in row], places) for row in rows))
+
+
+def packed_volume(rows):
+    packed = []
+    for row in rows:
+        values = [sig(value, 5) for value in row]
+        places = max(len(value.partition('.')[2]) for value in values)
+        packed.append(f'{places} {packed_row(values, places)}')
+    return json.dumps(';'.join(packed))
 
 
 def table(name, spec, aka):
@@ -199,27 +230,30 @@ def table(name, spec, aka):
     gas = []
     gas_top = math.floor(top / SH_T_STEP) * SH_T_STEP
     for t in range(T_MIN, gas_top + 1, SH_T_STEP):
-        gas.append([fl.vapor(t, sh) for sh in SUPERHEATS])
+        gas.append([fl.vapor(t, sh) for sh in SUPERHEATS[1:]])
     fl.top = top
-    lines = [
-        f"  {{ name: '{name}', aka: {json.dumps(aka)}, tc: {fl.tc:.1f}, top: {top},",
-        f"    pb: {arr(pb, lambda x: sig(x, 6))},",
+    fields = [
+        f'"tc":{fl.tc:.1f}',
+        f'"top":{top}',
+        f'"pb":{arr(pb, lambda x: sig(x, 6))}',
     ]
     if any(abs(a - b) > 1e-6 * b for a, b in zip(pb, pd)):
-        lines.append(f"    pd: {arr(pd, lambda x: sig(x, 6))},")
-    lines += [
-        f"    hl: {arr([x[1] for x in liq], lambda x: f'{x:.2f}')},",
-        f"    sl: {arr([x[2] for x in liq], lambda x: f'{x:.4f}')},",
-        f"    dl: {arr([1 / x[3] for x in liq], lambda x: f'{x:.1f}')},",
-        f"    hv: {arr([x[1] for x in vap], lambda x: f'{x:.2f}')},",
-        f"    sv: {arr([x[2] for x in vap], lambda x: f'{x:.4f}')},",
-        f"    vv: {arr([x[3] for x in vap], lambda x: sig(x, 5))},",
-        f"    gh: {arr(gas, lambda row: arr([c[0] for c in row], lambda x: f'{x:.2f}'))},",
-        f"    gs: {arr(gas, lambda row: arr([c[1] for c in row], lambda x: f'{x:.4f}'))},",
-        f"    gv: {arr(gas, lambda row: arr([c[2] for c in row], lambda x: sig(x, 5)))},",
-        "  },",
+        fields.append(f'"pd":{arr(pd, lambda x: sig(x, 6))}')
+    fields += [
+        f'"hl":{arr([x[1] for x in liq], lambda x: f"{x:.2f}")}',
+        f'"sl":{arr([x[2] for x in liq], lambda x: f"{x:.4f}")}',
+        f'"dl":{arr([1 / x[3] for x in liq], lambda x: f"{x:.1f}")}',
+        f'"hv":{arr([x[1] for x in vap], lambda x: f"{x:.2f}")}',
+        f'"sv":{arr([x[2] for x in vap], lambda x: f"{x:.4f}")}',
+        f'"vv":{arr([x[3] for x in vap], lambda x: sig(x, 5))}',
+        f'"gh":{packed_grid([[c[0] for c in row] for row in gas], 2)}',
+        f'"gs":{packed_grid([[c[1] for c in row] for row in gas], 4)}',
+        f'"gv":{packed_volume([[c[2] for c in row] for row in gas])}',
     ]
-    return fl, '\n'.join(lines)
+    fields[0] = '{' + fields[0]
+    fields[-1] += '}'
+    payload = " +\n".join('    ' + repr(field if i == len(fields) - 1 else field + ',') for i, field in enumerate(fields))
+    return fl, f"  refrigerant('{name}', {json.dumps(aka)},\n{payload},\n  ),"
 
 
 def vectors(fluids):
@@ -271,7 +305,6 @@ def main():
 // Enthalpy and entropy are zero for saturated liquid at -40 °F. pd is left out when bubble and dew match.
 export interface RefData {{
   name: string;
-  aka: string[];
   tc: number;
   top: number;
   pb: number[];
@@ -295,7 +328,45 @@ export const REF_PSI = {PSIA};
 export const REF_ATM = {ATM};
 export const REF_KGM3_PER_LBFT3 = {KGM3_PER_LBFT3};
 
-export const REFRIGERANTS: RefData[] = [
+// The grids store base-36 differences. Volume rows carry their own decimal precision.
+function grid(rows: string, scale?: number): number[][] {{
+  return rows.split(';').map((row) => {{
+    const deltas = row.split(' ');
+    const divisor = scale ?? 10 ** Number(deltas.shift());
+    let value = 0;
+    return deltas.map((delta) => {{
+      value += parseInt(delta, 36);
+      return value / divisor;
+    }});
+  }});
+}}
+
+interface RefEntry {{
+  name: string;
+  aka: string[];
+  data: () => RefData;
+}}
+
+type PackedRef = Omit<RefData, 'name' | 'gh' | 'gs' | 'gv'> & {{ gh: string; gs: string; gv: string }};
+
+function refrigerant(name: string, aka: string[], payload: string): RefEntry {{
+  let cached: RefData | undefined;
+  return {{ name, aka, data: () => {{
+    if (cached) return cached;
+    const {{ gh, gs, gv, ...data }} = JSON.parse(payload) as PackedRef;
+    const r = {{ name, ...data, gh: grid(gh, 100), gs: grid(gs, 10000), gv: grid(gv) }};
+    // Zero superheat is saturated vapor at the same dew point.
+    for (let i = 0; i < r.gh.length; i++) {{
+      const sat = i * REF_GAS_STEP / REF_SAT_STEP;
+      r.gh[i].unshift(r.hv[sat]);
+      r.gs[i].unshift(r.sv[sat]);
+      r.gv[i].unshift(r.vv[sat]);
+    }}
+    return cached = r;
+  }} }};
+}}
+
+export const REFRIGERANTS: RefEntry[] = [
 """
     with open(os.path.join(ROOT, 'src/engine/refrigerants-data.ts'), 'w', encoding='utf-8') as f:
         f.write(header + '\n'.join(chunks) + '\n];\n')

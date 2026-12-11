@@ -51,7 +51,7 @@ export function readLinkQueries(hash: string): { lines: string[]; malformed: num
 }
 
 /** The names a sheet's lines and table columns define, and with line letters on, each line's letter. */
-export function sheetNames(rows: readonly RowInput[], lineNames = false): Set<string> {
+export function sheetNames(rows: readonly ({ kind: 'expr'; text: string } | { kind: 'table'; columns: readonly { header: string }[] })[], lineNames = false): Set<string> {
   const names = rows.flatMap((r) => (r.kind === 'table' ? r.columns.map((c) => c.header.trim()) : [lineDefines(r.text) ?? '']));
   // A definition of A takes the letter from line 1, so A + 1 on the sheet would read the link's A.
   if (lineNames) names.push(...rows.map((_, k) => lineName(k)));

@@ -33,23 +33,26 @@ export function markFinder(xs: number[], yr: number, yInt: boolean): (curves: Ma
         } else if (prev !== 0 && Math.sign(prev) !== Math.sign(cur)) {
           const r = bisect(g, xs[k - 1], xs[k]);
           // Reject sign flips across a pole.
-          if (Math.abs(g(r)) < 1e-6 * Math.max(1, scale(r))) rs.push(r);
+          const residual = Math.abs(g(r));
+          const tolerance = Math.max(1e-6 * Math.min(Math.abs(prev), Math.abs(cur)), 8 * Number.EPSILON * scale(r));
+          if (residual === 0 || residual < tolerance) rs.push(r);
         }
       }
       prev = cur;
     }
     return rs;
   };
-  const clean = (v: number) => (Math.abs(v) < yr * 1e-12 ? 0 : Number(v.toPrecision(12)));
+  const clean = (v: number, span: number) => (Math.abs(v) < span * 1e-12 ? 0 : Number(v.toPrecision(12)));
+  const xr = xs[xs.length - 1] - xs[0];
   const forCurve = (f: CurveFn) => {
     const cached = sampled.get(f);
     if (cached) return cached;
     const y = xs.map(f);
     const marks: Mark[] = [];
-    for (const r of roots(f, () => 1, y)) marks.push({ x: clean(r), y: 0, kind: 'zero' });
+    for (const r of roots(f, () => 0, y)) marks.push({ x: clean(r, xr), y: 0, kind: 'zero' });
     if (yInt && xs[0] < 0 && xs[xs.length - 1] > 0) {
       const y0 = f(0);
-      if (Number.isFinite(y0)) marks.push({ x: 0, y: clean(y0), kind: 'y-int' });
+      if (Number.isFinite(y0)) marks.push({ x: 0, y: clean(y0, yr), kind: 'y-int' });
     }
     // Extrema: the slope changes sign between samples; refined with a golden-section search.
     for (let k = 1; k < xs.length - 1; k++) {
@@ -72,7 +75,7 @@ export function markFinder(xs: number[], yr: number, yInt: boolean): (curves: Ma
         if (sgn * f(m1) < sgn * f(m2)) hi = m2; else lo = m1;
       }
       const x = (lo + hi) / 2, v = f(x);
-      if (Number.isFinite(v) && Math.abs(v - b) < yr) marks.push({ x: clean(x), y: clean(v), kind: isMax ? 'max' : 'min' });
+      if (Number.isFinite(v) && Math.abs(v - b) < yr) marks.push({ x: clean(x, xr), y: clean(v, yr), kind: isMax ? 'max' : 'min' });
     }
     const sample = { y, marks, pairs: new WeakMap<CurveFn, Mark[]>() };
     sampled.set(f, sample);
@@ -90,8 +93,8 @@ export function markFinder(xs: number[], yr: number, yInt: boolean): (curves: Ma
         if (intersections === undefined) {
           const gy = forCurve(g).y;
           const diff = (x: number) => f(x) - g(x);
-          intersections = roots(diff, (x) => Math.abs(f(x)) + Math.abs(g(x)), y.map((v, k) => v - gy[k]))
-            .map((r) => ({ x: clean(r), y: clean(f(r)), kind: 'intersection' }));
+          intersections = roots(diff, (x) => Math.max(Math.abs(f(x)), Math.abs(g(x))), y.map((v, k) => v - gy[k]))
+            .map((r) => ({ x: clean(r, xr), y: clean(f(r), yr), kind: 'intersection' }));
           pairs.set(g, intersections);
         }
         intersections.forEach(add);

@@ -411,6 +411,39 @@ describe('more stats', () => {
     expect(row('quartiles(L)', 'IQR', DEG, L)).toBe(2);
     expect(err('percentile({1, 2}, 150)')).toMatch(/0 to 100/);
   });
+  it.each([
+    ['hmean({1e-310, 1e-310})', 1e-310],
+    ['harmean({5e-324, 1})', 1e-323],
+    ['hmean({1e308, 1e308})', 1e308],
+    ['mad({1e308, 1e308})', 0],
+    ['mad({-1e308, 1e308})', 1e308],
+    ['mad({10000000000000000, 10000000000000002})', 1],
+    ['wmean({2,4}, {1e308,1e308})', 3],
+    ['wmean({1e308,-1e308,3}, {10,10,10})', 1],
+    ['wmean({1e-200,2e-200}, {1e-200,1e-200})', 1.5e-200],
+    ['wmean({0,1e300}, {1e200,1e-200})', 1e-100],
+    ['wmean({inf,3}, {0,1})', 3],
+    ['wmean({1.7976931348623157e308, 1.7976931348623157e308}, {1e308,1e308})', Number.MAX_VALUE],
+    ['wmean({1e308,1e308}, {1,0})', 1e308],
+  ] as const)('%s keeps its representable result', (expression, expected) => {
+    const result = n(expression);
+    if (!expected || Math.abs(expected) < 2 ** -1022) expect(result).toBe(expected);
+    else expect(result / expected).toBeCloseTo(1, 14);
+  });
+
+  it('keeps the largest finite constant when the weights also reach the float limit', () => {
+    const large = Array<string>(9).fill(String(Number.MAX_VALUE)).join(',');
+    expect(n(`wmean({${large}}, {${large}})`)).toBe(Number.MAX_VALUE);
+  });
+
+  it('explains invalid weights and harmonic mean inputs', () => {
+    expect(err('wmean({1,2}, {1})')).toMatch(/weights/);
+    expect(err('wmean({1,2}, {1,-1})')).toMatch(/negative/);
+    expect(err('wmean({1,2}, {0,0})')).toMatch(/add to 0/);
+    expect(err('wmean({1,2}, {1,inf})')).toMatch(/finite/);
+    expect(err('hmean({1,0})')).toMatch(/positive/);
+  });
+
   it('means and spread', () => {
     expect(n('gmean({1, 4, 16})')).toBe(4);
     expect(n('hmean({1, 2, 4})')).toBeCloseTo(12 / 7, 15);

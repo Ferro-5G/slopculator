@@ -3,7 +3,7 @@ import type { Builtin, Def } from './builtin-types';
 import type { Env } from './evaluator';
 import {
   type Value, num, nums, list, point, matrix, record, complex, text, typeName, mapNum, tidy, pos, prob, whole,
-  matRank, matInverse, matMulTidy, dotProduct, finiteLinear, arith,
+  matRank, matInverse, matMulTidy, dotProduct, finiteLinear, arith, ratioProduct,
 } from './values';
 import {
   erf, erfc, gamma, lgamma, betaFn, tPdf, tBetween, invT, chi2Pdf, chi2Between, fPdf, fBetween,
@@ -210,8 +210,9 @@ function fromBase(raw: string, b: number | null): number {
     if (m) s = s.slice(2);
   }
   if (!s) fail(`"${raw}" has no digits`);
-  const [whole_, frac = ''] = s.split('.');
-  if (s.split('.').length > 2) fail(`"${raw}" has more than one point`);
+  const [whole_, frac = '', extra] = s.split('.');
+  if (extra !== undefined) fail(`"${raw}" has more than one point`);
+  if (!whole_ && !frac) fail(`"${raw}" has no digits`);
   const digit = (ch: string): number => {
     const d = parseInt(ch, 36);
     if (Number.isNaN(d) || d >= b!) fail(`"${ch}" isn't a digit in base ${b}`);
@@ -610,10 +611,33 @@ export function registerMore(def: Def): void {
     return value;
   });
   const periods = (n: number) => { if (!(n > 0)) fail(`The number of periods must be positive, got ${n}`); return n; };
+  // expm1(growth)/rate is the annuity factor. Scale the payment before restoring a
+  // factor outside the float range. PMT divides by the present-value factor.
+  const annuity = (kind: 'payment' | 'present' | 'future', amount: number, rate: number, n: number) => {
+    const payment = kind === 'payment';
+    if (rate === 0) return payment ? amount / n : amount * n;
+    const logRate = Math.log1p(rate);
+    const growth = (kind === 'future' ? n : -n) * logRate;
+    if (Math.abs(growth) < 2 ** -1022) {
+      // expm1(growth) equals growth to working precision. Form the factor before growth loses bits.
+      const ratio = rate / logRate;
+      return payment ? ratioProduct(amount, ratio, n) : ratioProduct(amount, n, ratio);
+    }
+    const delta = Math.abs(Math.expm1(growth));
+    if (Number.isFinite(delta)) {
+      return payment ? ratioProduct(amount, Math.abs(rate), delta) : ratioProduct(amount, delta, Math.abs(rate));
+    }
+    const logFactor = growth - Math.log(Math.abs(rate));
+    return Math.sign(amount) * Math.exp(Math.log(Math.abs(amount)) + (payment ? -logFactor : logFactor));
+  };
   def('simple', {
     min: 3, max: 3, usage: 'simple(P, r, t) = P(1 + rt), the balance with simple interest', fn: (a) => {
       const [P, r, t] = money(a, ['P', 'r', 't']);
-      return P === 0 ? P : tidy(finiteLinear(P * (1 + r * t), 'The balance'));
+      if (P === 0) return P;
+      const interest = r * t;
+      if (Number.isFinite(interest)) return tidy(finiteLinear(P * (1 + interest), 'The balance'));
+      const { mantissa, exponent } = scaledProductSum([[P], [P, r, t]]);
+      return tidy(finiteLinear(timesPowerOfTwo(mantissa, exponent), 'The balance'));
     },
   });
   def('pmt', {
@@ -622,8 +646,7 @@ export function registerMore(def: Def): void {
       periods(n);
       if (r <= -1) fail(`The rate must be above −1 (−100%), got ${r}`);
       if (pv === 0) return 0;
-      const growth = n * Math.log1p(r);
-      const payment = r === 0 || growth === 0 ? pv / n : pv * (r / -Math.expm1(-growth));
+      const payment = annuity('payment', pv, r, n);
       return tidy(finiteLinear(payment, 'The payment'));
     },
   });
@@ -633,8 +656,7 @@ export function registerMore(def: Def): void {
       periods(n);
       if (r <= -1) fail(`The rate must be above −1 (−100%), got ${r}`);
       if (p === 0) return 0;
-      const growth = n * Math.log1p(r);
-      const balance = r === 0 || growth === 0 ? p * n : p * (Math.expm1(growth) / r);
+      const balance = annuity('future', p, r, n);
       return tidy(finiteLinear(balance, 'The future value'));
     },
   });
@@ -644,8 +666,7 @@ export function registerMore(def: Def): void {
       periods(n);
       if (r <= -1) fail(`The rate must be above −1 (−100%), got ${r}`);
       if (p === 0) return 0;
-      const growth = n * Math.log1p(r);
-      const balance = r === 0 || growth === 0 ? p * n : p * (-Math.expm1(-growth) / r);
+      const balance = annuity('present', p, r, n);
       return tidy(finiteLinear(balance, 'The present value'));
     },
   });

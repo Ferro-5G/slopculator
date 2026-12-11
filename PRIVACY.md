@@ -4,7 +4,7 @@ Slopculator runs directly in your browser. Your calculations, sheets, and graphs
 
 ## Your data
 
-Your sheets, history, and preferences are saved in your browser's local storage so they are still there when you come back. That data only leaves your device when you choose to copy something, export a sheet, or save a graph. Clearing site data in your browser removes it completely.
+Your sheets, history, and preferences are saved in your browser's local storage so they are still there when you come back. You can copy results, export sheets and graphs, or share an expression link. Anyone who receives the link can read the expressions it contains. The browser keeps those expressions in the part of the URL after the # and does not send them to the website when opening the link. Clearing site data in your browser removes it completely.
 
 ## How the app runs
 
@@ -24,4 +24,4 @@ The repository and downloadable HTML builds are hosted on GitHub under GitHub's 
 
 If this ever changes, we will update this page and its date before anything new is collected. If you have questions, open an issue on [GitHub](https://github.com/Ferro-5G/slopculator/issues).
 
-Last updated 22 November 2026.
+Last updated 10 December 2026.

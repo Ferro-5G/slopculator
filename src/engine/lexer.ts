@@ -1,4 +1,4 @@
-import { CalcError, MAX_EXPR_LENGTH, TOO_BIG } from './errors';
+import { CalcError, MAX_EXACT_BITS, MAX_EXPR_LENGTH, TOO_BIG } from './errors';
 import { fromLatex } from './latex';
 
 type TokType = 'num' | 'ident' | 'op' | 'str' | 'eof';
@@ -166,6 +166,8 @@ export function lexedText(src: string): string {
   return plain;
 }
 
+const basedLiteral = /0(?:[xX]([0-9a-fA-F]+)|[bB]([01]+))(?![\p{L}\p{N}_.])/uy;
+
 export function tokenize(src: string): Token[] {
   src = lexedText(src);
   const out: Token[] = [];
@@ -269,10 +271,13 @@ export function tokenize(src: string): Token[] {
     }
     // 0x1F and 0b101, as code writes sixteen's and two's digits.
     if (c === 48) {
-      const based = /^0(?:[xX]([0-9a-fA-F]+)|[bB]([01]+))(?![\p{L}\p{N}_.])/u.exec(src.slice(i, i + 60));
+      basedLiteral.lastIndex = i;
+      const based = basedLiteral.exec(src);
       if (based) {
         // The token's text is the exact whole number, so exact math reads 0x20000000000001 past the double's 2^53.
-        const v = BigInt(based[1] ? `0x${based[1]}` : `0b${based[2]}`);
+        const digits = (based[1] ?? based[2]).replace(/^0+/, '') || '0';
+        if (digits.length * (based[1] ? 4 : 1) > MAX_EXACT_BITS) throw new CalcError(TOO_BIG, i);
+        const v = BigInt((based[1] ? '0x' : '0b') + digits);
         out.push({ type: 'num', value: v.toString(), num: Number(v), pos: i });
         i += based[0].length;
         continue;
@@ -301,17 +306,29 @@ export function tokenize(src: string): Token[] {
           }
         }
       }
+      // Copied decimals group digits to the right of the point in threes, with a shorter final group.
+      // Keep an ordinary space after the decimal available for implicit multiplication.
+      if (dot && i - start >= 4 && src[i - 4] === '.') {
+        while (src[i] !== ' ' && GROUP_SPACES.has(src[i])) {
+          const group = /^\d{1,3}(?!\d)/.exec(src.slice(i + 1, i + 5));
+          if (!group) break;
+          i += 1 + group[0].length;
+          if (group[0].length < 3) break;
+        }
+      }
       let s = src.slice(start, i).replace(/[ \u00a0\u2009\u202f]/g, '');
       if (s === '.') throw new CalcError('A lone "." is not a number', start);
       const e = src.charCodeAt(i);
       // 3ᴇ5 is how a TI prints 3 × 10⁵.
       if (e === 101 || e === 69 || src[i] === 'ᴇ') {
         let j = i + 1;
-        const sign = src.charCodeAt(j);
-        if (sign === 43 || sign === 45) j++;
+        const sign = src[j];
+        const negative = sign === '-' || sign === '−' || sign === '⁻' || sign === '–';
+        if (negative || sign === '+') j++;
+        const digits = j;
         if (isDigit(src.charCodeAt(j))) {
           while (j < n && isDigit(src.charCodeAt(j))) j++;
-          s += 'e' + src.slice(i + 1, j);
+          s += 'e' + (negative ? '-' : src.slice(i + 1, digits)) + src.slice(digits, j);
           i = j;
         }
       }

@@ -18,6 +18,7 @@ import { CHOICES, SWITCHES, type ModePatch } from '../ui/modes';
 import { findInsert, type FnEntry } from '../ui/search';
 import { stepSliderAnimation, type SliderDirection, type SliderRange } from '../ui/slider';
 import { starterRows, type Starter } from '../ui/starters';
+import { copyTableColumns } from '../ui/tables';
 import { sheetNames } from '../ui/typeset';
 import { movedLabel, UndoStack, type Step } from '../ui/undo';
 import { ComposerDock, type ComposerDockHandle } from './ComposerDock';
@@ -575,7 +576,7 @@ export function App() {
       if (idx < 0) return now;
       const src = now[idx];
       const copy: DocRow = src.kind === 'table'
-        ? { ...src, id: newRowId(), color: nextColor(now), columns: src.columns.map((c) => ({ ...c, cells: [...c.cells] })), example: undefined }
+        ? { ...src, id: newRowId(), color: nextColor(now), columns: copyTableColumns(now, src.columns), example: undefined }
         : { ...src, id: newRowId(), color: nextColor(now), example: undefined };
       copyId = copy.id;
       return [...now.slice(0, idx + 1), copy, ...now.slice(idx + 1)];
@@ -590,7 +591,7 @@ export function App() {
     let tableId: string | null = null;
     changeRows('Added table', (now) => {
       const kept = filledRows(now);
-      const table = makeTableRow(nextColor(kept));
+      const table = makeTableRow(kept);
       tableId = table.id;
       return [...kept, table];
     });
@@ -859,7 +860,7 @@ export function App() {
   }, [doc.rows, results, doc.display, notify]);
 
   const handleCopyLink = useCallback(() => {
-    const link = expressionLink(rows, HOME_URL ? location.href : undefined);
+    const link = expressionLink(rows, HOME_URL ? location.origin + location.pathname : undefined);
     if ('message' in link) return notify(link.message);
     void copyText(link.url).then((ok) => notify(ok ? 'Copied expression link' : 'Clipboard unavailable'));
   }, [rows, notify]);
@@ -878,11 +879,11 @@ export function App() {
     insertInComposer(findInsert(entry, '"R410A"'));
   }, [insertInComposer, notify, recentFns]);
 
-  const returnAfterInsert = () => {
-    if (!focusAfterInsert.current) return true;
+  // On ordinary dismissal, Base UI preserves focus if the user has already moved it elsewhere.
+  const returnAfterInsert = focusAfterInsert.current ? () => {
     focusAfterInsert.current = false;
     return composerRef.current?.input() ?? true;
-  };
+  } : undefined;
 
   // ---- Modes and the look, which are not undo steps ------------------------------------------------------------------
 

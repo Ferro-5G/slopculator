@@ -44,10 +44,10 @@
             </div>
           </div>
 
-          <div class="shots">
-            <img class="shot desktop" src="{{desktop}}" width="1440" height="900" alt="Slopculator on desktop: a sheet with two sliders and two equations floating over the left of a full-window graph of a sine wave and a parabola." />
-            <img class="shot phone" src="{{phone}}" width="390" height="844" alt="Slopculator on a phone. A slider connects to two equation blocks on the canvas, above an inline graph, composer, and keypad." />
-          </div>
+          <picture class="shots">
+            <source media="(max-width: 720px)" srcset="app-phone.webp" width="390" height="844" />
+            <img class="shot" src="app-desktop.webp" width="1440" height="900" alt="A Slopculator sheet with two sliders and equations, alongside the graph they control." />
+          </picture>
         </div>
       </section>
       <section class="redline" aria-labelledby="redline-title">

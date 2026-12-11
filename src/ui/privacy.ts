@@ -2,13 +2,13 @@
  * The privacy policy: shown in the app, published at /privacy on a hosted copy, and kept as PRIVACY.md (a test holds
  * the three together). A paragraph may hold [text](https://link) links and nothing else.
  */
-export const PRIVACY_UPDATED = '22 November 2026';
+export const PRIVACY_UPDATED = '10 December 2026';
 export const PRIVACY_INTRO = 'Slopculator runs directly in your browser. Your calculations, sheets, and graphs stay on your device, and there are no accounts, ads, or analytics.';
 export const PRIVACY: { heading: string; paragraphs: string[] }[] = [
   {
     heading: 'Your data',
     paragraphs: [
-      'Your sheets, history, and preferences are saved in your browser\'s local storage so they are still there when you come back. That data only leaves your device when you choose to copy something, export a sheet, or save a graph. Clearing site data in your browser removes it completely.',
+      'Your sheets, history, and preferences are saved in your browser\'s local storage so they are still there when you come back. You can copy results, export sheets and graphs, or share an expression link. Anyone who receives the link can read the expressions it contains. The browser keeps those expressions in the part of the URL after the # and does not send them to the website when opening the link. Clearing site data in your browser removes it completely.',
     ],
   },
   {

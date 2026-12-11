@@ -54,8 +54,18 @@ export const SYNONYMS: Record<string, string[]> = {
   poissonpdf: ['poisson', 'exactly'],
 };
 
-const TILE_WORDS = new Map<string, string>();
-for (const t of TABS) for (const p of t.pages) for (const tile of p.tiles) TILE_WORDS.set(tile.name, `${TILE_WORDS.get(tile.name) ?? ''} ${faceText(tile.face)} ${tile.say}`.trim());
+let tileWords: Map<string, string> | undefined;
+
+function wordsForTile(name: string): string {
+  if (!tileWords) {
+    const words = new Map<string, string>();
+    for (const tab of TABS) for (const page of tab.pages) for (const tile of page.tiles) {
+      words.set(tile.name, `${words.get(tile.name) ?? ''} ${faceText(tile.face)} ${tile.say}`.trim());
+    }
+    tileWords = words;
+  }
+  return tileWords.get(name) ?? '';
+}
 
 /**
  * What people almost always mean by a percentile question: a z (or x) for an area under the normal curve. invNorm and
@@ -145,7 +155,7 @@ function plainScore(q: string, e: FnEntry, phrase: boolean): number {
     if (q.length >= 3 && syn.some((s) => startsAWord(s, q))) return 700;
     if (q.length >= 3 && startsAWord(e.words, q)) return 690;
   }
-  const hayWords = `${name} ${e.words} ${e.detail} ${e.bank ?? ''} ${syn.join(' ')} ${TILE_WORDS.get(e.name) ?? ''}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u);
+  const hayWords = `${name} ${e.words} ${e.detail} ${e.bank ?? ''} ${syn.join(' ')} ${wordsForTile(e.name)}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u);
   const near = [...nameWords(e.name), ...`${e.words} ${syn.join(' ')}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u)].filter(Boolean);
   const nearStarts = (w: string) => near.some((t) => t.startsWith(w));
   const nameAndBank = `${name} ${e.words} ${e.bank ?? ''} ${syn.join(' ')}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u);
@@ -166,7 +176,7 @@ function plainScore(q: string, e: FnEntry, phrase: boolean): number {
 function overlapScore(content: string[], e: FnEntry): number {
   if (content.length < 2) return -1;
   const syn = (SYNONYMS[e.name] ?? []).join(' ');
-  const hay = new Set([...nameWords(e.name), ...`${e.words} ${e.detail} ${e.bank ?? ''} ${syn} ${TILE_WORDS.get(e.name) ?? ''}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u)].filter(Boolean).map(stem));
+  const hay = new Set([...nameWords(e.name), ...`${e.words} ${e.detail} ${e.bank ?? ''} ${syn} ${wordsForTile(e.name)}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u)].filter(Boolean).map(stem));
   const near = [...nameWords(e.name), ...`${e.words} ${syn}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u)].filter(Boolean);
   const matched = content.map(stem).filter((w) => hay.has(w) || (w.length >= 4 && near.some((t) => t.startsWith(w)))).length;
   return matched >= 2 && matched * 2 >= content.length ? Math.min(60 + 40 * matched, 260) : -1;

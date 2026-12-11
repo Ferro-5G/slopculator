@@ -37,7 +37,7 @@ function poleBetween(f: (x: number) => number, a: number, b: number): number | n
     if (m === lo || m === hi) break;
     const fm = f(m);
     if (!Number.isFinite(fm)) { lo = hi = m; break; }
-    if (fm * flo > 0) { lo = m; flo = fm; } else hi = m;
+    if (fm !== 0 && Math.sign(fm) === Math.sign(flo)) { lo = m; flo = fm; } else hi = m;
   }
   const m = (lo + hi) / 2, step = (b - a) * 1e-6;
   // The smaller neighbour: a sample that lands almost on the pole is already huge, and must not hide it.
@@ -48,7 +48,7 @@ function poleBetween(f: (x: number) => number, a: number, b: number): number | n
 export const POLE_JUMP = 0.25;
 
 export function asymptoteAcross(f: (x: number) => number, a: number, ya: number, b: number, yb: number): number | null {
-  return ya * yb < 0 ? poleBetween(f, a, b) : null;
+  return (ya < 0 && yb > 0) || (ya > 0 && yb < 0) ? poleBetween(f, a, b) : null;
 }
 
 /** True when a visible step keeps most of its height as we narrow the interval around it. */

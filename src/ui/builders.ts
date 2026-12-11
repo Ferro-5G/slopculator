@@ -4,9 +4,11 @@ import { evaluateDocument, parseLine, type RowInput } from '../engine/document';
 import { errorText } from '../engine/errors';
 import type { Settings } from '../engine/evaluator';
 import { plainValue, type DisplayOpts } from '../engine/format';
+import { tokenize } from '../engine/lexer';
+import { CLOSERS, OPENERS, pieces } from './brackets';
 import { isDist } from '../engine/values';
 import { isEmptyLine } from './document';
-import { definedNames, freeName, nameProblem } from './editors';
+import { definedNames, freeName, freeSuffix, nameProblem } from './editors';
 
 export type FormBuilderKind = 'calc' | 'normal' | 'data' | 'chance' | 'hvac';
 
@@ -59,18 +61,30 @@ export interface FormBuilderSpec {
 export const BUILDER_FLUIDS = ['R-410A', 'R-454B', 'R-32', 'R-22', 'R-134a', 'R-404A'] as const;
 const fluidArg = (f: string): string => `"${(f || 'R-410A').replace(/^R-?/i, 'R')}"`;
 
-const PLAIN_NUMBER = /^[-+−]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i;
+const PLAIN_NUMBER = /^[-+−]?(?:\d+\.?\d*|\.\d+)(?:[eᴇ][-+−⁻–]?\d+)?$/i;
 
 /**
  * Parses a free-form list separated by commas, semicolons or newlines. Spaces separate items only in a run of plain
  * numbers (`12 15 18`, pasted from a column); anywhere else they belong to the item, so `2 + 3` stays one item.
  */
 export function parseListItems(raw: string): string[] {
-  return raw
-    .split(/[\n,;]+/)
-    .map((s) => s.trim())
+  return pieces(raw, 0, raw.length, OPENERS, CLOSERS, ',;\r\n')
+    .map(([from, to]) => raw.slice(from, to).trim())
     .filter(Boolean)
     .flatMap((chunk) => {
+      // The lexer distinguishes a printed number such as 1 234 from two space-separated items.
+      if (/[\u00a0\u2009\u202f]/.test(chunk)) {
+        const groups = chunk.split(/[^\S\u00a0\u2009\u202f]+/);
+        const oneNumber = groups.every((word) => {
+          if (PLAIN_NUMBER.test(word)) return true;
+          if (!PLAIN_NUMBER.test(word.replace(/[\u00a0\u2009\u202f]/g, ''))) return false;
+          try {
+            const tokens = tokenize(word.replace(/^[-+−]/, ''));
+            return tokens.length === 2 && tokens[0].type === 'num';
+          } catch { return false; }
+        });
+        if (oneNumber) return groups;
+      }
       const words = chunk.split(/\s+/);
       return words.length > 1 && words.every((w) => PLAIN_NUMBER.test(w)) ? words : [chunk];
     });
@@ -474,7 +488,7 @@ export function dataListSummary(
   // The list is worked out once, where Insert lands, under a name nothing else uses, so an `ans` in it reads the line
   // above and the mean and spread both come from that one list.
   const used = definedNames(rows);
-  const name = freeName(Array.from({ length: 20 }, (_, i) => `datalist${i || ''}`), used) || 'datalist';
+  const name = used.has('datalist') ? 'datalist' + freeSuffix(used, ['datalist']) : 'datalist';
   const { probe, at } = placeLines(rows, activeId, [
     { id: '__dl_l__', kind: 'expr', text: `${name} = ${listExpr}` },
     { id: '__dl_m__', kind: 'expr', text: `mean(${name})` },

@@ -49,13 +49,15 @@ export const leadingCall = (s: string): string | null => /^([A-Za-z_]\w*)\(/.exe
 
 const openerOf = (close: string): string | undefined => TYPED_OPENERS[TYPED_CLOSERS.indexOf(close)];
 
-export function pieces(text: string, from: number, to: number, open = OPENERS, close = CLOSERS): [number, number][] {
+export function pieces(text: string, from: number, to: number, open = OPENERS, close = CLOSERS, separators = ','): [number, number][] {
   const out: [number, number][] = [];
-  let depth = 0, start = from;
+  let depth = 0, start = from, quoted = false;
   for (let i = from; i < to; i++) {
+    if ('"“”'.includes(text[i])) { quoted = !quoted; continue; }
+    if (quoted) continue;
     if (open.includes(text[i])) depth++;
     else if (close.includes(text[i])) depth--;
-    else if (text[i] === ',' && depth === 0) { out.push([start, i]); start = i + 1; }
+    else if (depth === 0 && separators.includes(text[i])) { out.push([start, i]); start = i + 1; }
   }
   out.push([start, to]);
   return out;

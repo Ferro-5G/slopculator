@@ -545,10 +545,15 @@ html, body, #app {
   stroke: var(--fig-well);
   stroke-width: 1.5;
 }
-.cv-fig .fh.on .fh-halo,
-.cv-fig .fh:hover .fh-halo {
+.cv-fig .fh.on .fh-halo {
   r: 15px;
   fill: color-mix(in srgb, var(--fh, var(--fig-accent)) 36%, transparent);
+}
+@media (hover: hover) {
+  .cv-fig .fh:hover .fh-halo {
+    r: 15px;
+    fill: color-mix(in srgb, var(--fh, var(--fig-accent)) 36%, transparent);
+  }
 }
 .cv-fig .fh:focus-visible .fh-halo {
   r: 15px;
@@ -1176,7 +1181,9 @@ html, body, #app {
   cursor: pointer;
   outline: none;
 }
-.ph-toast-close:hover { color: var(--ph-ink); }
+@media (hover: hover) {
+  .ph-toast-close:hover { color: var(--ph-ink); }
+}
 .ph-toast-close:focus-visible { box-shadow: 0 0 0 2px var(--ph-accent); }
 /* Keep the dock in place while the matches use the available room above it. */
 .composer-suggestions {

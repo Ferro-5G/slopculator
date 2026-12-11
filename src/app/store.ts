@@ -1,5 +1,6 @@
 import { evaluateDocument, type RowInput } from '../engine/document';
 import { paletteCurve, paletteFor } from '../ui/palettes';
+import { newTableColumns } from '../ui/tables';
 import type { Settings } from '../engine/evaluator';
 import type { DisplayOpts } from '../engine/format';
 import {
@@ -70,14 +71,11 @@ export const newRowId = (): string => `r${Date.now().toString(36)}_${++seq}`;
 export const makeExprRow = (text = '', color = 0, extra: Partial<DocRow> = {}): DocRow =>
   ({ id: newRowId(), kind: 'expr', text, color, ...extra }) as DocRow;
 
-export const makeTableRow = (color = 0): DocRow => ({
+export const makeTableRow = (rows: readonly DocRow[]): DocRow => ({
   id: newRowId(),
   kind: 'table',
-  columns: [
-    { header: 'x1', cells: ['1', '2', '3', '4'] },
-    { header: 'y1', cells: ['2.1', '3.9', '6.2', '8.1'] },
-  ],
-  color,
+  columns: newTableColumns(rows),
+  color: nextColor(rows),
 });
 
 /** The lines with something on them. The sheet keeps one empty line when it has nothing else; nothing shows or evaluates it. */

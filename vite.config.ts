@@ -158,7 +158,6 @@ function siteFonts(): string {
     return `@font-face { font-family: '${family}'; font-weight: ${weight}; font-style: normal; font-display: swap; src: url(data:font/woff2;base64,${data}) format('woff2'); }`;
   }).join('\n');
 }
-const dataUrl = (file: string, type: string) => `data:${type};base64,${readFileSync(resolve(file)).toString('base64')}`;
 /** Fills a page in site/ : each {{name}} becomes vars[name], and a name with no value stops the build. */
 function sitePage(file: string, vars: Record<string, string>): string {
   return readFileSync(resolve('site', file), 'utf8').replace(/\{\{(\w+)\}\}/g, (_, name: string) => {
@@ -212,6 +211,9 @@ function siteMeta(): Plugin {
           icons: [{ src: '/apple-touch-icon.png', sizes: '1024x1024', type: 'image/png', purpose: 'any' }],
         }, null, 2) + '\n',
       });
+      for (const fileName of ['app-desktop.webp', 'app-phone.webp']) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(resolve('site', fileName)) });
+      }
       const urls = [site, `${site}app`, `${site}privacy`].map((u) => `<url><loc>${u}</loc></url>`).join('');
       this.emitFile({ type: 'asset', fileName: 'sitemap.xml', source: `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>\n` });
       this.emitFile({ type: 'asset', fileName: 'robots.txt', source: `User-agent: *\nAllow: /\nSitemap: ${site}sitemap.xml\n` });
@@ -238,8 +240,6 @@ function siteMeta(): Plugin {
         redlineLink: redline
           ? '<a class="btn primary small" href="app-redline/">Open Redline pre-alpha</a>'
           : '',
-        desktop: dataUrl('site/app-desktop.webp', 'image/webp'),
-        phone: dataUrl('site/app-phone.webp', 'image/webp'),
       }));
       writeFileSync(resolve(outDir, 'privacy.html'), sitePage('privacy.html', {
         ...shared,

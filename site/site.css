@@ -162,9 +162,11 @@ code {
   transition: color 0.14s ease, background-color 0.14s ease;
 }
 
-.nav-links a:hover {
-  color: var(--ink);
-  background: var(--button-hover);
+@media (hover: hover) {
+  .nav-links a:hover {
+    color: var(--ink);
+    background: var(--button-hover);
+  }
 }
 
 /* Buttons */
@@ -183,8 +185,10 @@ code {
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
-.btn:hover {
-  background: var(--button-hover);
+@media (hover: hover) {
+  .btn:hover {
+    background: var(--button-hover);
+  }
 }
 
 .btn.primary {
@@ -194,9 +198,11 @@ code {
   font-weight: 600;
 }
 
-.btn.primary:hover {
-  background: var(--accent-hover);
-  border-color: transparent;
+@media (hover: hover) {
+  .btn.primary:hover {
+    background: var(--accent-hover);
+    border-color: transparent;
+  }
 }
 
 .btn.small {
@@ -236,6 +242,7 @@ code {
 
 /* Real app screenshot */
 .shots {
+  display: block;
   margin-top: 32px;
 }
 
@@ -244,10 +251,6 @@ code {
   border-radius: 10px;
   border: 1px solid var(--rule-2);
   background: var(--surface);
-}
-
-.shot.phone {
-  display: none;
 }
 
 /* Footer */
@@ -317,8 +320,10 @@ footer a {
   text-decoration: none;
 }
 
-footer a:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  footer a:hover {
+    color: var(--ink);
+  }
 }
 
 /* /privacy */
@@ -391,12 +396,7 @@ footer a:hover {
     padding-bottom: 48px;
   }
 
-  .shot.desktop {
-    display: none;
-  }
-
-  .shot.phone {
-    display: block;
+  .shot {
     max-width: 390px;
     margin: 0 auto;
   }

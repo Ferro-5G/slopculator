@@ -4,6 +4,7 @@
 // wire shows no tag. No DOM here; the platforms draw the tags.
 import { lineDefines, parseLine, type RowResult } from '../engine/document';
 import { formatValue, type DisplayOpts } from '../engine/format';
+import { minOf, maxOf } from '../engine/numeric';
 import { canonicalName, superscript } from '../engine/lexer';
 import type { Node } from '../engine/parser';
 import type { Value } from '../engine/values';
@@ -45,16 +46,19 @@ export interface ListSummary { count: number; min: number; max: number; bars: nu
 export function summarizeList(v: Value): ListSummary | null {
   if (typeof v !== 'object' || v.t !== 'list' || !v.items.length || !v.items.every((x) => typeof x === 'number' && Number.isFinite(x))) return null;
   const xs = v.items as number[];
-  const min = Math.min(...xs), max = Math.max(...xs), span = max - min;
-  // More items than bars: each bar is the mean of its share of the list, in order.
+  const min = minOf(xs), max = maxOf(xs), span = max - min;
   const n = Math.min(xs.length, SPARK_BARS);
-  const means = Array.from({ length: n }, (_, b) => {
+  // Normalize before adding so the sum of a bucket stays finite. Halve only spans that overflow.
+  const bars = Array.from({ length: n }, (_, b) => {
+    if (min === max) return 1;
     const lo = Math.floor((b * xs.length) / n), hi = Math.floor(((b + 1) * xs.length) / n);
     let sum = 0;
-    for (let i = lo; i < hi; i++) sum += xs[i];
+    for (let i = lo; i < hi; i++) {
+      sum += Number.isFinite(span) ? (xs[i] - min) / span : (xs[i] / 2 - min / 2) / (max / 2 - min / 2);
+    }
     return sum / (hi - lo);
   });
-  return { count: xs.length, min, max, bars: means.map((m) => (span > 0 ? (m - min) / span : 1)) };
+  return { count: xs.length, min, max, bars };
 }
 
 /** What a wire's tag shows. */
@@ -66,7 +70,9 @@ export type WireTag = {
   unit: string | null;
   /** The answer as the line's own block shows it, for a focused tag. */
   full: string;
-} & (
+} & TagContent;
+
+type TagContent =
   /** A number: its 4 significant figures, and the number, for a drag's change. */
   | { kind: 'number'; text: string; value: number }
   /** A list of numbers: its range ("9.6–10.4") and bars for a sparkline. */
@@ -74,8 +80,7 @@ export type WireTag = {
   /** A complex number, point or vector at 4 significant figures, or a matrix's size. */
   | { kind: 'other'; text: string }
   /** The line the wire comes from has an error, so it carries nothing. */
-  | { kind: 'error'; text: string }
-);
+  | { kind: 'error'; text: string };
 
 /** The unit a line's value is in, when the engine gives it one: convert(5, "mi", "km") and 5 mi to km are in km. */
 export function lineUnit(text: string): string | null {
@@ -126,25 +131,30 @@ export function wireTag(w: Wire, rows: readonly CanvasRow[], results: readonly (
   if (c.error !== undefined) return { ...base, full: '', kind: 'error', text: '—' };
   const v = c.value;
   if (v === undefined) return null;
-  const full = formatValue(v, display, c.prob);
+  const content = describeValue(v, c.prob && display.percent);
+  if (!content) return null;
+  return { ...base, ...content, get full() { return formatValue(v, display, c.prob); } };
+}
+
+/** Drawing a short tag only needs this summary. Formatting every list entry is reserved for a full readout. */
+function describeValue(v: Value, percent: boolean): TagContent | null {
   if (typeof v === 'number') {
-    const pct = c.prob && display.percent;
-    return { ...base, full, kind: 'number', value: v, text: pct ? `${tagNumber(v * 100)}%` : tagNumber(v) };
+    return { kind: 'number', value: v, text: percent ? `${tagNumber(v * 100)}%` : tagNumber(v) };
   }
   switch (v.t) {
     case 'list': {
       const list = summarizeList(v);
-      if (!list) return { ...base, full, kind: 'other', text: `{${v.items.length ? '…' : ''}}` };
+      if (!list) return { kind: 'other', text: `{${v.items.length ? '…' : ''}}` };
       const text = list.min === list.max ? tagNumber(list.min, LIST_RANGE_SIG) : `${tagNumber(list.min, LIST_RANGE_SIG)}–${tagNumber(list.max, LIST_RANGE_SIG)}`;
-      return { ...base, full, kind: 'list', text, list };
+      return { kind: 'list', text, list };
     }
     case 'complex': {
       const im = Math.abs(v.im) === 1 ? 'i' : `${tagNumber(Math.abs(v.im))}i`;
-      return { ...base, full, kind: 'other', text: v.re === 0 ? `${v.im < 0 ? MINUS : ''}${im}` : `${tagNumber(v.re)} ${v.im < 0 ? MINUS : '+'} ${im}` };
+      return { kind: 'other', text: v.re === 0 ? `${v.im < 0 ? MINUS : ''}${im}` : `${tagNumber(v.re)} ${v.im < 0 ? MINUS : '+'} ${im}` };
     }
-    case 'point': return { ...base, full, kind: 'other', text: `(${v.c.map((x) => tagNumber(x)).join(', ')})` };
-    case 'vector': return { ...base, full, kind: 'other', text: `⟨${v.c.map((x) => tagNumber(x)).join(', ')}⟩` };
-    case 'matrix': return { ...base, full, kind: 'other', text: `${v.m.length}×${v.m[0]?.length ?? 0}` };
+    case 'point': return { kind: 'other', text: `(${v.c.map((x) => tagNumber(x)).join(', ')})` };
+    case 'vector': return { kind: 'other', text: `⟨${v.c.map((x) => tagNumber(x)).join(', ')}⟩` };
+    case 'matrix': return { kind: 'other', text: `${v.m.length}×${v.m[0]?.length ?? 0}` };
     default: return null;
   }
 }

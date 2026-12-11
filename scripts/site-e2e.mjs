@@ -202,9 +202,16 @@ for (const scheme of ['dark', 'light']) {
     await visit('/', { width, height }, async (page, where) => {
       await siteAppearance(page, where, width, height, scheme, 'landing');
       expect((await page.locator('h1').textContent()).length > 0, `${where} has a headline`);
-      const photo = page.locator(`.shot.${width <= 720 ? 'phone' : 'desktop'}`);
-      expect(await photo.isVisible() && await photo.evaluate((img) => img.naturalWidth === Number(img.getAttribute('width')) && img.naturalHeight === Number(img.getAttribute('height'))),
-        `${where} loads the screenshot for its width`);
+      const images = await page.locator('.shot').evaluate((img) => ({
+        path: new URL(img.currentSrc).pathname,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        requests: performance.getEntriesByType('resource').filter((r) => r.name.endsWith('.webp')).map((r) => new URL(r.name).pathname),
+      }));
+      const compact = width <= 720, expected = compact ? '/app-phone.webp' : '/app-desktop.webp';
+      expect(images.path === expected && images.width === (compact ? 390 : 1440) && images.height === (compact ? 844 : 900),
+        `${where} displays the screenshot for its width`);
+      expect(images.requests.length === 1 && images.requests[0] === expected, `${where} downloads only its own screenshot`);
       const redlineLink = page.getByRole('link', { name: 'Open Redline pre-alpha', exact: true });
       expect(redline ? await redlineLink.isVisible() && await redlineLink.getAttribute('href') === 'app-redline/' : await redlineLink.count() === 0,
         `${where} links to Redline only when it is built`);
@@ -244,22 +251,29 @@ for (const width of [1280, 390]) {
   await visit('/app', { width, height: 800 }, async (page, where, response) => {
     expect(response.headers()[cspHeader] === `${appCsp}; worker-src 'self'` && !response.headers()[robotsHeader], `${where} receives only the app's strict hashed CSP`);
     await page.waitForFunction(() => !!window.slopculator);
-    expect(await page.getByRole('textbox', { name: 'Math expression' }).isVisible(), `${where}: the composer is on the page`);
+    expect(await page.getByRole('combobox', { name: 'Math expression' }).isVisible(), `${where}: the composer is on the page`);
     // The way back to the landing page is the last thing in the sheet's menu.
     await page.getByRole('button', { name: 'Sheet actions' }).click();
     await page.getByRole('menuitem', { name: 'Slopculator home' }).click();
     await page.waitForURL(`${base}/`);
   });
 }
-await visit('/app#q=k%3D21&q=2k', { width: 1280, height: 800 }, async (page) => {
+await visit('/app?source=private-bookmark#q=k%3D21&q=2k', { width: 1280, height: 800 }, async (page) => {
   await page.waitForFunction(() => window.slopculator?.lines().some((l) => l.text === '2k' && l.result === '42'));
   expect(await page.evaluate(() => slopculator.lines().length === 2), 'a first visit from a link opens without the welcome sheet');
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: {
+    writeText: async (text) => { window.copiedLink = text; },
+  } }));
+  await page.getByRole('button', { name: 'Sheet actions' }).click();
+  await page.getByRole('menuitem', { name: 'Copy Expression Link' }).click();
+  const copied = new URL(await page.evaluate(() => window.copiedLink));
+  expect(copied.href === `${base}/app#q=k%3D21&q=2k`, 'sharing keeps the hosted route and expressions and omits private URL parameters');
 });
 
 for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [320, 568]]) {
   await visit('/app', { width, height }, async (page, where) => {
     await page.waitForFunction(() => !!navigator.serviceWorker.controller && !!window.slopculator);
-    const editor = page.getByRole('textbox', { name: 'Math expression' });
+    const editor = page.getByRole('combobox', { name: 'Math expression' });
     await editor.fill('6*7');
     await editor.press('Enter');
     await page.waitForFunction((key) => (localStorage.getItem(key) ?? '').includes('6*7'), KEYS.document);
@@ -284,7 +298,7 @@ testRevision = 1;
 await visit('/app', { width: 390, height: 844 }, async (page, where) => {
   const context = page.context();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller && !!window.slopculator);
-  const editor = page.getByRole('textbox', { name: 'Math expression' });
+  const editor = page.getByRole('combobox', { name: 'Math expression' });
   await editor.fill('6*7');
   await editor.press('Enter');
   await page.getByRole('button', { name: 'Sheets', exact: true }).click();

@@ -2,6 +2,7 @@
 // Arithmetic stays rational or π-rational while it can and moves to balls only when it must, so 0.1 + 0.2 is
 // exactly 3/10 and sin(30°) is exactly 1/2. Anything this can't decide throws Undecided, and callers fall back to doubles.
 import * as R from './real';
+import { MAX_EXACT_BITS as MAX_BITS } from './errors';
 import { Undecided, bitLength, type Ball } from './real';
 
 export { Undecided };
@@ -23,10 +24,6 @@ export const DIGITS = {
   above: 1e15,
   below: 1e-6,
 };
-
-/** Rationals past this many bits give up, so a keystroke never waits on a giant integer. */
-// Hermes, which runs the mobile apps, throws on a BigInt of 65,536 bits or more. Staying a word under keeps SIZE_LIMIT legal there.
-const MAX_BITS = 65472;
 
 const abs = (x: bigint): bigint => (x < 0n ? -x : x);
 

@@ -46,6 +46,8 @@ export function failOverflow(message: string): never {
 export const TOO_BIG = 'This line is too long or too deeply nested. Split it into shorter lines';
 export const MAX_EXPR_LENGTH = 20_000;
 export const MAX_EXPR_DEPTH = 256;
+/** Keep exact arithmetic one word below the 65,536-bit limit on phones. */
+export const MAX_EXACT_BITS = 65_472;
 export const errorText = (e: unknown): string => (e instanceof RangeError ? TOO_BIG : e instanceof Error ? e.message : String(e));
 
 /**

@@ -80,6 +80,9 @@ export class PreciseState {
   }
 
   varAt(name: string, c: Ctx): Precise {
+    // A rational already proved on this sheet is exact at every working precision.
+    const final = this.finals.get(name);
+    if (final && 'k' in final && final.k === 'q') return final;
     const key = `${c.p}|${name}`;
     if (this.vars.has(key)) return this.vars.get(key) ?? give('variable has no exact value');
     const def = this.env.varDef(name);

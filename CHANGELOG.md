@@ -4,6 +4,27 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.6.1-alpha] - 2026-12-11
+
+- Adding or duplicating a table now chooses unused column names. Existing calculations keep their answers when a new table appears.
+- Base conversion requires at least one digit. Electrical power preserves finite results when intermediate values overflow or underflow. Voltage imbalance retains small differences between phases.
+- Keypad pages, Find's tile index and refrigerant tables load on demand.
+
+- Converting between explicitly marked gauge and absolute pressures accounts for standard atmospheric pressure. Plain psi and kPa keep the reference of the reading.
+- Complex roots and logarithms retain small components. Complex exponentials keep their phase at large angles. Student and binomial tails retain representable probabilities.
+- Touching a figure handle, toast close button, or website link no longer leaves its mouse hover style on screen.
+
+- Long binary and hexadecimal literals keep their value when pasted. Unit phrases accept grouped digits and scientific notation, and report malformed thousands separators.
+- Solving over very large or small intervals keeps distinct roots. Starting a search near a reciprocal no longer reports a root at infinity. Graph markers use the scale of each axis and reject jumps across zero.
+- Annuities, simple interest and graphed means keep finite answers when intermediate values overflow, underflow or cancel.
+- Large linked sheets recalculate and lay out faster. The standalone download reuses the saturated vapor entries in each refrigerant table.
+
+- Paste grouped decimals and scientific notation such as `1 234.123 456 7` and `2.5E−4`.
+- Weighted and harmonic means and mean absolute deviation keep finite results when intermediate products, sums, or reciprocals exceed the number range.
+- Closing Find, History, or Sheets preserves focus when you start typing in the composer. The composer announces when suggestions open or close. Find leaves the arrow keys available when an input method is choosing characters.
+- Sharing an expression link from the hosted app omits the original page's query parameters.
+- The landing page downloads one screenshot sized for the screen.
+
 ## [0.6.0-alpha] - 2026-12-08
 
 Brings the phone web app in line with the phone design (wired glass cards, Aurora glow, per-tab tinting, liquid tab pill, launch glide, and tactile keypad motion) alongside 18 rounds of math, unit conversion, multi-tab storage, offline, and accessibility fixes.
@@ -53,9 +74,9 @@ Brings the phone web app in line with the phone design (wired glass cards, Auror
 ### Keypad
 
 - The number pad is rearranged on every platform: `xʸ √ ( ) % ÷` across the top like a phone's calculator, the digits with × − + beside them, and ← → with a wide ⌫ along the bottom. The y key is gone; a line like `x^2` graphs without it.
-- On phones, the keypad is shorter so more of the sheet and graph stay visible: a slim top row (`40 pt` on tall phones, `36 px` in Safari) over four `48 pt` (`44 px`) rows with a `5 pt` gap, a trimmer tab bar, and tighter padding inside the composer box.
-- The composer and list blocks share the same `glassCard` translucency, 18 pt corner radius, and 1 pt edge across iOS and phone web, and fresh web sheets default to OLED black like the phone app.
-- Web curve colors now match iOS and Android from the shared palette, High Contrast phone keys draw 2 px rims, 320 px phone headers and tabs fit without clipping, and long phone edits keep the caret in view.
+- On phones, the keypad is shorter so more of the sheet and graph stay visible: a slim top row (`40`, `36` or `34 px` by screen height) over four digit rows (`48`, `44` or `40 px`) with a `5 px` gap, a trimmer tab bar, and tighter padding inside the composer box.
+- On phone web, the composer and list blocks share one glass card style with an 18 px corner radius and a 1 px edge, and fresh web sheets default to OLED black.
+- Web curve colors come from one shared palette, High Contrast phone keys draw 2 px rims, 320 px phone headers and tabs fit without clipping, and long phone edits keep the caret in view.
 - Web keypad adds hold-to-clear on `⌫` (with red arming wipe) and hold-to-repeat on `←` and `→`, phone line actions add `Duplicate`, and desktop replaces the unlabeled layout cycle button with a `Sheet | Both | Graph` switch.
 - Phone web toasts float above the composer instead of covering top lines, newly added data tables match glass cards and scroll into view, and the Modes dialog fixes the Pure Black OLED default toggle state and drops the redundant `Done` button beside `Close`.
 
@@ -89,9 +110,9 @@ Brings the phone web app in line with the phone design (wired glass cards, Auror
 - The landing page and link preview show the current calculator. The landing page and Privacy have a skip link and keep focused links clear of the sticky header. The Open app button stays readable on hover, and both pages respect reduced motion.
 
 
-- On a phone the web app now looks and works like the phone app: your lines as pills on a canvas with wires between the ones that read each other, the graph as a block you tap to open, a composer that typesets as you type, and the keypad always up (123, Math, Stats, Chance, Matrix, HVAC, ABC, AC).
+- On a phone, the web app now shows your lines as pills on a canvas with wires between the ones that read each other, the graph as a block you tap to open, a composer that typesets as you type, and the keypad always up (123, Math, Stats, Chance, Matrix, HVAC, ABC, AC).
 - The phone's own keyboard stays down until you tap `ABC`.
-- Tap a line on a phone to pick it, then `Edit`, `Copy`, or `Delete`.
+- Tap a line on a phone to pick it, then `Edit`, `Copy`, `Duplicate`, or `Delete`.
 - The sheet scrolls to a line when you enter or open it, so the answer is never hidden under the keypad.
 - On desktop, a line's tools appear on its card's top edge while you point at it, and answers sit at the card's right edge.
 - Stronger contrast on desktop in both themes: cards, keys, and borders stand apart from the graph, and accent-colored text and the Enter label stay readable with every accent.
@@ -304,7 +325,9 @@ The first public version.
 - A line that takes more than 2 seconds, or a sheet that takes more than 6 in all, stops with an error instead of freezing the page.
 - iOS and Android apps are in development and not part of this release.
 
-[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.5.2-alpha...HEAD
+[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.6.1-alpha...HEAD
+[0.6.1-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.6.0-alpha...v0.6.1-alpha
+[0.6.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.2-alpha...v0.6.0-alpha
 [0.5.2-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.1-alpha...v0.5.2-alpha
 [0.5.1-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.0-alpha...v0.5.1-alpha
 [0.5.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.4.1-alpha...v0.5.0-alpha

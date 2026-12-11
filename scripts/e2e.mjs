@@ -35,7 +35,7 @@ const problem = (kind, name, detail) => {
 const expect = (ok, what) => {
   if (!ok) throw new Error(what);
 };
-const composer = (page) => page.getByRole('textbox', { name: 'Math expression' });
+const composer = (page) => page.getByRole('combobox', { name: 'Math expression' });
 const lines = (page) => page.evaluate(() => window.slopculator.lines());
 const hasLine = (page, text, result) =>
   page.waitForFunction(([t, r]) => window.slopculator.lines().some((l) => l.text === t && (r === null || l.result === r)), [text, result ?? null]);
@@ -191,6 +191,24 @@ await check('a plotted line can be taken off the graph and put back', async (pag
   await page.keyboard.press('Control+z');
   await graph.waitFor({ state: 'detached' });
 });
+
+for (const phone of [false, true]) {
+  await check(`adding tables preserves existing names and answers on ${phone ? 'phone' : 'desktop'}`, async (page) => {
+    await sheetAction(page, 'Add Data Table');
+    await enter(page, 'mean(x1)');
+    await hasLine(page, 'mean(x1)', '2.5');
+    await enter(page, 'y2 = 4');
+    await sheetAction(page, 'Add Data Table');
+    const headers = () => page.locator('thead input').evaluateAll((inputs) => inputs.map((field) => field.value));
+    expect((await headers()).join() === 'x1,y1,x3,y3', 'a new table uses the first available pair');
+    await hasLine(page, 'mean(x1)', '2.5');
+    await hasLine(page, 'y2 = 4', '4');
+    await page.locator('[data-toast] button', { hasText: 'Undo' }).click();
+    await lineCount(page, 3);
+    expect((await headers()).join() === 'x1,y1', 'one undo removes only the second table');
+    await hasLine(page, 'mean(x1)', '2.5');
+  }, { phone });
+}
 
 await check('a table column headed by a formula shows what the engine works out', async (page) => {
   await page.getByRole('button', { name: 'Sheet actions' }).click();
@@ -422,6 +440,11 @@ await check('desktop: workspace shortcuts, radio navigation, Find scrolling and 
   await page.keyboard.press('Control+/');
   const search = page.getByRole('combobox', { name: 'Search functions' });
   await search.fill('a');
+  const beforeComposition = await search.getAttribute('aria-activedescendant');
+  const reservedForIme = await search.evaluate((field) => ['ArrowDown', 'ArrowUp', 'Enter'].every((key) =>
+    field.dispatchEvent(new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true, cancelable: true }))));
+  expect(reservedForIme && await search.getAttribute('aria-activedescendant') === beforeComposition,
+    'Find leaves arrow keys and Enter to the input method while composing');
   await search.press('ArrowUp');
   expect(await search.evaluate((el) => {
     const option = document.getElementById(el.getAttribute('aria-activedescendant'));
@@ -453,15 +476,43 @@ await check('desktop: workspace shortcuts, radio navigation, Find scrolling and 
   await lineCount(page, 0);
 });
 
+await check('closing the sheet library preserves focus moved to the composer', async (page) => {
+  await page.getByRole('button', { name: 'Untitled Sheet', exact: true }).click();
+  const library = page.getByRole('dialog', { name: 'Sheets & Examples' });
+  await library.waitFor();
+  // Move focus at the first point the field is available, before the closing dialog unmounts.
+  await page.locator('input[aria-label="Math expression"]').evaluate((field) => {
+    const observer = new MutationObserver(() => {
+      if (field.closest('[aria-hidden="true"]')) return;
+      observer.disconnect();
+      field.focus();
+    });
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['aria-hidden'] });
+  });
+  await page.keyboard.press('Escape');
+  await library.waitFor({ state: 'detached' });
+  expect(await composer(page).evaluate((field) => field === document.activeElement), 'the closing library kept the field focused');
+  await page.keyboard.type('24+6');
+  await page.keyboard.press('Enter');
+  await hasLine(page, '24+6', '30');
+});
+
 await check('desktop: completion selection, reverse Tab, edit cancellation and undo a deleted edit', async (page) => {
+  expect(await composer(page).getAttribute('aria-expanded') === 'false', 'the empty composer starts collapsed');
   await composer(page).fill('si');
   await composer(page).press('ArrowDown');
+  expect(await composer(page).evaluate((field) => {
+    const list = document.getElementById(field.getAttribute('aria-controls'));
+    const option = document.getElementById(field.getAttribute('aria-activedescendant'));
+    return field.getAttribute('aria-expanded') === 'true' && list?.contains(option) && option?.getAttribute('aria-selected') === 'true';
+  }), 'the composer exposes the open list and its selected suggestion');
   expect(await page.getByRole('option', { selected: true }).count() === 1, 'arrow keys choose a suggestion');
   await composer(page).press('Shift+Tab');
   expect(await composer(page).inputValue() === 'si', 'reverse Tab leaves the draft alone');
   expect(await page.getByRole('button', { name: 'Show keypad' }).evaluate((el) => el === document.activeElement), 'reverse Tab gets to the keypad button');
   await composer(page).press('Escape');
   expect(await page.getByRole('listbox', { name: 'Suggestions' }).count() === 0, 'Escape dismisses suggestions');
+  expect(await composer(page).getAttribute('aria-expanded') === 'false', 'the composer announces the list closed');
   await enter(page, '2 + 3');
   const card = page.locator('.row-card');
   await card.locator('.row-main').press('Enter');

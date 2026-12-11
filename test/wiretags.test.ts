@@ -38,6 +38,27 @@ describe('summarizeList', () => {
     expect(summarizeList({ t: 'list', items: [9.6, 10.4, 10.1, 9.9] })).toEqual({ count: 4, min: 9.6, max: 10.4, bars: [0, 1, expect.closeTo(0.625), expect.closeTo(0.375)] });
     expect(summarizeList({ t: 'list', items: [3, 3] })?.bars).toEqual([1, 1]);
   });
+  it('summarizes a 200,000-item list on the canvas', () => {
+    const items = Array.from({ length: 200_000 }, (_, i) => i);
+    const result = summarizeList({ t: 'list', items })!;
+    expect(result).toMatchObject({ count: items.length, min: 0, max: 199_999 });
+    expect(result.bars).toHaveLength(24);
+    expect(result.bars[0]).toBeCloseTo(4166 / 199_999, 12);
+  });
+
+  it('keeps bars finite when the range or a bucket sum exceeds the float limit', () => {
+    const values = [-1e308, 0, 1e308];
+    const items = values.flatMap((value) => Array<number>(24).fill(value));
+    const result = summarizeList({ t: 'list', items })!;
+    expect(result.bars).toEqual(values.flatMap((_, i) => Array<number>(8).fill(i / 2)));
+  });
+
+  it('keeps the full list available alongside the short wire tag', () => {
+    const s = sheet(lines('L = {1, 2, 3}', 'mean(L)'));
+    const tag = wireTag(s.wires[0], s.rows, s.results, display)!;
+    expect(tag).toMatchObject({ kind: 'list', text: '1–3', full: '{1, 2, 3}' });
+  });
+
   it('averages a long list into at most 24 bars, in order', () => {
     const s = summarizeList({ t: 'list', items: Array.from({ length: 240 }, (_, k) => k) })!;
     expect(s.bars).toHaveLength(24);

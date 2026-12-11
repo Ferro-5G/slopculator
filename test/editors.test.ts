@@ -113,6 +113,19 @@ describe('declarative GUI builders', () => {
     expect(mode.validate?.({ items: '2 + 3, 10' })).toBe('');
   });
 
+  it('counts nested function calls as single list items', () => {
+    const raw = 'max(1, 2); min(4, max(2, 3))';
+    expect(parseListItems(raw)).toEqual(['max(1, 2)', 'min(4, max(2, 3))']);
+    expect(dataListSummary(raw, [], settings, display)).toMatch(/^n = 2 · x̄ = 2.5/);
+    expect(parseListItems('convert(2, "x);y", "z"), 4')).toEqual(['convert(2, "x);y", "z")', '4']);
+  });
+
+  it('keeps printed digit groups together when pasting a column', () => {
+    expect(parseListItems('1 234.123 4 2.5E−4 −3ᴇ⁻2')).toEqual(['1 234.123 4', '2.5E−4', '−3ᴇ⁻2']);
+    expect(parseListItems('1 2 3')).toEqual(['1', '2', '3']);
+    expect(dataListSummary('0.123 456, 0.123 456', [], settings, display)).toContain('n = 2 · x̄ = 0.123456');
+  });
+
   it("won't insert a data list that doesn't parse", () => {
     const mode = FORM_BUILDERS.data.modes[0];
     expect(mode.validate?.({ items: '' })).toBe('Enter at least one number.');
@@ -126,6 +139,13 @@ describe('declarative GUI builders', () => {
 
   it('counts function names as taken', () => {
     expect([...definedNames([{ kind: 'expr', text: 'f(x) = x^2' }, { kind: 'expr', text: 'g(a, b) = a b' }, { kind: 'expr', text: 'L = {1}' }, { kind: 'expr', text: 'f(2) == 4' }])]).toEqual(['f', 'g', 'L']);
+  });
+
+  it('leaves table columns alone, even when the first twenty scratch names are in use', () => {
+    const columns = Array.from({ length: 20 }, (_, i) => ({ header: `datalist${i || ''}`, cells: ['10'] }));
+    const rows = [{ id: 't', kind: 'table' as const, columns }];
+    expect(definedNames(rows)).toContain('datalist');
+    expect(dataListSummary('1, 2, 3', rows, settings, display)).toBe('n = 3 · x̄ = 2 · s = 1');
   });
 });
 

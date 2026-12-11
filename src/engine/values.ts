@@ -141,6 +141,11 @@ function cPow(a: { re: number; im: number }, b: { re: number; im: number }): Val
 }
 
 export function logMagnitude(re: number, im: number): number {
+  const major = Math.max(Math.abs(re), Math.abs(im)), minor = Math.min(Math.abs(re), Math.abs(im));
+  if (major >= 0.5 && major <= 1.25) {
+    // Near unit magnitude, forming hypot first rounds away the small real part of ln(z).
+    return 0.5 * Math.log1p((major - 1) * (major + 1) + minor * minor);
+  }
   const length = Math.hypot(re, im);
   if (Number.isFinite(length) && length >= 2 ** -1022) return Math.log(length);
   const scale = Math.max(Math.abs(re), Math.abs(im));
@@ -153,14 +158,19 @@ function rootComplex(re: number, im: number): Value {
   const scale = Math.max(Math.abs(re), Math.abs(im));
   if (!Number.isFinite(scale)) failOverflow('A complex square root needs finite components');
   const root = Math.sqrt(scale) * Math.sqrt((Math.hypot(re / scale, im / scale) + Math.abs(re) / scale) / 2);
-  const minor = (im / 2 / root) || (im / (2 * root));
+  const minor = im / (2 * root);
   return re >= 0 ? complex(root, minor) : complex(Math.abs(minor), Math.sign(im) * root);
 }
 
 export function expComplex(re: number, im: number): Value {
   const quarter = Math.PI / 2;
   const quadrant = im / quarter;
-  const axis = Number.isSafeInteger(quadrant) && quadrant * quarter === im ? ((quadrant % 4) + 4) % 4 : -1;
+  let cos = Math.cos(im), sin = Math.sin(im);
+  // Preserve familiar exact quarter turns. At large angles division can round an arbitrary phase to an integer.
+  if (Number.isSafeInteger(quadrant) && quadrant * quarter === im) {
+    if (quadrant % 2 === 0 && Math.abs(sin) <= 4 * Number.EPSILON) sin = 0;
+    if (quadrant % 2 !== 0 && Math.abs(cos) <= 4 * Number.EPSILON) cos = 0;
+  }
   const magnitude = Math.exp(re);
   const component = (factor: number) => {
     if (factor === 0) return 0;
@@ -168,8 +178,6 @@ export function expComplex(re: number, im: number): Value {
       ? magnitude * factor : Math.sign(factor) * Math.exp(re + Math.log(Math.abs(factor)));
     return finiteLinear(x, 'A complex exponential component');
   };
-  const cos = axis < 0 ? Math.cos(im) : [1, 0, -1, 0][axis];
-  const sin = axis < 0 ? Math.sin(im) : [0, 1, 0, -1][axis];
   return complex(component(cos), component(sin));
 }
 
@@ -276,7 +284,7 @@ export function identity(n: number): number[][] {
 
 export const INVERSE_SINGULAR = 'Matrix is singular (determinant 0), so it has no inverse';
 
-function ratioProduct(x: number, numerator: number, denominator: number): number {
+export function ratioProduct(x: number, numerator: number, denominator: number): number {
   if (x === 0 || numerator === 0) return 0;
   const ratio = numerator / denominator;
   if (Math.abs(ratio) >= 2 ** -1022 && Number.isFinite(ratio)) return x * ratio;
@@ -288,7 +296,14 @@ function ratioProduct(x: number, numerator: number, denominator: number): number
 
 /** Forward elimination with partial pivoting. Track cancellation in each entry independently. */
 function echelon(m: number[][], cols: number) {
-  const size = m.map((r) => r.map((x) => Math.abs(finiteLinear(x, 'A matrix entry'))));
+  let largest = 0;
+  const size = m.map((r) => r.map((x) => {
+    const v = Math.abs(finiteLinear(x, 'A matrix entry'));
+    largest = Math.max(largest, v);
+    return v;
+  }));
+  // Partial pivoting bounds each multiplier by one, so each pivot can at most double the largest entry.
+  const mayOverflow = largest > Number.MAX_VALUE / 2 ** Math.min(cols, m.length);
   const pivots: number[] = [];
   let sign = 1, scaleExponent = 0;
   for (let c = 0; c < cols && pivots.length < m.length; c++) {
@@ -311,9 +326,12 @@ function echelon(m: number[][], cols: number) {
       const factor = m[r][c];
       m[r][c] = 0;
       if (factor === 0) continue;
-      const update = (j: number) => ratioProduct(m[row][j], factor, m[row][c]);
+      const pivotRow = m[row], pivot = pivotRow[c];
+      const ratio = factor / pivot;
+      const normal = Math.abs(ratio) >= 2 ** -1022;
+      const update = (j: number) => normal ? pivotRow[j] * ratio : ratioProduct(pivotRow[j], factor, pivot);
       // Scaling this row by a power of two leaves its equations unchanged and keeps the subtraction finite.
-      const exceedsRange = m[r].some((x, j) => j > c && !Number.isFinite(x - update(j)));
+      const exceedsRange = mayOverflow && m[r].some((x, j) => j > c && !Number.isFinite(x - update(j)));
       const scale = exceedsRange ? 0.5 : 1;
       if (exceedsRange) scaleExponent++;
       for (let j = c + 1; j < m[r].length; j++) {

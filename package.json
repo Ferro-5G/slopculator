@@ -1,6 +1,6 @@
 {
   "name": "slopculator",
-  "version": "0.6.0-alpha",
+  "version": "0.6.1-alpha",
   "license": "MIT",
   "private": true,
   "description": "Keyboard-first calculator and grapher for the web",
@@ -21,6 +21,7 @@
     "typecheck": "tsc-rs --noEmit -p tsconfig.json",
     "e2e": "node scripts/e2e.mjs && node scripts/site-e2e.mjs",
     "cli": "node scripts/app-cli.mjs",
+    "fuzz:math": "node scripts/fuzz-math.mjs",
     "fuzz:ui": "node scripts/fuzz-ui.mjs",
     "verify": "npm run lint && npm run typecheck && npm test && npm run build && npm run e2e"
   },
