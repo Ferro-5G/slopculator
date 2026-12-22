@@ -7,7 +7,7 @@ import { draggablePoints, draggedLines } from '../ui/plotmodel';
 import { wholeAwareRange, type SliderRange } from '../ui/slider';
 import { Graph, type Draggable, type Drawable } from './graph';
 import { paletteCurve, type Palette } from '../ui/palettes';
-import { Button, GlassGroup, Menu, Slider } from './ui';
+import { Button, Menu, Slider } from './ui';
 
 export interface GraphPaneHandle {
   fitAll: () => void;
@@ -332,7 +332,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
 
       {!drawables.length && !covered && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center" style={{ left: offsetLeftPx, top: coverTopPx, bottom }}>
-          <div className="glass rounded-[var(--glass-radius)] px-4 py-3 text-center">
+          <div className="surface-glass rounded-xl px-4 py-3 text-center">
             <div className="text-[13px] font-semibold">Plot a curve</div>
             <div className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
               Try <code className="font-mono text-[var(--foreground)]">y = sin(x)</code> or{' '}
@@ -344,7 +344,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
 
       {showSliders && (
         <div className="absolute bottom-4 left-4 z-10 w-[min(290px,calc(100%-32px))]">
-          <div className="glass flex flex-col gap-1.5 rounded-[var(--glass-radius)] px-3 py-2.5">
+          <div className="surface-glass flex flex-col gap-1.5 rounded-xl px-3 py-2.5">
             {sliders.map((s) => (
               <QuickGraphSlider
                 key={s.row.id}
@@ -364,44 +364,44 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
       {covered ? null : !isPhone ? (
         <div className="absolute right-4 bottom-4 z-10 flex items-center gap-1.5">
           {curves.length > 0 && <Menu aria-label="Graph curves" trigger={<Spline className="size-3.5" />} items={curves} />}
-          <GlassGroup>
+          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
             <Button variant="ghost" size="icon-sm" aria-label="Zoom out" title="Zoom out" onClick={() => graphRef.current?.zoomStep(1.4)}>
               <ZoomOut className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Zoom in" title="Zoom in" onClick={() => graphRef.current?.zoomStep(1 / 1.4)}>
               <ZoomIn className="size-3.5" />
             </Button>
-          </GlassGroup>
-          <GlassGroup>
+          </div>
+          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
             <Button variant="ghost" size="icon-sm" aria-label="Fit curves" title="Fit curves" onClick={() => graphRef.current?.fitAll(true)}>
               <Maximize2 className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Reset view" title="Reset view" onClick={() => graphRef.current?.reset(true)}>
               <RotateCcw className="size-3.5" />
             </Button>
-          </GlassGroup>
-          <GlassGroup>
+          </div>
+          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
             <Button variant="ghost" size="icon-sm" aria-label="Copy PNG" title="Copy PNG" disabled={!drawables.length} onClick={() => { void handleCopy(); }}>
               <Copy className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Download PNG" title="Download PNG" disabled={!drawables.length} onClick={() => { void handleDownload(); }}>
               <Download className="size-3.5" />
             </Button>
-          </GlassGroup>
+          </div>
         </div>
       ) : (
         <div
           className="absolute right-2.5 z-10 transition-[bottom] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
           style={{ bottom: `calc(${coverBottomPx}px + 10px)` }}
         >
-          <GlassGroup>
+          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
             <Button variant="ghost" size="icon-sm" aria-label="Fit curves" onClick={() => graphRef.current?.fitAll(true)}>
               <Maximize2 className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Reset view" onClick={() => graphRef.current?.reset(true)}>
               <RotateCcw className="size-3.5" />
             </Button>
-          </GlassGroup>
+          </div>
         </div>
       )}
     </section>

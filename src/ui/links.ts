@@ -1,10 +1,9 @@
-import { isGraphVar, lettersOf } from '../engine/ast';
+import { lettersOf } from '../engine/ast';
 import { BUILTINS, CONSTANTS } from '../engine/builtins';
-import { lineDefines, lineName, type RowInput, type RowResult } from '../engine/document';
+import { lineDefines, lineName, type RowInput } from '../engine/document';
 import { canonicalName, tokenize } from '../engine/lexer';
 import { anyCase } from '../engine/resolve';
 import { linesLabel } from './document';
-import { fitParams, isFitLine } from './ports';
 
 /**
  * A link (#q=…) adds lines to whatever sheet is open, and those lines are someone else's text. Enough of them to share
@@ -60,26 +59,12 @@ export function sheetNames(rows: readonly ({ kind: 'expr'; text: string } | { ki
 }
 
 /**
- * A link, imported column or example must leave existing calculations intact. A regression
- * defines its parameters without an assignment, and those names can be part of a product.
+ * All names a shared link must not define on top of an existing sheet: everything the sheet defines, plus any
+ * multi-letter implicit product (like `ab` when `a` and `b` are defined) that an existing line already evaluates.
  */
-export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false, results?: readonly RowResult[]): Set<string> {
+export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false): Set<string> {
   const taken = sheetNames(rows, lineNames);
-  const byId = new Map(results?.map((r) => [r.id, r]));
-  for (const row of rows) {
-    const result = byId.get(row.id);
-    if (result?.lineName) taken.add(result.lineName);
-    if (result?.defines) taken.add(result.defines);
-    if (row.kind !== 'expr' || !isFitLine(row.text)) continue;
-    const value = result?.value;
-    if (value && typeof value === 'object' && value.t === 'record') {
-      for (const name of fitParams(value)) taken.add(name);
-    } else {
-      // An unfinished fit or an editor without results can still reserve the names it mentions.
-      for (const token of tokenize(row.text)) if (token.type === 'ident') taken.add(token.value);
-    }
-  }
-  const known = (p: string) => isGraphVar(p) || taken.has(p) || Object.hasOwn(CONSTANTS, p) || p === 'i';
+  const known = (p: string) => taken.has(p) || Object.hasOwn(CONSTANTS, p) || p === 'i';
   const scan = (src: string) => {
     try {
       for (const tok of tokenize(src)) {
@@ -95,7 +80,7 @@ export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false
   return taken;
 }
 
-export function isReservedName(name: string): boolean {
+function isReservedLinkName(name: string): boolean {
   if (name === 'ans' || name === 'i') return true;
   if (Object.hasOwn(BUILTINS, name) || anyCase(name) !== undefined) return true;
   const lower = canonicalName(name.toLowerCase());
@@ -115,7 +100,7 @@ export function linkLines(asked: string[], taken: ReadonlySet<string> = new Set(
   const lines = fit.filter((q) => {
     const name = lineDefines(q);
     if (name === null) return true;
-    if (defined.has(name) || isReservedName(name)) {
+    if (defined.has(name) || isReservedLinkName(name)) {
       clashes.push(name);
       return false;
     }

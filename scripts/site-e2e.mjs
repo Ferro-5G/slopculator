@@ -68,7 +68,7 @@ const appCsp = [
   "default-src 'none'", `script-src 'sha256-${hash}'`, "style-src 'unsafe-inline'", 'font-src data:', "img-src data: 'self'",
   "manifest-src 'self'", "connect-src 'none'", "base-uri 'none'", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'",
 ].join('; ');
-expect(script && headersFor('/app')[cspHeader] === `${appCsp}; worker-src 'self' blob:`, "/app permits the same-origin worker and pins app.html's script hash");
+expect(script && headersFor('/app')[cspHeader] === `${appCsp}; worker-src 'self'`, "/app permits the same-origin worker and pins app.html's script hash");
 expect(headersFor('/')[cspHeader] === appCsp && headersFor('/privacy')[cspHeader] === appCsp,
   'the landing and privacy pages keep the default CSP');
 expect(headersFor('/offline-worker.js')[cspHeader] === "default-src 'none'; connect-src 'self'",
@@ -249,21 +249,9 @@ await visit('/', { width: 320, height: 568 }, async (page, where) => {
 });
 for (const width of [1280, 390]) {
   await visit('/app', { width, height: 800 }, async (page, where, response) => {
-    expect(response.headers()[cspHeader] === `${appCsp}; worker-src 'self' blob:` && !response.headers()[robotsHeader], `${where} receives only the app's strict hashed CSP`);
+    expect(response.headers()[cspHeader] === `${appCsp}; worker-src 'self'` && !response.headers()[robotsHeader], `${where} receives only the app's strict hashed CSP`);
     await page.waitForFunction(() => !!window.slopculator);
     expect(await page.getByRole('combobox', { name: 'Math expression' }).isVisible(), `${where}: the composer is on the page`);
-    await page.getByRole('button', { name: 'Sheet actions' }).click();
-    await page.getByRole('menuitem', { name: 'Paste Table', exact: true }).click();
-    const paste = page.getByRole('dialog', { name: 'Paste Table' });
-    await paste.getByRole('textbox', { name: 'Table data' }).fill('time\tdistance\n1\t12\n2\t24');
-    await paste.getByRole('button', { name: 'Add table' }).click();
-    // distance is already a built-in function. The paste preview and column both choose distance1.
-    expect(await page.getByLabel('distance1 row 2').inputValue() === '24', `${where} accepts pasted data under the hosted clipboard policy`);
-    await page.getByRole('button', { name: 'Sheet actions' }).click();
-    await page.getByRole('menuitem', { name: '3D Graph…', exact: true }).click();
-    const spatial = page.getByRole('dialog', { name: '3D Graph' });
-    expect(await spatial.locator('[data-plot-renderer]').isVisible(), `${where} opens a local surface with the hosted script policy`);
-    await spatial.getByRole('button', { name: 'Close', exact: true }).click();
     // The way back to the landing page is the last thing in the sheet's menu.
     await page.getByRole('button', { name: 'Sheet actions' }).click();
     await page.getByRole('menuitem', { name: 'Slopculator home' }).click();

@@ -1,7 +1,7 @@
 import { MAX_EXPR_LENGTH, type RowInput, type TableColumn } from '../engine/document';
 import { isIdentifier, lexedText, tokenize } from '../engine/lexer';
-import { freeSuffix } from './editors';
-import { sheetProtectedNames } from './links';
+import { definedNames, freeSuffix } from './editors';
+import { isFitLine } from './ports';
 
 function reserveTokens(used: Set<string>, source: string): void {
   try {
@@ -9,6 +9,13 @@ function reserveTokens(used: Set<string>, source: string): void {
   } catch {
     // An unfinished expression has no bindings yet.
   }
+}
+
+function columnNames(rows: readonly RowInput[]): Set<string> {
+  const used = definedNames(rows);
+  // A regression defines parameters without an assignment line.
+  for (const r of rows) if (r.kind === 'expr' && isFitLine(r.text)) reserveTokens(used, r.text);
+  return used;
 }
 
 /** A column must still be one identifier when read back in a calculation. */
@@ -34,7 +41,7 @@ export function numberedColumnName(name: string, used: ReadonlySet<string>, star
 
 /** A new pair is one data set. An existing definition of either coordinate reserves the pair. */
 export function newTableColumns(rows: readonly RowInput[]): TableColumn[] {
-  const n = freeSuffix(sheetProtectedNames(rows), ['x', 'y']);
+  const n = freeSuffix(columnNames(rows), ['x', 'y']);
   return [
     { header: 'x' + n, cells: ['1', '2', '3', '4'] },
     { header: 'y' + n, cells: ['2.1', '3.9', '6.2', '8.1'] },
@@ -42,7 +49,7 @@ export function newTableColumns(rows: readonly RowInput[]): TableColumn[] {
 }
 
 export function nextTableColumn(rows: readonly RowInput[], columns: readonly TableColumn[], height: number): TableColumn {
-  const used = sheetProtectedNames(rows);
+  const used = columnNames(rows);
   // A table editor may still have uncommitted column names.
   for (const column of columns) used.add(column.header.trim());
   return { header: 'c' + freeSuffix(used, ['c'], columns.length + 1), cells: Array<string>(height).fill('') };
@@ -72,7 +79,7 @@ function rebindFormula(header: string, before: string, after: string): string {
 }
 
 export function copyTableColumns(rows: readonly RowInput[], columns: readonly TableColumn[]): TableColumn[] {
-  const used = sheetProtectedNames(rows);
+  const used = columnNames(rows);
   // Local names in "with", sum and other formulas would shadow the new input. Reserve
   // them before choosing any suffix, even when the editor has uncommitted headers.
   for (const column of columns) reserveTokens(used, column.header);

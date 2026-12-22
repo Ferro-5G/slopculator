@@ -4,33 +4,6 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
-## [0.7.0-alpha] - 2026-12-21
-
-Brings Liquid Glass to every floating panel on desktop and phone web, adds wired desktop cards, bottom-sheet phone dialogs, a multi-plot **3D Graph** viewer, and spreadsheet/CSV/TSV table imports with regression fits.
-
-### Liquid Glass and interface
-
-- Every floating panel is Liquid Glass now: line cards, the composer, header and graph controls, menus, dialogs, and messages. Curves show through and bend at the rims, drawn by one shared WebGL renderer (with CSS blur as the fallback). High Contrast and Reduce Transparency keep solid panels.
-- Drag `Deg | Rad` or the layout switch to slide a lens over it, with no first-press pause. Dragging still works with reduced motion, High Contrast, or WebGL off, and the selected side is visible in Light.
-- On desktop, a line steps right for the lines above that it reads, with a wire from each. The composer lights up as you type, and a sheet with no graph gets the phone's soft dotted background.
-- On a phone, dialogs are sheets at the bottom of the screen: swipe one down to close it. Hold a line, or right-click it on a computer, for its menu.
-- Scrollbars on Windows are thin and match the theme, and the landing page screenshots show the new interface.
-
-### 3D Graph
-
-- Open **3D Graph** from the sheet menu—or click **Surface in 3D Graph** or **Curve in 3D Graph** under a line—to rotate a surface such as `z = x^2 - y^2`, a parametric curve, a point, or a vector. Try a built-in example or use lines from your sheet.
-- Compare surfaces, curves, points, and vectors on shared axes and select plots in the legend to show or hide them. The 3D plot list breaks long formulas between terms.
-- Set the x, y, and t limits in **Ranges**. Try `-π` and `π` for a full turn in radians.
-
-### Tables and data
-
-- Paste a spreadsheet selection or import a CSV or TSV file into the current sheet. Fit a line, quadratic, or exponential to the first two columns from the table menu.
-- CSV and TSV imports recognize headers after blank lines, pasting into a cell keeps blank rows in place, and tables distinguish a probability column from headings such as `price` or `pressure`.
-
-### Fixes
-
-- Saving two sheets at once in separate tabs keeps both sheets.
-
 ## [0.6.1-alpha] - 2026-12-11
 
 - Adding or duplicating a table now chooses unused column names. Existing calculations keep their answers when a new table appears.
@@ -352,8 +325,7 @@ The first public version.
 - A line that takes more than 2 seconds, or a sheet that takes more than 6 in all, stops with an error instead of freezing the page.
 - iOS and Android apps are in development and not part of this release.
 
-[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.7.0-alpha...HEAD
-[0.7.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.6.1-alpha...v0.7.0-alpha
+[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.6.1-alpha...HEAD
 [0.6.1-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.6.0-alpha...v0.6.1-alpha
 [0.6.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.2-alpha...v0.6.0-alpha
 [0.5.2-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.1-alpha...v0.5.2-alpha

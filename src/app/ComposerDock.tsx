@@ -4,7 +4,6 @@ import type { RowResult } from '../engine/document';
 import type { DisplayOpts } from '../engine/format';
 import { applyCompletion, completions as findCompletions, SUGGESTION_CELL_WIDTH, USAGE, type Candidate } from '../ui/complete';
 import { composerAnswer, composerError, composerState } from '../ui/composerline';
-import { spreadsheetPaste } from '../ui/tableData';
 import { contrastingInk } from '../ui/appearance';
 import { tabColorFor, type Palette } from '../ui/palettes';
 import { AC, capTone, CARET_DELAY_MS, CARET_REPEAT_MS, CLEAR_ARM_MS, CLEAR_MS, PAD_TOP, padRows, type Key } from '../ui/keypad';
@@ -73,7 +72,6 @@ interface ComposerDockProps {
   onToggleKeypad: () => void;
   onClearAll: () => void;
   onAddTable: () => void;
-  onPasteTable: (text: string) => void;
   onEditPrev: () => void;
 }
 
@@ -98,7 +96,6 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     onToggleKeypad,
     onClearAll,
     onAddTable,
-    onPasteTable,
     onEditPrev,
   },
   ref,
@@ -410,7 +407,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
               />
             </div>
           )}
-          <div className="scroll-area flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain pr-1">
+          <div className="scroll-area flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-1">
             {selectedTab.pages.map((page) => (
               <div key={page.name}>
                 <div className="mb-1.5 text-[12px] font-medium text-[var(--muted-foreground)]">{page.name}</div>
@@ -469,13 +466,6 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
       aria-controls={completions.length ? suggestionsId : undefined}
       aria-activedescendant={completions.length ? `${suggestionsId}-${activeCompIdx}` : undefined}
       aria-keyshortcuts="Enter Escape ArrowUp"
-      onPaste={(e) => {
-        if (text || inserting || editingId) return;
-        const data = e.clipboardData.getData('text/plain');
-        if (!spreadsheetPaste(data)) return;
-        e.preventDefault();
-        onPasteTable(data);
-      }}
       onBlur={() => {
         // The phone's keyboard was put away from its own Done key: the app's keys take over again.
         if (abc && !switchingKeyboard.current) {
@@ -548,6 +538,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 
   // Aurora ignition trace (idle -> active), specular rim sheen on ok/new answer, and one-shot conic drift on changes.
   useLayoutEffect(() => {
+    if (!embedded) return;
     const wasState = prevStateRef.current;
     const wasAnswer = prevAnswerRef.current;
     prevStateRef.current = cState;
@@ -578,7 +569,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
         { duration: ignited ? 480 : 700, easing: 'cubic-bezier(.22, 1, .36, 1)' },
       );
     }
-  }, [cState, liveAnswer, padTab]);
+  }, [embedded, cState, liveAnswer, padTab]);
 
   // Liquid-stretch gliding tab pill: leading edge snaps faster (260ms) than trailing edge (360ms), matching iOS DeckBar.
   const placeTabInk = (instant: boolean) => {
@@ -653,14 +644,6 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   const suggestions = completions.length > 0 && (
     <Suggestions id={suggestionsId} items={completions} active={activeCompIdx} phone={embedded} accept={acceptCompletion} />
   );
-  const aurora = (
-    <div className="ph-aurora" aria-hidden="true">
-      <span className="ph-aurora-bloom" />
-      <span className="ph-aurora-fill" />
-      <span className="ph-aurora-rim" ref={rimRef} />
-      <span className="ph-aurora-sheen" ref={sheenRef} />
-    </div>
-  );
   const phoneDock = embedded && (
     <div>
       <div className="relative">
@@ -668,8 +651,13 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 
         {/* One line, typeset as it is typed. The field lies over it unseen, so the phone's own editing still works. */}
         <div className="ph-composer-wrap" ref={composerWrapRef} data-state={cState}>
-          {aurora}
-          <div className="glass ph-composer" data-lit={text.trim() || editingId ? '' : undefined} data-state={cState}>
+          <div className="ph-aurora" aria-hidden="true">
+            <span className="ph-aurora-bloom" />
+            <span className="ph-aurora-fill" />
+            <span className="ph-aurora-rim" ref={rimRef} />
+            <span className="ph-aurora-sheen" ref={sheenRef} />
+          </div>
+          <div className="ph-composer" data-lit={text.trim() || editingId ? '' : undefined} data-state={cState}>
             <div className="ph-line" data-tail={caret >= text.length - 4 ? '' : undefined}>
               <span className="ph-line-track">
                 {text ? (
@@ -880,14 +868,17 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   if (phoneDock) return phoneDock;
 
   return (
-    <div className="pointer-events-auto relative mx-auto w-full max-w-[720px]">
+    <div className={cn(embedded ? 'relative' : 'pointer-events-auto relative mx-auto w-full max-w-[720px]')}>
       {suggestions}
 
-      <div className="ph-composer-wrap" data-wide="" data-state={cState}>
-        {aurora}
-        <div className="glass relative z-1 flex flex-col gap-2 rounded-[22px] px-3 py-2.5">
-          {body}
-        </div>
+      <div
+        className={cn(
+          embedded
+            ? 'flex flex-col gap-2 px-2.5 pt-2.5 pb-2'
+            : 'surface-glass flex flex-col gap-2 rounded-2xl px-3 py-2.5',
+        )}
+      >
+        {body}
       </div>
     </div>
   );
@@ -964,7 +955,7 @@ function Suggestions({ id, items, active, phone, accept }: {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => accept(i)}
             style={{ minWidth: `min(100%, ${SUGGESTION_CELL_WIDTH}px)` }}
-            className={cn('composer-option glass', phone && 'ph-glass ph-word', phone && i === active && 'ph-act-main')}
+            className={cn('composer-option', phone && 'ph-glass ph-word', phone && i === active && 'ph-act-main')}
           >
             <span className="font-mono font-semibold">{name}</span>
             {usage && <span className="composer-usage">{usage}</span>}

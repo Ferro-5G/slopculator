@@ -102,7 +102,7 @@ export interface BlockQuickAction {
 /** Quick actions shown on mobile when a canvas block is tapped once to select it. */
 export function selectedBlockActions(row: RowInput & { hidden?: boolean }, r: RowResult | undefined): BlockQuickAction[] {
   const out: BlockQuickAction[] = [];
-  out.push({ id: 'edit', label: 'Edit', primary: true });
+  if (row.kind === 'expr') out.push({ id: 'edit', label: 'Edit', primary: true });
   if (copyableValue(r, row.kind === 'expr' ? row.text : undefined)) out.push({ id: 'copy', label: 'Copy' });
   if (r && r.graph.length > 0) out.push({ id: 'toggleGraph', label: row.hidden ? 'Show' : 'Hide' });
   out.push({ id: 'delete', label: 'Delete', danger: true });

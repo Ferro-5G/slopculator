@@ -60,28 +60,8 @@ The web app is one React tree. `src/app/App.tsx` owns the sheet (its lines, mode
 - **Evaluation.** `App.tsx` drops empty lines (`filledRows`), calls `evaluateDocument`, and derives everything else from the results in `useMemo`s: line names, which lines read which (`sheetWires`), completions, and what the graph draws.
 - **Figures and psychrometrics (`src/ui/figures.ts`, `readouts.ts`, `psych.ts`, `blockcontrols.ts`, `src/app/Figures.tsx`).** `unitcircle`, `tangent`, `riemann`, `normalcdf`, 2x2 matrices, histograms, scatter plots and the psychrometric chart are drawn as SVG from scenes the shared code builds. Dragging a handle rewrites the line, or the lines its values come from.
 - **Graph (`src/app/graph.ts`).** Samples curves per pixel, uses marching squares for implicit curves, uses coarser cells while panning/zooming (sharpening 150 ms after rest), and caches markers per view.
-- [3D scenes](#3d-scenes) carry the selected plots and their shared axes to each renderer.
 - **Undo, saving and other tabs.** See [statecharts.md](statecharts.md).
 - **Shared with the phone app.** Much of `src/ui` is used only by the phone app, which isn't in the public repository yet: the node canvas, wire tags, the keypad's builders and the motion smoother among them. The web app reaches about 35 of its modules.
-
-### 3D scenes
-
-`src/ui/viewer3d.ts` owns visibility, committed sampling ranges and a separate draft. Applying the draft validates all six endpoints together. Closing the viewer drops this state. The sheet changes only when the user adds an example.
-
-`plotChoices` in `src/ui/graph3d.ts` pairs each spatial result with a stable ID, label and color. `buildScene(choices, visible, ranges, deg)` samples visible items in world coordinates, fits one box around them and normalizes every layer with the same transform. Each item caches its most recent samples. A surface depends on x and y, a curve on t. Changing the camera does no sampling.
-
-`Scene3D` in `src/ui/scene3d.ts` is a versioned JSON value. A renderer can draw it without a calculator, a DOM or a specific graphics library.
-
-| Version 1 field | Meaning |
-| --- | --- |
-| `angleUnit`, `ranges` | `deg` or `rad` and the x, y and t intervals used for sampling |
-| `bounds` | The fitted world intervals for x, y and z. A point outside a surface's domain expands the box. |
-| `layers` | One entry per visible plot, including its ID, label, expression, type, color and indexed geometry |
-| `grid`, `axes` | Guide segments, axis names and label positions in the same z-up coordinates as the layers |
-
-Each vertex is an `[x, y, z]` triple. On each axis, −1 and +1 map to the lower and upper bounds. To recover a world coordinate, use `sliderPosition((u + 1) / 2, ...bounds.x)` for x and likewise for y and z. A layer's indices refer to its own vertices. Surface faces have four corners, a fill color and a grid cell shared across layers. Split corners `012` and `023` for triangles. Missing faces and segments are gaps. A point uses its only vertex. A vector runs from vertex 0 to vertex 1.
-
-`cameraFrame` gives the orthographic basis and scale. `projectScene` projects the guides and paths and tests their depth against the mesh. `surfaceOrder.ts` splits crossing faces once per scene for software rendering. The web viewer loads the bundled three.js renderer on the first surface and keeps one context until the viewer closes. If WebGL is unavailable or lost, Canvas draws the projected faces.
 
 ### Performance
 

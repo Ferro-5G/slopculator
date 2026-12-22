@@ -5,7 +5,7 @@
 //   npm run build && node scripts/e2e.mjs
 //   E2E_MATCH=slider node scripts/e2e.mjs    only the checks whose name includes "slider"
 //   BROWSER=msedge node scripts/e2e.mjs      on a machine without Chrome
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { appUrl as fileUrl, exposeKeys, launchBrowser } from './lib/app.mjs';
 
@@ -17,30 +17,6 @@ const errors = [];
 const appUrl = 'http://localhost/';
 const appHtml = readFileSync('dist/index.html');
 const PHONE = { width: 390, height: 844 };
-/** A canvas the app draws, and not one of the glass renderer's. */
-const PLOT = 'canvas:not([data-lg-canvas])';
-/** Waits until the renderer has drawn every pane that shows. */
-const drawn = (page) => page.waitForFunction(() => {
-  const panes = [...document.querySelectorAll('.glass, .glass-thick')].filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().bottom > 0);
-  return panes.length > 0 && panes.every((el) => el.hasAttribute('data-lg-entered'));
-});
-/** The brightness of each option of a switch just inside its left end, clear of the label. */
-const cornerShades = async (page, group) => {
-  const shot = `data:image/png;base64,${(await page.screenshot()).toString('base64')}`;
-  return group.evaluate(async (el, src) => {
-    const image = new Image();
-    image.src = src;
-    await image.decode();
-    const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(image, 0, 0);
-    return Object.fromEntries([...el.querySelectorAll('[role=radio]')].map((option) => {
-      const box = option.getBoundingClientRect();
-      const [r, g, b] = ctx.getImageData((box.x + 6) * devicePixelRatio, (box.y + box.height / 2) * devicePixelRatio, 1, 1).data;
-      return [option.textContent, (r + g + b) / 3];
-    }));
-  }, shot);
-};
 const DESKTOP = { width: 1440, height: 900 };
 const shots = process.env.PASS8_SHOTS;
 const review = process.env.PASS13_SHOTS;
@@ -85,25 +61,14 @@ async function openApp(page, hash = '') {
   await page.waitForFunction(() => !!window.slopculator);
 }
 
-/** Adds `contentWidth(el)`: the scroll width without the glass canvases, which reach past their panes to draw a shadow. */
-const measureContent = (context) => context.addInitScript(() => {
-  const bare = new CSSStyleSheet();
-  bare.replaceSync('[data-lg-canvas] { display: none !important; }');
-  window.contentWidth = (el) => {
-    document.adoptedStyleSheets.push(bare);
-    try { return el.scrollWidth; } finally { document.adoptedStyleSheets.pop(); }
-  };
-});
-
 /** @param opts.phone a 390 × 844 touch screen. @param opts.firstRun leaves the profile fresh, so the example shows. */
-async function check(name, fn, { phone = false, viewport = phone ? PHONE : DESKTOP, firstRun = false, hash = '', platform, open = openApp } = {}) {
+async function check(name, fn, { phone = false, viewport = phone ? PHONE : DESKTOP, firstRun = false, hash = '', platform } = {}) {
   if (process.env.E2E_MATCH && !name.includes(process.env.E2E_MATCH)) return;
   const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, colorScheme: 'dark' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   if (firstRun) await context.addInitScript(() => sessionStorage.setItem('e2e-first-run', '1'));
   if (platform) await context.addInitScript((value) => Object.defineProperty(navigator, 'platform', { value }), platform);
   await exposeKeys(context);
-  await measureContent(context);
   await context.route((url) => url.origin === new URL(appUrl).origin && url.pathname === '/', (route) => route.fulfill({ contentType: 'text/html', body: appHtml }));
   const page = await context.newPage();
   page.on('pageerror', (e) => problem('pageerror', name, e.message));
@@ -112,7 +77,7 @@ async function check(name, fn, { phone = false, viewport = phone ? PHONE : DESKT
   });
   page.on('requestfailed', (r) => problem('requestfailed', name, `${r.failure()?.errorText} ${r.url()}`));
   try {
-    await open(page, hash);
+    await openApp(page, hash);
     await fn(page, context);
     expect(await page.locator('[data-app-crashed]').count() === 0, 'the page fell back to its crash screen');
     results.push(`PASS  ${name}`);
@@ -137,7 +102,7 @@ for (const phone of [false, true]) {
   await check(`${on}: a line with x is plotted`, async (page) => {
     await enter(page, 'a = 2');
     await enter(page, 'y = a x^2 - 1');
-    await page.getByRole('region', { name: '2D Graph' }).locator(PLOT).waitFor();
+    await page.getByRole('region', { name: '2D Graph' }).locator('canvas').waitFor();
     const png = await page.evaluate(() => window.slopculator.graph.png());
     expect(png.startsWith('data:image/png') && png.length > 2000, 'the graph draws something');
   }, { phone });
@@ -184,7 +149,7 @@ await check('a point built from two sliders drags on the graph, as one undo step
   await enter(page, 'h = 3');
   await enter(page, 'k = 2');
   await enter(page, '(h, k)');
-  const canvas = page.getByRole('region', { name: '2D Graph' }).locator(PLOT);
+  const canvas = page.getByRole('region', { name: '2D Graph' }).locator('canvas');
   await canvas.waitFor();
   // The view eases into place after a line plots; the point is where two frames in a row agree it is.
   await page.waitForFunction(() => {
@@ -243,432 +208,6 @@ for (const phone of [false, true]) {
     expect((await headers()).join() === 'x1,y1', 'one undo removes only the second table');
     await hasLine(page, 'mean(x1)', '2.5');
   }, { phone });
-}
-
-for (const phone of [false, true]) {
-  await check('table data: import, paste, fit and undo on ' + (phone ? 'phone' : 'desktop'), async (page) => {
-    const paste = (input, source) => input.evaluate((field, text) => {
-      const data = new DataTransfer();
-      data.setData('text/plain', text);
-      field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-    }, source);
-    await enter(page, 'x1 = 7');
-    const chooser = page.waitForEvent('filechooser');
-    await sheetAction(page, 'Import CSV or TSV…');
-    await (await chooser).setFiles({ name: 'readings.csv', mimeType: 'text/csv', buffer: Buffer.from('x,y\r\n1,5\r\n2,7\r\n3,9\r\n4,11\r\n') });
-    const table = page.locator('article[data-kind="table"]').first();
-    await table.getByLabel('y2 row 4').waitFor();
-    expect(await table.getByLabel('x2 row 1').inputValue() === '1', 'the imported table uses the next free pair');
-    await table.getByRole('button', { name: 'Line options' }).click();
-    await page.getByRole('menuitem', { name: 'Linear fit', exact: true }).click();
-    await hasLine(page, 'y2 ~ m * x2 + b');
-    await enter(page, 'm + b');
-    await hasLine(page, 'm + b', '5');
-    await paste(table.getByLabel('x2 row 4'), '4\t11\n5\t13\n6\t15');
-    await table.getByLabel('y2 row 6').waitFor();
-    expect(await table.getByLabel('y2 row 6').inputValue() === '15', 'paste extended the table');
-    await composer(page).press('Control+z');
-    await table.getByLabel('y2 row 5').waitFor({ state: 'detached' });
-    expect(await table.getByLabel('y2 row 4').inputValue() === '11', 'one undo restored the entire rectangle');
-    await paste(composer(page), '\uFEFF\r\n  \r\ntime\tprice\r\n1\t5\r\n2\t6');
-    await page.getByLabel('price row 2').waitFor();
-    expect(await page.locator('article[data-kind="table"]').last().getByText(/E\(X\)/).count() === 0, 'price is not a probability column');
-    await hasLine(page, 'x1 = 7', '7');
-    await hasLine(page, 'm + b', '5');
-    await page.locator('input[accept*="csv"]').setInputFiles({
-      name: 'broken.csv', mimeType: 'text/csv', buffer: Buffer.from('x,y\n1,"2'),
-    });
-    await page.getByText('Check the quotes in the CSV file.', { exact: true }).first().waitFor({ state: 'attached' });
-    expect(await page.locator('article[data-kind="table"]').count() === 2, 'bad data leaves the sheet alone');
-  }, { phone });
-}
-
-async function waitForSoftwareSurface(page) {
-  await page.waitForFunction(() => {
-    const canvas = document.querySelector('[data-plot-renderer="canvas"] canvas');
-    const swatch = document.querySelector('.spatial-row [aria-label="Saddle"][aria-pressed=true] > span');
-    if (!canvas || !swatch) return false;
-    // The curve alone must not satisfy the context-loss check. Near z = 0, faces match the saddle's swatch.
-    const [r, g, b] = getComputedStyle(swatch).backgroundColor.match(/\d+/g).map(Number);
-    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
-    let pixels = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (Math.abs(data[i] - r) < 20 && Math.abs(data[i + 1] - g) < 20 && Math.abs(data[i + 2] - b) < 20 && data[i + 3] === 255) pixels++;
-    }
-    return pixels > 0.01 * Math.min(canvas.width, canvas.height) ** 2;
-  });
-}
-
-for (const phone of [false, true]) {
-  await check('3D Graph: rotate, zoom and reuse a formula on ' + (phone ? 'phone' : 'desktop'), async (page, context) => {
-    await enter(page, 'a = 5');
-    await enter(page, 'z = (x^2 - y^2) / a');
-    await page.evaluate(() => {
-      const get = HTMLCanvasElement.prototype.getContext;
-      HTMLCanvasElement.prototype.getContext = function (...args) {
-        const ctx = get.apply(this, args);
-        if (args[0] === 'webgl2') window.has3dContext = !!ctx;
-        return ctx;
-      };
-    });
-    await sheetAction(page, '3D Graph…');
-    const dialog = page.getByRole('dialog', { name: '3D Graph' });
-    const plot = dialog.locator('[data-plot-renderer]');
-    const button = (name) => dialog.getByRole('button', { name, exact: true });
-    await dialog.getByText('z = (x^2 - y^2) / a', { exact: true }).waitFor();
-    await page.waitForFunction(() => window.has3dContext !== undefined);
-    if (await page.evaluate(() => window.has3dContext)) await dialog.locator('[data-plot-renderer="three"]').waitFor();
-    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the plot and controls fit the dialog');
-    await capture(page, phone ? '3d-phone' : '3d-desktop');
-    const axis = () => plot.getByText('x', { exact: true }).getAttribute('style');
-    const home = await axis();
-    await plot.press('ArrowRight');
-    expect(await axis() !== home, 'keyboard orbit changes projection');
-    await button('Reset view').click();
-    expect(await axis() === home, 'reset restores exact view');
-    const box = await plot.boundingBox();
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    if (phone) {
-      const session = await context.newCDPSession(page);
-      for (const [type, touchPoints] of [['touchStart', [{ x, y }]], ['touchMove', [{ x: x + 70, y: y + 30 }]], ['touchEnd', []]]) {
-        await session.send('Input.dispatchTouchEvent', { type, touchPoints });
-      }
-    } else {
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      await page.mouse.move(x + 70, y + 30, { steps: 4 });
-      await page.mouse.up();
-    }
-    const after = await axis();
-    expect(after !== home, 'drag rotates');
-    await button('Zoom in').click();
-    expect(await axis() !== after, 'zoom moves the labels');
-    await button('Vector').click();
-    await button('Point').click();
-    await button('Helix').click();
-    expect(await dialog.locator('[aria-pressed=true]').count() === 4, 'the three examples join the sheet surface');
-    const curve = await button('Helix').locator('code').innerText();
-    await button('Add Helix to sheet').click();
-    await hasLine(page, curve);
-    await lineCount(page, 3);
-    const row = page.locator('article[data-row-id]').last();
-    if (phone) await row.locator('.row-main').click();
-    else await row.hover();
-    await row.getByRole('button', { name: 'Line options' }).click();
-    await page.getByRole('menuitem', { name: 'Show in 3D', exact: true }).click();
-    await dialog.getByText(curve, { exact: true }).waitFor();
-    expect(await button('Line 3').getAttribute('aria-pressed') === 'true', 'Show in 3D starts with that sheet line');
-    expect(await plot.locator('canvas[data-mesh]').count() === 0, 'a curve alone does not open a WebGL context');
-    if (!phone && await page.evaluate(() => window.has3dContext)) {
-      await button('Saddle').click();
-      const gpu = dialog.locator('[data-plot-renderer="three"] canvas[data-mesh]');
-      const lost = await gpu.evaluate((canvas) => {
-        const extension = canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
-        extension?.loseContext();
-        return !!extension;
-      });
-      if (lost) await waitForSoftwareSurface(page);
-    }
-    await button('Close').click();
-    await lineCount(page, 3);
-    await hasLine(page, 'a = 5', '5');
-  }, { phone });
-}
-
-for (const phone of [false, true]) {
-  await check('3D Graph: the note under a surface opens it on ' + (phone ? 'phone' : 'desktop'), async (page) => {
-    await enter(page, 'z = x^2 - y^2');
-    await page.getByRole('button', { name: 'Surface in 3D Graph' }).click();
-    const dialog = page.getByRole('dialog', { name: '3D Graph' });
-    expect(await dialog.getByRole('button', { name: 'Line 1' }).getAttribute('aria-pressed') === 'true', 'the line is the plot that shows');
-    const breaks = await dialog.getByRole('button', { name: 'Helix', exact: true }).locator('code span').evaluateAll((parts) => (
-      parts.map((el) => ({ text: el.textContent, lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)) }))
-    ));
-    expect(breaks.some((part) => part.text.endsWith('π)') || part.text.endsWith('3)')) && breaks.every((part) => part.lines === 1), 'no term of the helix breaks in two');
-  }, { phone });
-}
-
-await check('light: the selected side of a header switch stands out from its track', async (page) => {
-  await enter(page, 'y = x');
-  await sheetAction(page, 'Switch to Light Mode');
-  const group = page.getByRole('radiogroup', { name: 'Angle unit' });
-  const stands = async () => {
-    const shade = await cornerShades(page, group);
-    return Math.abs(shade.Deg - shade.Rad);
-  };
-  expect(await stands() >= 12, `the chosen side differs from the track before the renderer starts or without it (${await stands()})`);
-  await drawn(page);
-  expect(await stands() >= 12, `and once the renderer draws it (${await stands()})`);
-});
-
-await check('desktop wires: a line steps right for what it reads, and the wire follows a card that grows', async (page) => {
-  for (const line of ['r = 4', 'A = pi * r^2', '12 * 7', 'V = A * 10']) await enter(page, line);
-  const read = () => page.evaluate(() => {
-    const cards = [...document.querySelectorAll('.sheet-col > [data-row-id]')].map((el) => el.getBoundingClientRect());
-    const column = document.querySelector('.sheet-col').getBoundingClientRect();
-    const ends = [...document.querySelectorAll('.sheet-col .ph-wires g')].map((g) => ['.w-from', '.w-to'].map((end) => {
-      const c = g.querySelector(end);
-      return { x: column.left + c.cx.baseVal.value, y: column.top + c.cy.baseVal.value };
-    }));
-    return { cards: cards.map(({ left, right, top, bottom }) => ({ left, right, top, bottom })), ends };
-  });
-  // The last line glides in, so its own box settles after its wire.
-  await page.evaluate(() => Promise.allSettled(document.querySelector('.sheet-col').getAnimations({ subtree: true }).map((a) => a.finished)));
-  const joined = ({ cards, ends }) => ends.length === 2 && [[0, 1], [1, 3]].every(([a, b], i) =>
-    Math.abs(ends[i][0].y - cards[a].bottom) <= 1.5 && Math.abs(ends[i][1].x - cards[b].left) <= 1.5
-    && ends[i][1].y > cards[b].top && ends[i][1].y < cards[b].bottom);
-  const before = await read();
-  expect(joined(before), `each wire joins two cards: ${JSON.stringify(before)}`);
-  const [r, area, plain, volume] = before.cards;
-  expect(area.left - r.left === 24 && volume.left - r.left === 48 && plain.left === r.left, 'each card steps right for the line above that it reads');
-  expect(new Set(before.cards.map((c) => c.right)).size === 1, 'every card ends at the same right edge');
-  await page.locator('.row-slider button').last().click();
-  await page.waitForFunction((y) => document.querySelector('.sheet-col .ph-wires .w-from').cy.baseVal.value > y + 10,
-    before.ends[0][0].y - before.cards[0].top, { timeout: 3000 });
-  const after = await read();
-  expect(after.cards[0].bottom > before.cards[0].bottom + 10 && joined(after), `the wires follow the taller card: ${JSON.stringify(after)}`);
-});
-
-await check('desktop: a right click opens the line menu, and a field in the card keeps the browser\'s own', async (page) => {
-  await enter(page, 'r = 4');
-  await enter(page, '2 * r');
-  const cards = page.locator('.sheet-col > [data-row-id]');
-  await cards.nth(1).locator('.row-main').click({ button: 'right' });
-  await page.getByRole('menu').getByRole('menuitem', { name: 'Move up' }).click();
-  await page.waitForFunction(() => document.querySelector('.sheet-col > [data-row-id]').textContent.includes('2'));
-  expect(await cards.count() === 2 && await cards.first().getAttribute('data-kind') === 'line', 'Move up puts the line above its slider');
-  await cards.nth(1).locator('.row-slider button').last().click();
-  const field = page.locator('[data-slider-bounds] input').first();
-  await field.evaluate((el) => el.addEventListener('contextmenu', (e) => setTimeout(() => { window.ownMenu = !e.defaultPrevented; })));
-  await field.click({ button: 'right' });
-  await page.waitForFunction(() => window.ownMenu !== undefined);
-  expect(await page.evaluate(() => window.ownMenu) && await page.getByRole('menu').count() === 0, 'a field opens the browser\'s menu and not the line\'s');
-});
-
-await check('phone: holding a line opens its menu, and swiping a sheet down puts it away', async (page, context) => {
-  await enter(page, '12 * 7');
-  const session = await context.newCDPSession(page);
-  const touch = (type, x, y) => session.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y }] });
-  const line = await page.locator('.ph-block .row-main').first().boundingBox();
-  await touch('touchStart', line.x + 20, line.y + line.height / 2);
-  await page.getByRole('menuitem', { name: 'Duplicate' }).waitFor();
-  await page.waitForTimeout(700); // a slow finger: the library closed the menu on a release this late
-  await touch('touchEnd');
-  expect(await page.getByRole('toolbar', { name: 'Line actions' }).count() === 0, 'letting go does not also select the line');
-  await page.getByRole('menuitem', { name: 'Duplicate' }).tap();
-  await page.waitForFunction(() => document.querySelectorAll('.ph-block').length === 2);
-
-  await page.getByRole('button', { name: 'Modes' }).tap();
-  const sheet = page.getByRole('dialog', { name: 'Modes & Appearance' });
-  await sheet.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)));
-  const box = await sheet.boundingBox();
-  expect(Math.abs(box.y + box.height - (844 - 8)) <= 1 && box.x === 8, `the sheet floats off the bottom edge: ${JSON.stringify(box)}`);
-  const pull = async (distance) => {
-    await touch('touchStart', 195, box.y + 20);
-    for (let i = 1; i <= 10; i++) await touch('touchMove', 195, box.y + 20 + distance * i / 10);
-    await touch('touchEnd');
-  };
-  await pull(box.height * 0.7);
-  await sheet.waitFor({ state: 'detached' });
-}, { phone: true });
-
-for (const phone of [false, true]) {
-  await check(`glass: ${phone ? 'phone' : 'desktop'} panes are glass, and High Contrast or Reduce Transparency makes them solid`, async (page, context) => {
-    await enter(page, 'y = x');
-    const panes = () => page.locator('.glass:visible, .glass-thick:visible').evaluateAll((all) => all.map((el) => {
-      const { backdropFilter, backgroundColor } = getComputedStyle(el);
-      return { name: el.className, drawn: el.hasAttribute('data-lg-entered'), blurs: backdropFilter.includes('blur'), solid: !/^rgba|\/ 0?\.\d/.test(backgroundColor) };
-    }));
-    await page.getByRole('button', { name: 'Modes' }).click();
-    await drawn(page);
-    const glass = await panes();
-    expect(glass.length >= 5 && glass.some((p) => p.name.includes('dialog-glass')), `the page and its dialog are glass (${glass.length} panes)`);
-    expect(glass.every((p) => p.drawn && !p.blurs), `the renderer draws every pane, and none is blurred twice: ${glass.filter((p) => !p.drawn || p.blurs).map((p) => p.name)}`);
-    const solid = async (why) => {
-      await page.waitForFunction(() => !document.querySelector('[data-lg-canvas]'));
-      // Cards and buttons fade to their new ground.
-      await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)));
-      const plain = await panes();
-      expect(plain.every((p) => !p.drawn && !p.blurs && p.solid), `every pane is solid with ${why}: ${plain.filter((p) => p.drawn || p.blurs || !p.solid).map((p) => p.name)}`);
-    };
-    const contrast = page.getByRole('switch', { name: 'High Contrast' });
-    await contrast.click();
-    await solid('High Contrast');
-    await contrast.click();
-    const session = await context.newCDPSession(page);
-    await session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
-    await solid('Reduce Transparency');
-    await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({ state: 'detached' });
-    await page.getByRole('combobox', { name: 'Math expression' }).pressSequentially('si');
-    await page.getByRole('option').first().waitFor();
-    if (!phone) await page.getByRole('button', { name: 'Modes' }).hover();
-    await solid('Reduce Transparency, a pointer over a button and suggestions open');
-    await session.send('Emulation.setEmulatedMedia', { features: [] });
-    await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)));
-    await drawn(page);
-    const options = (await panes()).filter((p) => p.name.includes('composer-option'));
-    expect(options.length > 0 && options.every((p) => p.drawn), 'suggestions are glass too');
-    if (!phone) {
-      await page.keyboard.press('ArrowDown');
-      const chosen = page.locator('.composer-option[aria-selected="true"]');
-      const fill = () => chosen.evaluate((el) => getComputedStyle(el).getPropertyValue('--glass-tint'));
-      const before = await fill();
-      await chosen.hover();
-      expect(await fill() === before, 'the chosen suggestion keeps its accent under a pointer');
-    }
-  }, { phone });
-}
-
-await check('3D Graph: a 320px screen without WebGL still draws a surface', async (page) => {
-  await page.evaluate(() => {
-    const get = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (...args) {
-      return args[0] === 'webgl2' ? null : get.apply(this, args);
-    };
-  });
-  await sheetAction(page, '3D Graph…');
-  const dialog = page.getByRole('dialog', { name: '3D Graph' });
-  await dialog.getByRole('button', { name: 'Add Saddle to sheet' }).waitFor();
-  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), 'controls fit on a 320px screen');
-  await waitForSoftwareSurface(page);
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'detached' });
-  await lineCount(page, 0);
-}, { phone: true, viewport: { width: 320, height: 640 } });
-
-const comparisonViews = [{ name: 'desktop' }, { name: 'phone', phone: true }];
-if (existsSync('src-tauri/e2e.mjs')) {
-  const shell = await import('../src-tauri/e2e.mjs');
-  await shell.default({ check, expect, lines });
-  comparisonViews.push(shell.minimumWindow);
-}
-for (const { name, phone = false, viewport, open } of comparisonViews) {
-  await check('3D Graph: compare sheet plots and apply ranges on ' + name, async (page) => {
-    const sources = ['z = (x^2 - y^2) / 5', 'z = (x + y) / 3', 'r(t) = (cos(t), sin(t), t)', '[3, -2, 4]', '(8, 3, 4)'];
-    await page.evaluate(({ rows, deg }) => {
-      window.slopculator.setSettings({ deg });
-      window.slopculator.setLines(rows);
-    }, { rows: sources, deg: phone });
-    await lineCount(page, sources.length);
-    const original = await lines(page);
-    await sheetAction(page, '3D Graph…');
-    const dialog = page.getByRole('dialog', { name: '3D Graph' });
-    const plot = dialog.locator('[data-plot-renderer]');
-    const button = (name) => dialog.getByRole('button', { name, exact: true });
-    const tab = (name) => dialog.getByRole('tab', { name, exact: true });
-    const input = (name) => dialog.getByRole('textbox', { name, exact: true });
-    const scale = () => dialog.locator('.spatial-scale span').allTextContents();
-    const visible = () => dialog.locator('[aria-pressed=true]').count();
-    const press = (control) => phone ? control.tap() : control.click();
-    const turn = phone ? '360' : '2π';
-    await button('Line 1').waitFor();
-    expect(await visible() === 1, 'only the first plot is sampled on open');
-    for (const n of [2, 3, 4, 5]) await press(button('Line ' + n));
-    expect(await visible() === 5, 'five sheet plots are selected at once');
-    expect((await scale()).includes('x −5…8'), 'the distant point expands the shared x axis');
-    const colors = await dialog.locator('[aria-pressed=true]').evaluateAll((items) =>
-      items.map((item) => getComputedStyle(item.firstElementChild).backgroundColor));
-    expect(new Set(colors).size === 5, 'every plot has its own legend color');
-    // Read real path pixels above the mesh, including the software canvas when WebGL is unavailable.
-    const painted = await plot.locator(`${PLOT}:visible`).last().evaluate((canvas, inks) => {
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return false;
-      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      return inks.every((ink) => {
-        const [r, g, b] = ink.match(/\d+/g).map(Number);
-        for (let i = 0; i < data.length; i += 4) {
-          if (data[i] === r && data[i + 1] === g && data[i + 2] === b && data[i + 3] === 255) return true;
-        }
-        return false;
-      });
-    }, colors.slice(2));
-    expect(painted, 'the curve, vector and point are drawn in their legend colors');
-    await capture(page, '3d-compare-' + name);
-    await press(button('Line 5'));
-    expect((await scale()).includes('x ±5'), 'hiding a point refits visible plots');
-    await press(tab('Ranges'));
-    expect(await input('t max').inputValue() === turn, 'the default t range follows the angle unit');
-    await input('x min').fill('2');
-    await input('x max').fill('2');
-    await press(button('Apply'));
-    await dialog.getByRole('alert').waitFor();
-    expect(await input('x max').getAttribute('aria-invalid') === 'true', 'the invalid endpoint is marked');
-    expect((await scale()).includes('x ±5'), 'a failed edit keeps the last good samples');
-    await input('x min').fill('-3');
-    await input('x max').fill('6');
-    await input('y min').fill('-4');
-    await input('y max').fill('3');
-    await input('t max').fill(phone ? '90' : 'pi');
-    await capture(page, '3d-ranges-' + name);
-    await input('t max').press('Enter');
-    await button('Line 1').waitFor();
-    const fitted = await scale();
-    expect(fitted.includes('x −3…6') && fitted.includes('y −4…3'), 'both surface ranges changed');
-    expect(fitted.at(-1) === (phone ? 't 0…90°' : 't 0…π'), 'the curve now uses the edited interval');
-    expect(await visible() === 4, 'applying a range preserves visibility');
-    if (!phone) {
-      expect(await tab('Plots').evaluate((el) => el === document.activeElement), 'Apply returns keyboard focus to Plots');
-      await page.keyboard.press('ArrowRight');
-      expect(await input('t max').inputValue() === 'π', 'a pi fraction survives reopening the editor');
-      await input('t max').fill('99');
-      await page.keyboard.press('Escape');
-      await button('Line 1').waitFor();
-      expect(isDeepStrictEqual(await scale(), fitted), 'Escape cancels an edit without closing the viewer');
-    }
-    await press(tab('Ranges'));
-    await press(button('Defaults'));
-    await press(button('Cancel'));
-    expect(isDeepStrictEqual(await scale(), fitted), 'cancel discards the draft defaults');
-    await press(tab('Ranges'));
-    await press(button('Defaults'));
-    await press(button('Apply'));
-    expect((await scale()).includes('x ±5'), 'applying defaults restores the surface ranges');
-    for (const n of [1, 2, 3, 4]) await press(button('Line ' + n));
-    await dialog.getByText('Choose a plot', { exact: true }).waitFor();
-    expect(await visible() === 0, 'the final plot can be hidden');
-    await press(button('Line 2'));
-    expect(await visible() === 1, 'a plot can be restored');
-    await press(button('Close'));
-    expect(isDeepStrictEqual(await lines(page), original), 'comparison and range edits never mutate the sheet');
-  }, { phone, viewport, open });
-}
-
-for (const [width, height, keyboard] of [[320, 568, 254], [568, 320, 0], [844, 390, 210]]) {
-  await check('3D Graph: touch controls fit at ' + width + 'x' + height, async (page) => {
-    await sheetAction(page, '3D Graph…');
-    const dialog = page.getByRole('dialog', { name: '3D Graph' });
-    await dialog.getByRole('button', { name: 'Helix', exact: true }).tap();
-    await dialog.getByRole('tab', { name: 'Ranges' }).tap();
-    const area = await dialog.locator('[data-plot-renderer]').boundingBox();
-    expect(area.width >= 180 && area.height >= 110, 'the preview stays large enough to rotate while editing');
-    const controls = dialog.locator('input,button:visible');
-    const fitted = () => controls.evaluateAll((items) => items.every((item) => {
-      const { left, right, top, bottom, height, width } = item.getBoundingClientRect();
-      const center = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-      return height >= 44 && width >= 44 && item.contains(center) && left >= 0 && right <= innerWidth && top >= 0 && bottom <= visualViewport.height;
-    }));
-    expect(await fitted(), 'all six inputs and their actions have reachable 44px touch targets');
-    await dialog.getByRole('textbox', { name: 'y min' }).fill('-8');
-    if (keyboard) {
-      // iOS shrinks the visual viewport without changing the layout viewport.
-      await dialog.getByRole('textbox', { name: 't max' }).tap();
-      await page.evaluate((covered) => {
-        Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => innerHeight - covered });
-        visualViewport.dispatchEvent(new Event('resize'));
-      }, keyboard);
-      await page.waitForFunction((n) => document.querySelector('.spatial-dialog').style.getPropertyValue('--keyboard-inset') === n + 'px', keyboard);
-      expect(await fitted(), 'the keyboard leaves all bounds and Apply in reach');
-    }
-    await dialog.getByRole('button', { name: 'Apply', exact: true }).tap();
-    if (keyboard) await page.evaluate(() => {
-      delete visualViewport.height;
-      visualViewport.dispatchEvent(new Event('resize'));
-    });
-    await dialog.getByText('y −8…5', { exact: true }).waitFor();
-    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the sheet does not scroll horizontally');
-    await dialog.getByRole('button', { name: 'Close' }).tap();
-  }, { phone: true, viewport: { width, height } });
 }
 
 await check('a table column headed by a formula shows what the engine works out', async (page) => {
@@ -854,67 +393,6 @@ await check('phone: Duplicate adds a copy with toast above the composer, and Add
   expect(tableInView, 'newly added data table scrolls into view above the composer');
 }, { phone: true });
 
-for (const phone of [false, true]) {
-  await check('header glass: pointer, keyboard and motion preferences on ' + (phone ? 'phone' : 'desktop'), async (page, context) => {
-    await drawn(page);
-    const angle = page.getByRole('radiogroup', { name: 'Angle unit' });
-    expect(await page.locator('[data-lg-segmented]').count() === (phone ? 1 : 2), 'the header switches are glass');
-    const degrees = angle.getByRole('radio', { name: 'Deg' });
-    const radians = angle.getByRole('radio', { name: 'Rad' });
-    const chosen = async (option) => await option.getAttribute('aria-checked') === 'true';
-    await degrees.press('ArrowRight');
-    expect(await chosen(radians), 'arrow key changes the real radio');
-    await radians.press('Home');
-    expect(await chosen(degrees), 'Home goes back to the first');
-    const session = phone && await context.newCDPSession(page);
-    const touch = (type, pt) => session.send('Input.dispatchTouchEvent', { type, touchPoints: pt ? [pt] : [] });
-    const drag = async (start, end) => {
-      const [from, to] = (await Promise.all([start.boundingBox(), end.boundingBox()])).map((box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 }));
-      if (phone) {
-        await touch('touchStart', from);
-        for (let i = 1; i <= 5; i++) await touch('touchMove', { x: from.x + (to.x - from.x) * i / 5, y: from.y });
-        await touch('touchEnd');
-      } else {
-        await page.mouse.move(from.x, from.y);
-        await page.mouse.down();
-        await page.mouse.move(to.x, to.y, { steps: 5 });
-        await page.mouse.up();
-      }
-    };
-    await drag(degrees, radians);
-    await angle.locator('[aria-checked="true"]', { hasText: 'Rad' }).waitFor();
-    await (phone ? degrees.tap() : degrees.click());
-    expect(await chosen(degrees), 'a press after a drag still changes units');
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.locator('[data-lg-segmented]').first().waitFor({ state: 'detached' });
-    await drag(degrees, radians);
-    expect(await chosen(radians), 'reduced motion keeps drag selection');
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await page.getByRole('button', { name: 'Modes' }).click();
-    await page.getByRole('switch', { name: 'High Contrast' }).click();
-    await page.keyboard.press('Escape');
-    expect(await page.locator('[data-lg-segmented]').count() === 0, 'high contrast leaves solid switches');
-    await drag(radians, degrees);
-    expect(await chosen(degrees), 'high contrast keeps drag selection');
-  }, { phone });
-}
-
-await check('glass: without WebGL the panes blur and the switches still work', async (page) => {
-  await page.addInitScript(() => { delete HTMLCanvasElement.prototype.transferControlToOffscreen; });
-  await page.reload();
-  await page.waitForFunction(() => !!window.slopculator);
-  await page.locator('[data-lg-fallback]').first().waitFor();
-  const group = page.getByRole('radiogroup', { name: 'Angle unit' });
-  await group.getByRole('radio', { name: 'Rad' }).click();
-  expect(await page.evaluate(() => !window.slopculator.settings().deg), 'the angle mode changed without WebGL');
-  await group.getByRole('radio', { name: 'Rad' }).dragTo(group.getByRole('radio', { name: 'Deg' }));
-  expect(await page.evaluate(() => window.slopculator.settings().deg), 'drag still works without WebGL');
-  const panes = await page.locator('.glass:visible').evaluateAll((all) => all.map((el) => getComputedStyle(el).backdropFilter));
-  expect(panes.length > 0 && panes.every((filter) => filter.includes('blur')), `every pane keeps the stylesheet's blur: ${panes}`);
-  const shade = await cornerShades(page, group);
-  expect(Math.abs(shade.Deg - shade.Rad) >= 12, `the chosen side stands out: ${JSON.stringify(shade)}`);
-});
-
 await check('desktop: layout switch moves between Sheet, Both, and Graph, and Modes opens with OLED on and one Close button', async (page) => {
   await enter(page, 'y = x^2');
   const layout = page.getByRole('radiogroup', { name: 'Layout' });
@@ -946,11 +424,7 @@ await check('desktop: the keypad leaves the table reachable and a wide matrix st
   await lastCell.fill('11');
   await layout.getByRole('radio', { name: 'Both', exact: true }).click();
   const scroller = page.getByRole('complementary', { name: 'Calculator sheet' }).locator('.scroll-area').first();
-  expect(await scroller.evaluate((el) => window.contentWidth(el) === el.clientWidth), 'a wide matrix scrolls inside its row');
-  await scroller.hover({ position: { x: 20, y: 6 } });
-  await page.mouse.wheel(200, 0);
-  await page.waitForTimeout(150);
-  expect(await scroller.evaluate((el) => el.scrollLeft === 0), 'the sheet itself does not scroll sideways');
+  expect(await scroller.evaluate((el) => el.scrollWidth === el.clientWidth), 'a wide matrix scrolls inside its row');
   expect(await page.getByRole('button', { name: 'Hide keypad' }).isVisible(), 'Both keeps the keypad state');
 });
 
@@ -1272,7 +746,7 @@ await check('desktop: reopening the active saved sheet keeps a pending edit', as
 });
 
 await check('phone: interleaved edits, table cells, duplicates, Clear All and imports replay without a selected row', async (page) => {
-  const file = page.locator('input[type=file][accept*="json"]');
+  const file = page.locator('input[type=file]');
   const original = [
     { id: 'slider', kind: 'expr', text: 'a = 2', color: 0 },
     { id: 'line', kind: 'expr', text: 'a + 1', color: 1 },
@@ -1333,7 +807,7 @@ await check('phone: interleaved edits, table cells, duplicates, Clear All and im
 await check('phone: Find treats punctuation literally, navigates results and restores recents on a long sheet', async (page) => {
   const rows = Array.from({ length: 45 }, (_, i) => ({ id: `row-${i}`, kind: 'expr', text: `${i} + 1`, color: 0 }));
   rows.push({ id: 'long-table', kind: 'table', columns: [{ header: 'q', cells: Array.from({ length: 30 }, (_, i) => String(i)) }], color: 1 });
-  const file = page.locator('input[type=file][accept*="json"]');
+  const file = page.locator('input[type=file]');
   await file.setInputFiles({ name: 'long.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ rows })) });
   await lineCount(page, 46);
   await page.getByRole('button', { name: 'Find', exact: true }).click();
@@ -1362,7 +836,7 @@ await check('phone: Find treats punctuation literally, navigates results and res
 }, { phone: true });
 
 await check('web: imports reject malformed and oversized JSON, empty copy reports why, and examples load', async (page) => {
-  const file = page.locator('input[type=file][accept*="json"]');
+  const file = page.locator('input[type="file"]');
   await file.setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"rows":') });
   await page.locator('[data-toast]').getByText('Could not read that JSON file').waitFor();
   await file.setInputFiles({ name: 'big.json', mimeType: 'application/json', buffer: Buffer.alloc(5_000_001, 32) });
@@ -1376,7 +850,7 @@ await check('web: imports reject malformed and oversized JSON, empty copy report
 });
 
 await check('sheet JSON round-trips imported appearance, sliders, shading, hidden rows and tables', async (page) => {
-  const input = page.locator('input[type=file][accept*="json"]');
+  const input = page.locator('input[type="file"]');
   const rows = [
     { id: 'a', kind: 'expr', text: 'a = 2', color: 3, slider: { min: -4, max: 8, step: 0.25 } },
     { id: 'g', kind: 'expr', text: 'y = a*x', color: 2, hidden: true },
@@ -1452,7 +926,7 @@ for (const phone of [false, true]) {
       settings: { ...extras, deg: false },
       ui: { ...extras, keypad: false },
     };
-    await page.locator('input[type=file][accept*="json"]').setInputFiles({
+    await page.locator('input[type=file]').setInputFiles({
       name: 'input-limits.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify(sheet)),
@@ -1517,7 +991,7 @@ await check('text copy handles file URLs, a missing API and a rejected write', a
 });
 
 await check('copy sheet includes raw and computed table cells', async (page) => {
-  const input = page.locator('input[type=file][accept*="json"]');
+  const input = page.locator('input[type="file"]');
   const rows = [{ id: 't', kind: 'table', columns: [
     { header: 'q', cells: ['1+1', '', '3'] },
     { header: 'q^2', cells: [] },
@@ -1525,8 +999,7 @@ await check('copy sheet includes raw and computed table cells', async (page) => 
   await input.setInputFiles({ name: 'table.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ rows })) });
   await lineCount(page, 1);
   await sheetAction(page, 'Copy Sheet as Text');
-  // Edge on Windows reads the copied text back with \r\n line breaks, though the app wrote \n.
-  expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n') === '1. [table]\nq\tq^2\n1+1\t4\n\t\n3\t9',
+  expect(await page.evaluate(() => navigator.clipboard.readText()) === '1. [table]\nq\tq^2\n1+1\t4\n\t\n3\t9',
     'the clipboard keeps formulas, computed values, and blank cells');
 });
 
@@ -1565,7 +1038,7 @@ await check('Pass 13: CSV, sheet text and print keep wide table contents', async
     { header: 'LongCell', cells: [wide] },
     { header: 'Blank, "A"', cells: [''] },
   ] }, { id: 'hide', kind: 'expr', hidden: true, text: 'y = x^2' }, { id: 'error', kind: 'expr', text: '1/0' }];
-  const input = page.locator('input[type=file][accept*="json"]');
+  const input = page.locator('input[type="file"]');
   await input.setInputFiles({ name: 'table.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ rows })) });
   await lineCount(page, rows.length);
   const cell = page.getByRole('textbox', { name: 'n row 2', exact: true });
@@ -1666,7 +1139,7 @@ for (const [width, height] of [[1440, 900], [768, 1024], [390, 844], [320, 568]]
     await hasLine(page, '2+2', '4');
     await editor.press(`${mod}+Shift+z`);
     await lineCount(page, 0);
-    await page.locator('input[type=file][accept*="json"]').setInputFiles({ name: 'sheet.json', mimeType: 'application/json', buffer: readFileSync(exported) });
+    await page.locator('input[type="file"]').setInputFiles({ name: 'sheet.json', mimeType: 'application/json', buffer: readFileSync(exported) });
     await hasLine(page, '2+2', '4');
     await page.evaluate(() => { window.print = () => { window.printInvoked = true; }; });
     await page.keyboard.press(`${mod}+p`);
@@ -1682,12 +1155,12 @@ await check('print paginates the sheet with its table and graph from Graph layou
     { id: 'table', kind: 'table', columns: [{ header: 'n', cells: Array.from({ length: 40 }, (_, i) => String(i)) }, { header: 'n^2', cells: [] }] },
     ...Array.from({ length: 54 }, (_, i) => ({ id: `print-${i}`, kind: 'expr', text: `${i} + 1` })),
   ];
-  await page.locator('input[type=file][accept*="json"]').setInputFiles({
+  await page.locator('input[type="file"]').setInputFiles({
     name: 'print.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ rows })),
   });
   await lineCount(page, rows.length);
   await page.getByRole('radio', { name: 'Graph', exact: true }).click();
-  await page.getByRole('region', { name: '2D Graph' }).locator(PLOT).waitFor();
+  await page.getByRole('region', { name: '2D Graph' }).locator('canvas').waitFor();
   await composer(page).waitFor({ state: 'hidden' });
   await page.emulateMedia({ media: 'print' });
   const last = page.locator('[data-row-id="print-53"]');
@@ -1733,7 +1206,7 @@ await check('graph copy and download report denied and unavailable PNGs', async 
   await page.getByRole('button', { name: 'Copy PNG' }).click();
   await page.locator('[data-toast]').getByText('Could not copy graph image').waitFor();
   await page.evaluate(() => {
-    for (const canvas of document.querySelectorAll('canvas:not([data-lg-canvas])')) canvas.width = 0;
+    for (const canvas of document.querySelectorAll('canvas')) canvas.width = 0;
   });
   await page.getByRole('button', { name: 'Download PNG' }).click();
   await page.locator('[data-toast]').getByText('Could not download graph image').waitFor();
@@ -1769,27 +1242,13 @@ await check('tabs keep the sheet title with its document and ignore damaged or r
 });
 
 await check('blocked storage retains working edits and reports failed history, recent functions and saves', async (page) => {
-  // The two messages share one toast, so history fails first and the sheet after it.
   await page.evaluate(() => {
-    const set = Storage.prototype.setItem;
-    window.sheetFits = true;
-    Storage.prototype.setItem = function (key, value) {
-      if (!window.sheetFits || key !== window.slopKeys.document) throw new DOMException('Disk full', 'QuotaExceededError');
-      set.call(this, key, value);
-    };
+    Storage.prototype.setItem = () => { throw new DOMException('Disk full', 'QuotaExceededError'); };
   });
   await enter(page, '7*8');
   await page.locator('[data-toast]').getByText("History couldn't be updated", { exact: false }).waitFor();
-  await saved(page, '7*8');
-  await page.evaluate(() => { window.sheetFits = false; window.slopculator.addLine('8*8'); });
-  // Dismissed in the step that sees it, since it leaves by itself after 1.6 s.
-  await page.waitForFunction(() => {
-    const toast = document.querySelector('[data-toast]');
-    if (!toast?.textContent.includes("This sheet isn't being saved")) return false;
-    toast.querySelector('[aria-label="Dismiss notification"]').click();
-    return true;
-  });
-  await page.locator('[data-toast]').waitFor({ state: 'detached' });
+  await page.locator('[data-toast]').getByText("This sheet isn't being saved", { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Dismiss notification' }).click();
   await enter(page, '6*9');
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   expect(await page.locator('[data-toast]').getByText("This sheet isn't being saved", { exact: false }).count() === 0, 'autosave reports one outage rather than each edit');
@@ -1836,7 +1295,7 @@ await check('stress: distributions show invalid bounds and restore shading after
 });
 
 await check('stress: a long imported data table keeps missing results and exact arithmetic works', async (page) => {
-  const file = page.locator('input[type=file][accept*="json"]');
+  const file = page.locator('input[type="file"]');
   const cells = Array.from({ length: 54 }, (_, i) => String(i));
   cells[2] = '1e999';
   cells[3] = '';
@@ -1863,7 +1322,7 @@ await check('stress: steep, implicit and empty-domain curves survive extreme zoo
     window.slopculator.setLines(['1/(x-1)', 'tan(100x)', 'x^2+y^2=-1', 'sin(x*y)=0', '{x>100:x}']);
   });
   await page.getByRole('radio', { name: 'Graph', exact: true }).click();
-  const canvas = page.getByRole('region', { name: '2D Graph' }).locator(PLOT);
+  const canvas = page.getByRole('region', { name: '2D Graph' }).locator('canvas');
   const box = await canvas.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   for (const target of [1e-9, 1e-8, 1e8, 1e9]) {
@@ -2168,7 +1627,7 @@ await check('web: table headers stay readable and pinned while both axes scroll 
     ...Array.from({ length: 7 }, (_, i) => ({ header: `measurementColumn${i + 2}`, cells })),
     { header: `1/${header}`, cells: [] },
   ];
-  await page.locator('input[type=file][accept*="json"]').setInputFiles({
+  await page.locator('input[type="file"]').setInputFiles({
     name: 'wide-table.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ rows: [{ id: 'wide-table', kind: 'table', columns }] })),
   });
@@ -2236,7 +1695,7 @@ await check('phone: repeated touch pinch and pan stay usable at extreme scales',
 await check('phone: a rising visual keyboard keeps the table cell and Find clear of the dock', async (page) => {
   const rows = Array.from({ length: 20 }, (_, i) => ({ id: `row-${i}`, kind: 'expr', text: `${i} + 1`, color: 0 }));
   rows.push({ id: 'keyboard-table', kind: 'table', columns: [{ header: 'q', cells: Array.from({ length: 25 }, (_, i) => String(i)) }], color: 1 });
-  await page.locator('input[type=file][accept*="json"]').setInputFiles({ name: 'keyboard.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ rows })) });
+  await page.locator('input[type=file]').setInputFiles({ name: 'keyboard.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ rows })) });
   const cell = page.getByRole('textbox', { name: 'q row 25' });
   await cell.focus();
   await page.evaluate(() => {
@@ -2251,7 +1710,6 @@ await check('phone: a rising visual keyboard keeps the table cell and Find clear
   }), 'the focused last cell stays inside the scroller above the composer');
   await page.getByRole('button', { name: 'Find', exact: true }).tap();
   const dialog = page.getByRole('dialog', { name: 'Find Function or Example' });
-  await dialog.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)));
   expect(await dialog.evaluate((el) => el.getBoundingClientRect().bottom <= visualViewport.height), 'Find fits above the raised keyboard');
   await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
 }, { phone: true });
@@ -2301,7 +1759,7 @@ for (const [width, height] of touchViewports) {
     if (shots) {
       // The DOM can have a graph block a frame before the canvas paints its background.
       await page.waitForFunction(() => {
-        const canvas = document.querySelector('[aria-label="2D Graph"] canvas:not([data-lg-canvas])');
+        const canvas = document.querySelector('[aria-label="2D Graph"] canvas');
         if (!canvas) return false;
         const sample = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
         sample.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
@@ -2339,14 +1797,12 @@ for (const [width, height] of touchViewports) {
     const before = await scroll();
     await touch('touchStart', [{ x, y }]);
     await touch('touchMove', [{ x: x + box.width * .2, y: y + 16 }]);
-    // Hold before lifting. A fast lift reads as a flick, and Edge then drops the next tap (Open graph) to stop the fling.
-    await page.waitForTimeout(150);
     await touch('touchEnd', []);
     await page.waitForFunction(() => window.slopculator.lines()[0].text !== 'a = 2');
     expect(await scroll() === before, 'dragging a slider leaves the sheet scroll position alone');
 
     await page.getByRole('button', { name: 'Open graph' }).tap();
-    const plot = page.getByRole('dialog', { name: 'Full screen graph' }).locator(PLOT);
+    const plot = page.getByRole('dialog', { name: 'Full screen graph' }).locator('canvas');
     const graph = await plot.boundingBox();
     const cx = graph.x + graph.width / 2, cy = graph.y + graph.height / 2;
     const view = () => page.evaluate(() => window.slopculator.graph.view());
@@ -2403,7 +1859,7 @@ for (const [width, height] of [[1440, 900], ...touchViewports.slice(0, 3)]) {
     await page.keyboard.press('Control+Alt+y');
     await page.getByRole('dialog', { name: 'History' }).getByRole('button', { name: 'Close', exact: true }).click();
     await enter(page, 'y = a cos(x)');
-    await page.getByRole('region', { name: '2D Graph' }).locator(PLOT).waitFor();
+    await page.getByRole('region', { name: '2D Graph' }).locator('canvas').waitFor();
   }, { phone: width !== 1440, viewport: { width, height } });
 }
 
@@ -2467,7 +1923,7 @@ for (const [width, height, phone] of [[320, 568, true], [390, 844, true], [568, 
       const besideTray = !tray || tray.width === 0 || r.right <= tray.left + 1 || r.bottom <= tray.top + 1;
       return r.left >= Math.max(v.offsetLeft, safe?.left ?? 0) && r.right <= Math.min(v.offsetLeft + v.width, safe?.right ?? Infinity)
         && r.top >= Math.max(v.offsetTop, header.bottom) && r.bottom <= v.offsetTop + v.height
-        && besideTray && window.contentWidth(el) <= el.clientWidth + 1
+        && besideTray && el.scrollWidth <= el.clientWidth + 1
         && [...el.children].every((child) => child.getBoundingClientRect().right <= r.right);
     };
     expect(await list.evaluate(fits), 'suggestions and options stay inside the visible column');
@@ -2510,7 +1966,7 @@ function sameGraphPoint9(a, b, message, tolerance = 1e-8) {
 await check('Pass 9 desktop wheel and zoom controls preserve their anchor', async (page) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.evaluate(() => window.slopculator.setLines(['y = x']));
-  const canvas = page.getByRole('region', { name: '2D Graph' }).locator(PLOT);
+  const canvas = page.getByRole('region', { name: '2D Graph' }).locator('canvas');
   await canvas.waitFor();
   const box = await canvas.boundingBox();
   await page.getByRole('button', { name: 'Reset view' }).press('Enter');
@@ -2534,7 +1990,7 @@ await check('Pass 9 moving pinch and double tap preserve the focal point', async
   await page.evaluate(() => window.slopculator.setLines(['y = x']));
   await page.getByRole('button', { name: 'Open graph' }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Full screen graph' });
-  const canvas = dialog.locator(PLOT);
+  const canvas = dialog.locator('canvas');
   await canvas.waitFor();
   const box = await canvas.boundingBox();
   await dialog.getByRole('button', { name: 'Reset view' }).press('Enter');
@@ -2581,7 +2037,7 @@ for (const [width, height, phone] of [[320, 568, true], [390, 844, true], [844, 
     if (phone) await page.getByRole('button', { name: 'Open graph' }).press('Enter');
     else await page.getByRole('radio', { name: 'Graph', exact: true }).click();
     const region = (phone ? page.getByRole('dialog', { name: 'Full screen graph' }) : page).getByRole('region', { name: '2D Graph' });
-    const canvas = region.locator(PLOT);
+    const canvas = region.locator('canvas');
     await canvas.waitFor();
     await region.getByRole('button', { name: 'Reset view' }).press('Enter');
     await page.waitForFunction(() => window.slopculator.graphReadout(0, 0) !== null);
@@ -2649,7 +2105,7 @@ for (const [name, mode, oled, hc, phone = false] of [
     else await page.getByRole('radio', { name: 'Graph', exact: true }).click();
     const region = (phone ? page.getByRole('dialog', { name: 'Full screen graph' }) : page).getByRole('region', { name: '2D Graph' });
     await region.getByRole('button', { name: 'Reset view' }).press('Enter');
-    const canvas = region.locator(PLOT);
+    const canvas = region.locator('canvas');
     await page.waitForFunction(() => window.slopculator.graphReadout(2.5, 3.625) !== null);
     const pixels = await canvas.evaluate((el, values) => {
       const sample = new OffscreenCanvas(el.width, el.height).getContext('2d', { willReadFrequently: true });
@@ -2793,7 +2249,7 @@ await check('Pass 10 System recolors the live graph and keeps OLED and High Cont
         if (root.dataset.theme !== theme) return;
         observe.disconnect();
         const sample = new OffscreenCanvas(1, 1).getContext('2d');
-        sample.drawImage(document.querySelector('canvas:not([data-lg-canvas])'), 11, 11, 1, 1, 0, 0, 1, 1);
+        sample.drawImage(document.querySelector('canvas'), 11, 11, 1, 1, 0, 0, 1, 1);
         window.systemPaint10 = sample.getImageData(0, 0, 1, 1).data[0];
       });
       observe.observe(root, { attributeFilter: ['data-theme'] });
@@ -2808,13 +2264,13 @@ await check('Pass 10 System recolors the live graph and keeps OLED and High Cont
     const light = theme === 'light';
     await page.waitForFunction(({ theme, contrast, light }) => {
       const root = document.documentElement;
-      const canvas = document.querySelector('canvas:not([data-lg-canvas])');
+      const canvas = document.querySelector('canvas');
       if (root.dataset.theme !== theme || root.dataset.contrast !== String(contrast) || !canvas?.width) return false;
       const sample = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
       sample.drawImage(canvas, 11, 11, 1, 1, 0, 0, 1, 1);
       return sample.getImageData(0, 0, 1, 1).data[0] === (light ? 255 : 0);
     }, { theme, contrast, light });
-    const pixels = await plot.locator(PLOT).evaluate((canvas, expected) => {
+    const pixels = await plot.locator('canvas').evaluate((canvas, expected) => {
       const { width, height } = canvas;
       const root = document.documentElement;
       const style = getComputedStyle(canvas);
@@ -2948,7 +2404,7 @@ async function checkSheetCards(page, name, count) {
     const width = document.documentElement.clientWidth;
     return nodes.filter((el) => {
       const { left, right } = el.getBoundingClientRect();
-      return left < -1 || right > width + 1 || window.contentWidth(el) > el.clientWidth + 1;
+      return left < -1 || right > width + 1 || el.scrollWidth > el.clientWidth + 1;
     }).map((el) => el.textContent.trim().slice(0, 60));
   });
   expect(!overflow.length, `${name} has overflowing cards: ${overflow.join(', ')}`);
@@ -2962,7 +2418,7 @@ for (const [width, height, phone] of [[320, 568, true], [390, 844, true], [1440,
   await check(`Pass 11 built-in sheets at ${size}`, async (page) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const checkGraph = async () => {
-      const canvas = page.getByRole('region', { name: '2D Graph' }).locator(PLOT).first();
+      const canvas = page.getByRole('region', { name: '2D Graph' }).locator('canvas').first();
       await canvas.waitFor();
       await page.waitForFunction(() => window.slopculator.graph.png().length > 2000);
     };
@@ -3124,8 +2580,8 @@ const arityErrorLine = `${longFunction}(1, 2)`;
 const curve = `${longFunction}(x) + ${longVariable}`;
 
 async function checkViewport(page, buttons, label) {
-  expect(await page.evaluate(() => window.contentWidth(document.documentElement) === document.documentElement.clientWidth &&
-    window.contentWidth(document.body) <= document.documentElement.clientWidth && scrollX === 0), `${label} has no horizontal document overflow`);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth &&
+    document.body.scrollWidth <= document.documentElement.clientWidth && scrollX === 0), `${label} has no horizontal document overflow`);
   const positions = await buttons.evaluateAll((nodes) => nodes.map((el) => {
     const { left, right, top, bottom, width, height } = el.getBoundingClientRect();
     const label = el.getAttribute('aria-label') || el.textContent.trim();
@@ -3216,7 +2672,7 @@ for (const [width, height] of [[1280, 800], [768, 1024], [390, 844], [320, 568]]
     await cards.nth(11).getByText(/probabilities add to/).waitFor();
     expect(await cards.evaluateAll((nodes) => nodes.every((el) => {
       const { left, right } = el.getBoundingClientRect();
-      return left > 0 && right < innerWidth && window.contentWidth(el) === el.clientWidth;
+      return left > 0 && right < innerWidth && el.scrollWidth === el.clientWidth;
     })), 'every row card contains its horizontal content');
     const matrix = cards.nth(3);
     await matrix.scrollIntoViewIfNeeded();
@@ -3275,7 +2731,7 @@ for (const [width, height] of [[1280, 800], [768, 1024], [390, 844], [320, 568]]
       await option.waitFor();
       await checkViewport(page, option, 'Suggestions');
       expect(await option.evaluate((el) => {
-        const text = el.querySelector('span');
+        const text = el.firstElementChild;
         const style = getComputedStyle(el);
         return text.getBoundingClientRect().right <= el.getBoundingClientRect().right - parseFloat(style.paddingRight);
       }), 'a suggestion keeps its label inside its padding');
@@ -3352,7 +2808,7 @@ for (const phone of [false, true]) {
       } else await page.getByRole('button', { name: action, exact: true }).first().click();
       await order(ids);
     };
-    await page.locator('input[type=file][accept*="json"]').setInputFiles({
+    await page.locator('input[type=file]').setInputFiles({
       name: 'linked.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ rows: seed, ui: { motion: 'off' } })),
     });
     await order(original);
@@ -3502,12 +2958,12 @@ await check('Pass 16 statistics, regression and distribution views fit their dat
   const show = async (samples, point, shot) => {
     await page.evaluate((samples) => window.slopculator.setLines(samples), samples);
     await lineCount(page, samples.length);
-    await graph.locator(PLOT).waitFor();
+    await graph.locator('canvas').waitFor();
     await page.evaluate(() => window.slopculator.graph.fit());
     await page.waitForFunction(([x, y]) => {
       const { xmin, xmax, ymin, ymax } = window.slopculator.graph.view();
       if (!(Number.isFinite(xmax - xmin) && Number.isFinite(ymax - ymin) && xmin < x && x < xmax && ymin < y && y < ymax)) return false;
-      const canvas = document.querySelector('[aria-label="2D Graph"] canvas:not([data-lg-canvas])');
+      const canvas = document.querySelector('[aria-label="2D Graph"] canvas');
       if (!canvas?.width || !canvas.height) return false;
       const px = Math.round((x - xmin) / (xmax - xmin) * canvas.width);
       const py = Math.round((ymax - y) / (ymax - ymin) * canvas.height);
@@ -3796,76 +3252,6 @@ for (const phone of [false, true]) {
   }, { phone });
 }
 
-async function prepareSave(tab, title) {
-  await composer(tab).press('Enter');
-  await tab.keyboard.press('Control+s');
-  await tab.getByRole('textbox', { name: 'Sheet name' }).fill(title);
-}
-
-async function queueSaves(page, context, stalled) {
-  const other = await context.newPage();
-  other.on('pageerror', (e) => problem('pageerror', 'Queued saves', e.message));
-  await openApp(other);
-  await Promise.all([composer(page).fill('2+2'), composer(other).fill('3+3')]);
-  await Promise.all([prepareSave(page, 'First'), prepareSave(other, 'Second')]);
-
-  // Queue both writers in a known order before either can save.
-  await page.evaluate(() => new Promise((ready) => {
-    navigator.locks.request(window.slopKeys.sessions, () => new Promise((release) => {
-      window.releaseSaves = release;
-      ready();
-    }));
-  }));
-  await other.evaluate((stalled) => {
-    // Chrome can grant the lock before updating this tab's copy of localStorage.
-    // Keep the older value for one turn, or until we explicitly let the tab catch up.
-    const key = window.slopKeys.sessions;
-    const request = navigator.locks.request.bind(navigator.locks);
-    const get = Storage.prototype.getItem;
-    window.catchUp = () => {
-      Storage.prototype.getItem = get;
-      window.dispatchEvent(new StorageEvent('storage', { key, newValue: localStorage.getItem(key), storageArea: localStorage }));
-    };
-    navigator.locks.request = (name, callback) => request(name, (lock) => {
-      if (name === key && !window.sawStaleList) {
-        Storage.prototype.getItem = function (k) {
-          if (k !== key) return get.call(this, k);
-          if (!window.sawStaleList) {
-            window.sawStaleList = true;
-            if (!stalled) queueMicrotask(window.catchUp);
-          }
-          return null;
-        };
-      }
-      return callback(lock);
-    });
-  }, stalled);
-  for (const [index, tab] of [page, other].entries()) {
-    await tab.getByRole('button', { name: 'Save', exact: true }).click();
-    await page.waitForFunction(async (n) => (
-      (await navigator.locks.query()).pending.filter((lock) => lock.name === window.slopKeys.sessions).length === n
-    ), index + 1);
-  }
-  await page.evaluate(() => window.releaseSaves());
-  if (stalled) {
-    await other.getByText('Could not save the sheet in this browser.', { exact: true }).waitFor();
-    const sheets = JSON.parse(await stored(page, 'sessions'));
-    expect(sheets.length === 1 && sheets[0].name === 'First', 'the stalled tab left the first save alone');
-    await other.evaluate(() => window.catchUp());
-    await other.getByRole('button', { name: 'Save', exact: true }).click();
-  }
-  await other.getByRole('button', { name: 'Second', exact: true }).waitFor();
-  expect(await other.evaluate(() => window.sawStaleList), 'the second writer saw a stale list');
-  await page.waitForFunction(async () => {
-    const { held, pending } = await navigator.locks.query();
-    return ![...held, ...pending].some((lock) => lock.name.startsWith(window.slopKeys.sessions));
-  });
-  const rows = JSON.parse(await stored(other, 'sessions')).map(({ name, doc }) => [name, doc.rows[0].text]).sort();
-  expect(isDeepStrictEqual(rows, [['First', '2+2'], ['Second', '3+3']]), `both saves survived: ${JSON.stringify(rows)}`);
-}
-await check('Queued saves wait for the first tab’s sheet to reach local storage', (page, context) => queueSaves(page, context, false));
-await check('Queued saves leave the library intact on timeout and allow retry', (page, context) => queueSaves(page, context, true));
-
 await check('Pass 18: tabs save and rename different sheets and refresh the open library', async (page, context) => {
   const other = await context.newPage();
   other.on('pageerror', (e) => problem('pageerror', 'Pass 18 second tab', e.message));
@@ -3875,6 +3261,11 @@ await check('Pass 18: tabs save and rename different sheets and refresh the open
   await openApp(other);
   // Seed both drafts first so neither empty tab adopts the other's untitled autosave before opening Save.
   await Promise.all([composer(page).fill('24*5'), composer(other).fill('500/2')]);
+  const prepareSave = async (tab, title) => {
+    await composer(tab).press('Enter');
+    await tab.keyboard.press('Control+s');
+    await tab.getByRole('textbox', { name: 'Sheet name' }).fill(title);
+  };
   await Promise.all([prepareSave(page, 'Electrical load'), prepareSave(other, 'Duct airflow')]);
   await Promise.all([page, other].map((tab) => tab.getByRole('button', { name: 'Save', exact: true }).click()));
 
@@ -3896,14 +3287,11 @@ await check('Pass 18: tabs save and rename different sheets and refresh the open
   await openLibrary(page, 'Panel load');
   await openLibrary(other, 'Supply airflow');
   await library(other).getByRole('button', { name: 'Duplicate Panel load', exact: true }).click();
-  // Observe the copy in both open libraries first. Deletion acquires a Web Lock, then the
-  // second tab needs a storage event and a render before its button disappears.
-  const copy = (tab) => library(tab).getByRole('button', { name: 'Delete Panel load copy', exact: true });
+  const copy = library(page).getByRole('button', { name: 'Delete Panel load copy', exact: true });
+  await copy.waitFor();
+  await copy.click();
   await openLibrary(other, 'Panel load copy');
-  await Promise.all([copy(page).waitFor(), copy(other).waitFor()]);
-  await copy(page).click();
-  await Promise.all([copy(page).waitFor({ state: 'detached' }), copy(other).waitFor({ state: 'detached' })]);
-  await library(other).getByRole('button', { name: 'Delete Panel load', exact: true }).waitFor();
+  expect(await library(other).getByRole('button', { name: 'Delete Panel load copy', exact: true }).count() === 0, 'the deletion is live in the second tab');
   await library(page).getByRole('button', { name: 'Delete Supply airflow', exact: true }).waitFor();
   await pass18Capture(page, 'synced-sheets-1440x900');
   const entries = JSON.parse(await stored(page, 'sessions')).map(({ name, doc }) => [name, doc.rows[0].text]).sort();
@@ -3936,7 +3324,6 @@ await check('Pass 18: standalone offline cold load keeps named sheets and expres
   await context.setOffline(true);
   await page.goto(fileUrl);
   await enter(page, '6*7');
-  await page.locator('.row-card[data-lg-entered]').waitFor();
   await page.keyboard.press('Control+s');
   await page.getByRole('textbox', { name: 'Sheet name' }).fill('Offline test');
   await page.getByRole('button', { name: 'Save', exact: true }).click();

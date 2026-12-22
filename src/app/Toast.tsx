@@ -38,8 +38,8 @@ export function Toast({ toast, onDismiss, phone = false, inline = false }: { toa
       <div className={inline
         ? 'flex items-center gap-2.5 text-[12.5px] font-medium'
         : phone
-          ? 'glass-thick ph-toast'
-          : 'glass-thick dropdown-glass flex max-w-full items-center gap-2.5 rounded-full px-4 py-2 text-[12.5px] font-medium'}>
+          ? 'ph-toast'
+          : 'dropdown-glass flex max-w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-[12.5px] font-medium'}>
         {!(phone && toast.actionOnly && onUndo) && <span aria-hidden="true" className="min-w-0 truncate">{toast.message}</span>}
         {onUndo && (phone ? (
           <button

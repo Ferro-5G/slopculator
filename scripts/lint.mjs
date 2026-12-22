@@ -1,5 +1,5 @@
 // Rules the type checker can't see: failures are read through their form and not their wording, timers/rAF/effects don't
-// creep in, layers stay clean, panels wear the shared glass, private directories don't leak into public code, and stray Markdown notes don't land in
+// creep in, layers stay clean, private directories don't leak into public code, and stray Markdown notes don't land in
 // the tree. Each problem prints as file:line and what to do instead.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -31,10 +31,6 @@ const MOBILE_LAYERS = [
   { dir: 'mobile/src/lib', forbid: ['mobile/src/components', 'mobile/src/app'], says: 'mobile/src/lib stays below UI components and screens' },
   { dir: 'mobile/src/components', forbid: ['mobile/src/app'], says: 'mobile/src/components does not import routes from mobile/src/app' },
 ];
-const GLASS_DIR = 'src/app';
-const GLASS_HOME = 'src/app/glass.css';
-const MOBILE_GLASS_DIR = 'mobile/src';
-const MOBILE_GLASS_HOME = 'mobile/src/components/GlassSurface.tsx';
 const ALLOWED_ROOT_MD = new Set([
   'AGENTS.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'PRIVACY.md', 'README.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md',
 ]);
@@ -345,38 +341,6 @@ function checkConsoleLogs(file, code, report) {
   }
 }
 
-const OWN_GLASS = `Use .glass, .glass-thick or .glass-inset from ${GLASS_HOME}.`;
-
-/** The web's one material: only its stylesheet blurs a backdrop, and no panel paints itself an opaque ground. */
-function checkGlass(problems, load, report) {
-  for (const file of walk(GLASS_DIR, [], /\.css$/)) {
-    if (file === GLASS_HOME) continue;
-    const css = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
-    for (const m of css.matchAll(/backdrop-filter\s*:(?!\s*none\b)|@apply[^;}]*\bbackdrop-/g)) {
-      problems.push(`${file}:${lineAt(css, m.index)}: a second glass. ${OWN_GLASS}`);
-    }
-  }
-  for (const file of walk(GLASS_DIR)) {
-    const { code, strings } = load(file);
-    if (file.endsWith('.tsx')) {
-      for (const m of code.matchAll(/\b(?:backdropFilter|WebkitBackdropFilter)\s*:/g)) report(file, m.index, `a second glass. ${OWN_GLASS}`);
-    }
-    for (const { at, text } of strings) {
-      if (/(?:^|[\s:])backdrop-(?:blur|filter|saturate)/.test(text)) report(file, at, `a second glass. ${OWN_GLASS}`);
-      if (/(?:^|\s)bg-\[var\(--(?:surface|popover)\)\]/.test(text)) report(file, at, `an opaque panel. ${OWN_GLASS}`);
-    }
-  }
-  for (const file of walk(MOBILE_GLASS_DIR)) {
-    if (file === MOBILE_GLASS_HOME) continue;
-    const { code, strings } = load(file);
-    for (const s of strings) {
-      if (s.text === 'expo-glass-effect' && importKind(code, s.at)) {
-        report(file, s.at, `a second glass. Use GlassSurface from ${MOBILE_GLASS_HOME}, which stays solid in High Contrast and Retro.`);
-      }
-    }
-  }
-}
-
 function checkMarkdown(problems) {
   for (const file of walk('', [], /\.md$/i).sort()) {
     if (ALLOWED_ROOT_MD.has(file) || ALLOWED_SUB_MD.has(file)) continue;
@@ -472,7 +436,6 @@ function main() {
     const { code, strings } = load(file);
     checkPrivateImports(file, code, strings, true, report);
   }
-  checkGlass(problems, load, report);
   checkMarkdown(problems);
 
   for (const { path, covers, sections } of BASELINES) {

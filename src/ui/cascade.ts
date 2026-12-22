@@ -42,12 +42,6 @@ export const CASCADE_PHONE: Omit<CascadeOptions, 'width'> = {
   margin: 18, step: 24, maxDepth: 2, minW: 132, sliderMax: 0.7, gap: 12, tagGap: 34, laneGap: 10, inset: 16, clear: 8, marginStep: 5,
 };
 
-/**
- * The desktop's sheet. Its cards run to the sheet's right edge, so a wire keeps to the space a stepped card leaves at its
- * left and turns into the card's side, where the phone's narrower pills let it drop straight down.
- */
-export const CASCADE_SHEET = { step: 24, maxDepth: 3, inset: 12, turn: 8 };
-
 /** A block in the column, in the column's order. `w`: as wide as its line would be with room to spare. */
 export interface CascadeBlock {
   id: string;

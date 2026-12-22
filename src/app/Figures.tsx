@@ -455,8 +455,10 @@ export function PsychChartCard({ rows, results, settings, inSheet, onApplyEdits 
     <article
       aria-label="Psychrometric chart"
       className={cn(
-        'glass overflow-hidden',
-        inSheet ? 'rounded-xl' : 'rounded-[var(--glass-radius)]',
+        'overflow-hidden rounded-xl border transition-colors',
+        inSheet
+          ? 'border-[var(--border)] bg-[var(--surface)]'
+          : 'surface-glass',
       )}
     >
       <div className="flex items-center justify-between gap-2 px-3.5 py-2">
