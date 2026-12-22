@@ -54,27 +54,16 @@ export const STORAGE_KEYS = {
   history: HISTORY_KEY,
 } as const;
 
-const heldStorageLocks = new Set<string>();
-
-/** Serialize a read and write across tabs. A sheet action can flush its own autosave while holding the lock. */
-export async function withStorageLock<T>(key: string, change: () => T): Promise<T> {
-  if (!navigator.locks || heldStorageLocks.has(key)) return change();
-  return navigator.locks.request(key, () => {
-    heldStorageLocks.add(key);
-    try { return change(); } finally { heldStorageLocks.delete(key); }
-  });
-}
-
 let seq = 0;
 export const newRowId = (): string => `r${Date.now().toString(36)}_${++seq}`;
 
 export const makeExprRow = (text = '', color = 0, extra: Partial<DocRow> = {}): DocRow =>
   ({ id: newRowId(), kind: 'expr', text, color, ...extra }) as DocRow;
 
-export const makeTableRow = (rows: readonly DocRow[]): DocRow => ({
+export const makeTableRow = (rows: readonly DocRow[], columns = newTableColumns(rows)): DocRow => ({
   id: newRowId(),
   kind: 'table',
-  columns: newTableColumns(rows),
+  columns,
   color: nextColor(rows),
 });
 
@@ -91,6 +80,72 @@ const storage: KeyValueStorage = {
 const read = (key: string): string | null => {
   try { return storage.getItem(key); } catch { return null; }
 };
+
+const heldStorageLocks = new Set<string>();
+
+// A lock can reach the next tab before the corresponding localStorage update. Leave a
+// checksum for queued writers, never sheet names or calculations, in a temporary lock.
+function checksum(value: string | null): string {
+  if (value === null) return 'empty';
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+  return `${value.length}-${hash}`;
+}
+
+function waitForStorage(key: string, expected: string): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    // An external clear or a blocked store must not stall the entire queue.
+    const timeout = AbortSignal.timeout(1500);
+    const check = (event: StorageEvent) => {
+      if (event.key !== key) return;
+      const value = read(key);
+      if (checksum(value) !== expected) return;
+      window.removeEventListener('storage', check);
+      resolve(value);
+    };
+    window.addEventListener('storage', check, { signal: timeout });
+    timeout.addEventListener('abort', () => reject(timeout.reason), { once: true });
+  });
+}
+
+function markWrite(locks: LockManager, key: string, marker: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    void locks.request(marker, () => {
+      // Hold the marker through the writers already in line. The current writer waits
+      // only for registration. Waiting for the queue here would deadlock it.
+      const drained = locks.request(key, () => {});
+      resolve();
+      return drained;
+    }).catch(reject);
+  });
+}
+
+/** Serialize list changes across tabs. A sheet action can flush its own autosave synchronously. */
+export async function withStorageLock<T>(key: string, change: () => T): Promise<T> {
+  const locks = navigator.locks;
+  if (!locks || heldStorageLocks.has(key)) return change();
+  return locks.request(key, async () => {
+    const prefix = key + ':write:';
+    let latest = 0;
+    let expected = '';
+    for (const { name } of (await locks.query()).held ?? []) {
+      if (!name?.startsWith(prefix)) continue;
+      const [order, tag] = name.slice(prefix.length).split('/');
+      if (Number(order) > latest) {
+        latest = Number(order);
+        expected = tag;
+      }
+    }
+    let before = read(key);
+    if (expected && checksum(before) !== expected) before = await waitForStorage(key, expected);
+    heldStorageLocks.add(key);
+    try { return change(); } finally {
+      heldStorageLocks.delete(key);
+      const after = read(key);
+      if (before !== after) await markWrite(locks, key, `${prefix}${latest + 1}/${checksum(after)}`);
+    }
+  });
+}
 
 /** Whether the value was stored. */
 const write = (key: string, value: string | null): boolean => {

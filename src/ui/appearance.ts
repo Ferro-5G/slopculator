@@ -29,7 +29,7 @@ export const SWATCHES: Record<Exclude<ColorPref, 'default'>, { light: string; da
 
 const hexRgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const fade = (hex: string, a: number): string => `rgba(${hexRgb(hex).join(',')},${a})`;
-function mix(a: string, b: string, t: number): string {
+export function mix(a: string, b: string, t: number): string {
   const y = hexRgb(b);
   return `#${hexRgb(a).map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('')}`;
 }

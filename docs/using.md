@@ -8,11 +8,11 @@ Type an expression in the composer at the bottom and press Enter. The answer sho
 
 - Each line you send becomes a card on the sheet, with its answer at the right. Click a card to open the line in the composer, change it, and press Enter. Esc leaves it as it was.
 - On desktop the sheet sits in the middle of the window until a line plots. Then the graph takes the whole window and the sheet floats over its left side. The layout button in the top bar switches between the two together, the graph alone, and the sheet alone.
-- On phones and narrow windows (`<= 760 px`) the graph fills the screen and the sheet rides over it. See [Phone and narrow windows](#phone-and-narrow-windows).
+- On phones and narrow windows (`<= 760 px`) your lines sit on a canvas above the composer and keypad, with the graph as a block you tap to open full screen. See [Phone and narrow windows](#phone-and-narrow-windows).
 - `a = 3` defines a variable with a slider. `f(x) = x^2` defines a reusable function and plots it.
 - `ans` refers to the line above. With **Line Letters** on (Modes), line 1 is `A`, line 2 is `B`, and so on.
-- Anything with `x` plots automatically: `y = 2x + 1`, `x = 3`, `x^2 + y^2 = 16`, `y > x^2`.
-- A line that uses another line's name shows which names it reads.
+- Equations in the plane plot automatically. Try `y = 2x + 1`, `x = 3`, `x^2 + y^2 = 16`, `y > x^2`.
+- A line that uses another line's name steps right with a wire from each line it reads.
 - Start a line with `#` to add a heading.
 - `y1 ~ m x1 + b` fits a regression to lists `x1` and `y1`, plots the curve, and defines `m` and `b`. For a table with `x` and `y` columns, write `y ~ mx + b`. **Add Data Table** is in the `⋯` menu. A column headed by a formula, like `x1^2`, fills itself in from the first column.
 - Lines copied from Desmos or written in TI syntax mostly work as-is (see [functions.md](functions.md#other-calculator-syntax)).
@@ -57,7 +57,37 @@ To make `%` always mean `/ 100` (`80 + 15% = 80.15`), set **Adding a Percent** t
 
 Work saves automatically in your browser. Click the sheet's name in the top bar for **Sheets & Examples**. Once you name a sheet with **Save Sheet…** or `Ctrl+S`, edits save to that sheet. Open the `⋯` menu to copy the sheet as text, export or import JSON, or print and save as PDF.
 
-Use **Copy Expression Link** to share up to 50 lines of source. Opening the link adds the expressions to the recipient's sheet and uses their calculation modes. Use **Export JSON** to keep tables, modes, slider ranges, and hidden plots. For a single table, use its **Export table as CSV** button. CSV includes the typed cells and the results of computed columns.
+Use **Copy Expression Link** to share up to 50 lines of source. Opening the link adds the expressions to the recipient's sheet and uses their calculation modes. Use **Export JSON** to keep tables, modes, slider ranges, and hidden plots. For a single table, use **Export table as CSV**. CSV includes the typed cells and the results of computed columns.
+
+## 3D Graph
+
+Open **3D Graph…** from the sheet menu. On a phone, look under **File**. To start with a particular line, click **Surface in 3D Graph** or **Curve in 3D Graph** under the line, or choose **Line options** and **Show in 3D**.
+
+In **Plots**, select any combination of lines and examples. Select a checked item again to hide it. Each color matches the graph. The axes fit the visible plots together. A dashed line or hollow point sits behind a surface. Use **+** beside an example to add it to the sheet.
+
+In **Ranges**, set the x and y limits for surfaces and the t limits for curves. You can enter numbers, fractions and expressions such as `-pi/2` or `3π`. Choose **Apply** to redraw. To start over, choose **Defaults** and then **Apply**. Closing the viewer discards the range and visibility choices.
+
+| Enter | What you see |
+| --- | --- |
+| `z = (x^2 - y^2) / 5` | A saddle. By default, x and y run from −5 to 5. |
+| `z = (x + y) / 3` | A plane that crosses the saddle. |
+| `r(t) = (cos(t), sin(t), t)` | A helix. By default, t runs from 0 to 360 in degrees or 0 to 2π in radians. |
+| `(2, 3, 4)` | A point in space. |
+| `[3, -2, 4]` | An arrow from the origin. |
+
+Drag to rotate. Use **−** and **+** to zoom and **Reset** to return to the starting view. With the graph focused, the arrow keys rotate it and Home resets it. The viewer samples a finite grid, so narrow features can disappear. Undefined samples leave gaps. A constant such as `z = 3` still defines a variable.
+
+## Working with data
+
+Choose **Paste Table** in the sheet menu, paste your cells into the box, check the column names and choose **Add table**. To load a file, use **Import CSV or TSV…**. Each import adds a table to your current sheet. The first line can contain column names. The calculator picks free names for empty or repeated headings. For a table without headings, the first two columns start at `x1` and `y1`. A table holds up to 1,000 rows, 32 columns and 5,000 cells.
+
+For expected value, put outcomes in the first column and label the probability column `P` or `probability`. Numbered labels like `P2` work too. Ordinary headings like `price` and `pressure` keep their column sums without showing an expected value.
+
+You can also paste a spreadsheet selection into the empty math field. To fill part of an existing table, select the first cell and paste. The table expands to hold the range. One Undo restores the whole range.
+
+Open the table’s **Line options** menu and choose **Linear fit**, **Quadratic fit** or **Exponential fit**. The new line fits the second column against the first. You can edit the equation and use its parameters in other calculations.
+
+## Undo and history
 
 - **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`, or the arrows in the top bar) covers new lines, edits, deletes, fixes, slider, point and figure drags, clears, and opening or starting another sheet. Clearing a sheet also shows an Undo button for ten seconds. While you are typing in a field, `Ctrl+Z` undoes the typing.
 - **History** (`Ctrl+Alt+Y`) keeps every finished calculation with full precision across clears and reloads.
@@ -85,7 +115,8 @@ At `760 px` and below the app looks and works like the phone app: your lines on 
 
 - A phone types with the app's own keypad, which is always up. Tap **ABC** for the phone's keyboard, to type a name like `r = 4`, and **123** to come back.
 - Each line is a pill. A line that reads another steps right, with a wire dropping into it from the line it reads.
-- Tap a line to pick it: **Edit**, **Copy** and **Delete** hang under it (and **Steps**, or **Hide**, where they apply). Tap it again to let go.
+- Tap a line to pick it: **Edit**, **Copy** and **Delete** hang under it (and **Steps**, or **Hide**, where they apply). Hold a line (or right-click it on a computer) for its full menu. Tap it again to let go.
+- Dialogs open as sheets at the bottom of the screen; swipe one down to close it.
 - The graph is a block under the last line it draws. Tap it to open the graph over the whole screen, where it pans and zooms; **Done** closes it.
 - The top bar has the mark (your sheets and the examples), **Deg / Rad**, **Modes**, Find, **File** (save, undo and redo, export, clear) and History.
 - Add the page to your phone's home screen to open it full screen.

@@ -30,7 +30,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: u
     if (this.state.error === null) return this.props.children;
     return (
       <div role="alert" data-app-crashed className="flex h-dvh w-full items-center justify-center p-6">
-        <div className="flex max-w-[420px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <div className="flex max-w-[420px] flex-col glass gap-3 rounded-[var(--glass-radius)] p-5">
           <h1 className="text-[16px] font-semibold">Slopculator couldn’t show this sheet</h1>
           <p className="text-[13px] text-[var(--muted-foreground)]">
             Reloading usually fixes it. If it doesn’t, start a blank sheet: this one downloads first as a file you can import later.

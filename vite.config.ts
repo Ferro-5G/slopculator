@@ -68,6 +68,25 @@ function standardBackdropFilter(): Plugin {
   };
 }
 
+/** Starts the glass worker as a classic script. Browsers refuse a module worker on a file:// page, and the app is also a download. */
+function classicGlassWorker(): Plugin {
+  let patched = false;
+  return {
+    name: 'classic-glass-worker',
+    apply: 'build',
+    transform(code, id) {
+      if (!/@moerat[\\/]liquid-glass/.test(id) || !code.includes('new Worker(')) return null;
+      const next = code.replace(/(new Worker\([^{}]*\{\s*)type: "module"/g, '$1type: "classic"')
+        .replace('URL.revokeObjectURL(import.meta.url)', 'URL.revokeObjectURL(self.location.href)');
+      patched = next.includes('type: "classic"') && !next.includes('import.meta.url)');
+      return { code: next, map: null };
+    },
+    buildEnd(error) {
+      if (!error && !patched) this.error('classic-glass-worker: @moerat/liquid-glass no longer starts its worker as expected');
+    },
+  };
+}
+
 /** The headers every response of a hosted copy carries, from docs/hosting.md. `script` is the app's module script. */
 function siteHeaders(hash: string): string {
   const csp = [
@@ -90,7 +109,7 @@ function siteHeaders(hash: string): string {
     '',
     '/app',
     '  ! Content-Security-Policy',
-    `  Content-Security-Policy: ${csp}; worker-src 'self'`,
+    `  Content-Security-Policy: ${csp}; worker-src 'self' blob:`,
     '',
     '/offline-worker.js',
     '  ! Content-Security-Policy',
@@ -281,7 +300,7 @@ const mobile = mobileTests();
 
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss(), standardBackdropFilter(), woff2Only(), siteMeta(), viteSingleFile()],
+  plugins: [react(), tailwindcss(), standardBackdropFilter(), classicGlassWorker(), woff2Only(), siteMeta(), viteSingleFile()],
   // The single-file build has no external modules for the preload polyfill to fetch.
   build: { assetsInlineLimit: 100_000_000, modulePreload: false },
   test: {

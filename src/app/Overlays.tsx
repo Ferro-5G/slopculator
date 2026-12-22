@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Copy, FileText, Pencil, Plus, Sparkles, Trash2, Variable } from 'lucide-react';
+import type { RowInput, RowResult, TableColumn } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
+import { importTable } from '../ui/tableData';
 import type { DisplayOpts } from '../engine/format';
 import type { ColorPref, ModePref, MotionPref } from '../ui/appearance';
 import { USAGE } from '../ui/complete';
@@ -16,7 +18,33 @@ import { cn, Button, Modal, SearchField, Segmented, shortcutLabel, Stepper, Swit
 import { shortcuts } from './shortcuts';
 import { ToastAnnouncement, type ToastState } from './Toast';
 
-export type ActiveOverlay = 'none' | 'find' | 'modes' | 'history' | 'save' | 'sheets' | 'privacy' | 'shortcuts';
+export type ActiveOverlay = 'paste' | 'spatial' | 'none' | 'find' | 'modes' | 'history' | 'save' | 'sheets' | 'privacy' | 'shortcuts';
+
+/** The hosted app disables programmatic clipboard reads. A regular paste event works online and offline. */
+export function PasteTableModal({ rows, results, finalFocus, close, add }: {
+  rows: RowInput[];
+  results: RowResult[];
+  finalFocus: React.ComponentProps<typeof Modal>['finalFocus'];
+  close: () => void;
+  add: (columns: TableColumn[]) => void;
+}) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  const [text, setText] = useState('');
+  const preview = useMemo(() => text.trim() ? importTable(text, rows, results) : null, [text, rows, results]);
+  const columns = preview && 'columns' in preview ? preview.columns : null;
+  return (
+    <Modal open title="Paste Table" description="Paste cells from a spreadsheet, or enter comma-separated values."
+      initialFocus={input} finalFocus={finalFocus} onOpenChange={(open) => { if (!open) close(); }}
+      footer={<><Button onClick={close}>Cancel</Button><Button variant="primary" disabled={!columns} onClick={() => columns && add(columns)}>Add table</Button></>}>
+      <textarea ref={input} aria-label="Table data" className="block h-36 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 font-mono text-base"
+        wrap="off" spellCheck={false} placeholder={'time, price\n1, 12\n2, 24'} value={text} onChange={(e) => setText(e.target.value)} />
+      <div role="status" className="mt-2 text-xs text-[var(--muted-foreground)] [overflow-wrap:anywhere]">
+        {columns && <>{columns[0].cells.length} × {columns.length} · {columns.map((c) => c.header).join(', ')}</>}
+        {preview && 'message' in preview && <span className="text-[var(--destructive)]">{preview.message}</span>}
+      </div>
+    </Modal>
+  );
+}
 
 function SectionLabel({ children }: { children: string }) {
   return (
@@ -129,9 +157,9 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
         />
 
         <div role="status" className="sr-only">{items.length || matchingStarters.length ? `${items.length} functions, ${matchingStarters.length} examples` : 'No matches found'}</div>
-        <div className="scroll-area max-h-[52vh] overflow-y-auto overscroll-contain">
+        <div className="scroll-area max-h-[52vh] overflow-x-hidden overflow-y-auto overscroll-contain">
           {items.length > 0 && <SectionLabel>{query.trim() ? 'Functions' : 'Suggested & Recent'}</SectionLabel>}
-          <div id={`${listId}-list`} role="listbox" aria-label="Functions" hidden={!items.length} className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+          <div id={`${listId}-list`} role="listbox" aria-label="Functions" hidden={!items.length} className="overflow-hidden glass-inset rounded-[14px]">
             {items.map((fn, idx) => (
               <button
                 key={fn.name}
@@ -161,7 +189,7 @@ export function FindModal({ open, recentFunctions, onOpenChange, onInsertFunctio
           {matchingStarters.length > 0 && (
             <>
               <SectionLabel>Examples</SectionLabel>
-              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+              <div className="overflow-hidden glass-inset rounded-[14px]">
                 {matchingStarters.map((s) => (
                   <button
                     key={s.id}
@@ -230,7 +258,7 @@ export function ModesOverlay({
     >
       <div className="flex flex-col">
         <SectionLabel>Calculation</SectionLabel>
-        <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+        <div className="overflow-hidden glass-inset rounded-[14px]">
           {WEB_CHOICES.map((id) => {
             const mode = CHOICES[id];
             const first = mode.read(doc);
@@ -281,7 +309,7 @@ export function ModesOverlay({
         </div>
 
         <SectionLabel>Appearance</SectionLabel>
-        <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+        <div className="overflow-hidden glass-inset rounded-[14px]">
           <SettingRow
             title="Theme"
             control={
@@ -399,7 +427,7 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
               {groups.map((g) => (
                 <div key={g.day}>
                   <SectionLabel>{g.day}</SectionLabel>
-                  <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+                  <div className="overflow-hidden glass-inset rounded-[14px]">
                     {g.entries.map((entry, idx) => (
                       <div
                         key={`${entry.at}-${idx}`}
@@ -614,11 +642,11 @@ export function SheetsModal({
           onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onOpenChange(false); } }}
         />
 
-        <div className="scroll-area max-h-[54vh] overflow-y-auto overscroll-contain">
+        <div className="scroll-area max-h-[54vh] overflow-x-hidden overflow-y-auto overscroll-contain">
           {(!q || sheets.length > 0) && (
             <>
               <SectionLabel>{q ? 'Saved sheets' : 'Current & Saved Sheets'}</SectionLabel>
-              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+              <div className="overflow-hidden glass-inset rounded-[14px]">
                 {!q && <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2.5 last:border-b-0 max-[360px]:flex-wrap max-[360px]:gap-2">
                   <div className="flex min-w-0 items-center gap-2.5 max-[360px]:basis-full">
                     <FileText className="size-4 shrink-0 text-[var(--muted-foreground)]" />
@@ -674,7 +702,7 @@ export function SheetsModal({
           {variables.length > 0 && !q && (
             <>
               <SectionLabel>Sheet Variables</SectionLabel>
-              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+              <div className="overflow-hidden glass-inset rounded-[14px]">
                 {variables.map((v) => (
                   <button
                     key={v.name}
@@ -696,7 +724,7 @@ export function SheetsModal({
           {starters.length > 0 && (
             <>
               <SectionLabel>Examples</SectionLabel>
-              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+              <div className="overflow-hidden glass-inset rounded-[14px]">
                 {starters.map((s) => (
                   <button
                     key={s.id}

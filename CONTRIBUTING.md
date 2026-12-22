@@ -12,7 +12,7 @@ npm run dev
 ## Checks
 
 ```sh
-npm run lint           # scripts/lint.mjs: error reading, timers/rAF/effects, layer imports, stray Markdown
+npm run lint           # scripts/lint.mjs: error reading, timers/rAF/effects, layer imports, shared glass, stray Markdown
 npm run typecheck      # tsc-rs
 npm test               # vitest (includes fast-check engine property tests)
 npm run build          # dist/index.html

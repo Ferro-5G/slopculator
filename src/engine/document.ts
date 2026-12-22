@@ -113,6 +113,19 @@ export type GraphItem =
   | { type: 'normal'; mu: number; sigma: number; shade?: [number, number] }
   | { type: 'binom'; n: number; p: number; shade?: [number, number] };
 
+export type Point3 = readonly [number, number, number];
+
+/** These plots have their own viewport. The plane's trace, bounds and hit tests only see GraphItem. */
+export type SpatialItem =
+  | { type: 'surface'; f: (x: number, y: number) => number }
+  | { type: 'curve'; f: (t: number) => Point3 | null }
+  | { type: 'point' | 'vector'; coords: Point3 };
+
+function coords3(v: Value): Point3 | null {
+  if (typeof v !== 'object' || (v.t !== 'point' && v.t !== 'vector') || v.c.length !== 3 || !v.c.every(Number.isFinite)) return null;
+  return [v.c[0], v.c[1], v.c[2]];
+}
+
 interface TableResult {
   columns: { values: (number | null)[]; computed: boolean; error?: string; sum?: number; probWarning?: string }[];
   ev?: number;
@@ -135,6 +148,7 @@ export interface RowResult {
   slider?: { name: string; value: number };
   defines?: string;
   graph: GraphItem[];
+  spatial?: SpatialItem;
   distProb?: number;
   distError?: string;
   table?: TableResult;
@@ -259,7 +273,7 @@ const FLIP: Record<Ineq, Ineq> = { '<': '>', '>': '<', '<=': '>=', '>=': '<=' };
 
 function numericFn1(f: Fn): (t: number) => number {
   const s: Value[] = [0];
-  const sample = sampler();
+  const sample = sampler(numberSample, NaN);
   return (t) => {
     s[0] = t;
     return sample(f, s);
@@ -268,7 +282,7 @@ function numericFn1(f: Fn): (t: number) => number {
 
 function numericFn2(f: Fn): (x: number, y: number) => number {
   const s: Value[] = [0, 0];
-  const sample = sampler();
+  const sample = sampler(numberSample, NaN);
   return (x, y) => {
     s[0] = x;
     s[1] = y;
@@ -276,12 +290,14 @@ function numericFn2(f: Fn): (x: number, y: number) => number {
   };
 }
 
+const numberSample = (v: Value): number => typeof v === 'number' ? v : NaN;
+
 /**
  * Runs one sample of a graph function. A graph is drawn after evaluateDocument returns, where no line's budget is
  * open, and f(60) for f(n) = f(n−1) + f(n−1) would never finish. A draw samples synchronously, so its samples share
  * one line's budget, opened at the first sample and reset once the draw is over; past it the rest of the draw is a gap.
  */
-function sampler(): (f: Fn, s: Value[]) => number {
+function sampler<T>(read: (value: Value) => T, gap: T): (f: Fn, s: Value[]) => T {
   let until = 0;
   let spent = false;
   return (f, s) => {
@@ -294,14 +310,13 @@ function sampler(): (f: Fn, s: Value[]) => number {
           spent = false;
         });
       }
-      if (spent) return NaN;
+      if (spent) return gap;
     }
     try {
-      const v = quietSample(f, s, drawing ? until : undefined);
-      return typeof v === 'number' ? v : NaN;
+      return read(quietSample(f, s, drawing ? until : undefined));
     } catch (e) {
       if (drawing && e instanceof BudgetError) spent = true;
-      return NaN;
+      return gap;
     }
   };
 }
@@ -313,6 +328,7 @@ interface Parsed {
   error?: CalcError;
   defVar?: { name: string; node: Node };
   defFunc?: { name: string; params: string[]; body: Node };
+  surface?: Node;
   /** The line is a regression, y1 ~ m x1 + b. */
   fit?: FitPlan;
 }
@@ -355,10 +371,31 @@ function classifyDefinition(ast: Node): Pick<Parsed, 'defVar' | 'defFunc'> {
   return {};
 }
 
+/** Resolve graph coordinates without evaluating any user expression or registering z as a variable.
+ * A local x in sum(x, x, 1, 3) stays local. A product ax depends on x only when a is defined. */
+function surfaceScope(rows: readonly Parsed[] = []): Env {
+  const scope = new Env(cleanSettings({}), { improve: () => undefined, reachRow: () => {} });
+  for (const p of rows) {
+    if (p.defVar) scope.defineVar({ ...p.defVar, row: p.index });
+    if (p.defFunc) scope.defineFunc(p.defFunc);
+    if (p.row.kind === 'table') for (const { header } of p.row.columns) {
+      const name = header.trim();
+      if (isIdentifier(name) && !isGraphVar(name)) scope.defineVar({ name, row: p.index });
+    }
+  }
+  return scope;
+}
+
+function surfaceDependsOnXY(node: Node, scope: Env): boolean {
+  const xy = freeXY(node, scope, new Set());
+  return xy.x || xy.y;
+}
+
 /** The variable or function a line defines, by the rules a sheet uses, or null: y = 2x is a curve, not a definition of y. */
 export function lineDefines(text: string): string | null {
   try {
     const { defVar, defFunc } = classifyDefinition(parse(text));
+    if (defVar?.name === 'z' && surfaceDependsOnXY(defVar.node, surfaceScope())) return null;
     return defVar?.name ?? defFunc?.name ?? null;
   } catch {
     return null;
@@ -464,6 +501,17 @@ function evaluateSheet(rows: RowInput[], settings: Settings, after?: (env: Env, 
     }
   });
 
+  // Classify before duplicate detection so several surfaces can coexist with a scalar z.
+  const zs = parsed.filter((p) => p.defVar?.name === 'z');
+  if (zs.length) {
+    const scope = surfaceScope(parsed);
+    for (const p of zs) {
+      if (p.defVar && surfaceDependsOnXY(p.defVar.node, scope)) {
+        p.surface = p.defVar.node;
+        p.defVar = undefined;
+      }
+    }
+  }
   const counts = new Map<string, number>();
   const tableNames = new Map<number, string[]>();
   rows.forEach((row, i) => {
@@ -627,13 +675,23 @@ function parsedColumn(cells: string[]): ColumnNode {
   return node;
 }
 
+/** The notes under a line only the 3D viewer can draw. The front ends make them the way into it. */
+const SPATIAL_NOTES = { surface: 'Surface in 3D Graph', curve: 'Curve in 3D Graph' };
+export const isSpatialNote = (note: string): boolean => note === SPATIAL_NOTES.surface || note === SPATIAL_NOTES.curve;
+
 const EXACT_SHAPES = new Set(['list', 'point', 'vector', 'matrix', 'complex']);
 
 function evalExprRow(p: Parsed, env: Env, res: RowResult, dup: (n: string) => boolean, exact: PreciseState, prints: Fingerprints): void {
   const ast = p.ast!;
   const row = p.row as Extract<RowInput, { kind: 'expr' }>;
+  if (p.surface) {
+    env.checkCalls(p.surface, ['x', 'y']);
+    res.spatial = { type: 'surface', f: numericFn2(compile(p.surface, env, ['x', 'y'], p.index)) };
+    res.notes.push(SPATIAL_NOTES.surface);
+    return;
+  }
   if (p.defFunc) {
-    const { name, params } = p.defFunc;
+    const { name, params, body } = p.defFunc;
     if (dup(name)) throw new CalcError(`${name} is defined more than once`);
     res.defines = name;
     if (name in BUILTINS) env.note(`${name} replaces the built-in ${name} in this session`);
@@ -642,7 +700,15 @@ function evalExprRow(p: Parsed, env: Env, res: RowResult, dup: (n: string) => bo
       cachedGraph('F', prints.ofFunc(name), env, res, () => {
         res.graph.push({ type: 'fx', f: numericFn1(env.getFunc(name)) });
       });
-    } else env.getFunc(name);
+    } else {
+      const f = env.getFunc(name);
+      if (params.length === 1 && params[0] === 't' &&
+        (body.k === 'point' || body.k === 'vec' || body.k === 'bracket') && body.items.length === 3) {
+        const sample = sampler(coords3, null);
+        res.spatial = { type: 'curve', f: (t) => sample(f, [t]) };
+        res.notes.push(SPATIAL_NOTES.curve);
+      }
+    }
     return;
   }
   if (p.defVar) {
@@ -735,7 +801,10 @@ function isProbNode(n: Node): boolean {
 
 function addValueGraph(res: RowResult, v: Value): void {
   if (typeof v !== 'object') return;
-  if (v.t === 'point' && v.c.length === 2) res.graph.push({ type: 'points', pts: [v.c] });
+  if ((v.t === 'point' || v.t === 'vector') && v.c.length === 3) {
+    const coords = coords3(v);
+    if (coords) res.spatial = { type: v.t, coords };
+  } else if (v.t === 'point' && v.c.length === 2) res.graph.push({ type: 'points', pts: [v.c] });
   else if (v.t === 'list' && v.items.length && v.items.every((i) => typeof i === 'object' && i.t === 'point' && i.c.length === 2))
     res.graph.push({ type: 'points', pts: v.items.map((i) => (i as { c: number[] }).c) });
   else if (v.t === 'polygon') res.graph.push({ type: 'polygon', pts: v.pts });
@@ -802,7 +871,9 @@ function graphRelation(ast: Extract<Node, { k: 'rel' }>, env: Env, res: RowResul
   res.graph.push({ type: 'region', test: (x, y) => test(x, y) === 1 });
 }
 
-const isProbHeader = (header: string): boolean => /^p/i.test(header);
+// A CSV headed "price" or "pressure" contains ordinary data. Import turns P(x) into P_x
+// and can number a repeated header, so both forms must keep the probability behavior.
+const isProbHeader = (header: string): boolean => /^(?:p|p_x|pr|prob|probability|probabilities|pmf)(?:_?\d+)?$/i.test(header);
 
 function evalTable(row: Extract<RowInput, { kind: 'table' }>, env: Env, res: RowResult, index: number): void {
   const cols = row.columns;

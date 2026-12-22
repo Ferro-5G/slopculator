@@ -7,6 +7,8 @@ Slopculator's own code is under the MIT License (see [LICENSE](LICENSE)). The bu
 | Component | License | Notes |
 | --- | --- | --- |
 | React and React DOM | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| [Liquid Glass](https://github.com/unzoid/liquid-glass) (`@moerat/liquid-glass`) | [MIT](https://github.com/unzoid/liquid-glass/blob/main/LICENSE) | Draws every glass panel and the header switches. Copyright (c) 2026 Glass HQ; copyright (c) 2026 unzoid. |
+| [three.js](https://github.com/mrdoob/three.js) | [MIT](https://github.com/mrdoob/three.js/blob/r187/LICENSE) | 3D surface renderer. Copyright © 2010-2026 three.js authors. |
 | Base UI (`@base-ui/react`) | MIT | Dialogs, menus, sliders and switches. Copyright (c) 2019 Material-UI SAS. |
 | Tailwind CSS | MIT | Its base styles and the utility classes the app uses are compiled into the stylesheet. Copyright (c) Tailwind Labs, Inc. |
 | Lucide (`lucide-react`) | ISC | Icons. Copyright (c) Lucide Icons and Contributors; some icons derive from Feather (MIT, copyright (c) 2013-2023 Cole Bemis). |

@@ -1,5 +1,6 @@
 // The phone app's glass: the corners of its cards and of the composer island, and a card's frosted fill, lit edge and
-// lift, from the palette. The web has its own glass, for floating controls only (src/styles/tokens.css).
+// lift, from the palette. The phone's web screen reads the same values into the web's
+// glass (src/app/glass.css).
 import type { Palette } from './palettes.ts';
 
 /** A glass card's corner: blocks and the graph card. */

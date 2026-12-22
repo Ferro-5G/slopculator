@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Clock, FileText, Home, Moon, Redo2, Search, SlidersHorizontal, Sun, Table2, Trash2, Undo2 } from 'lucide-react';
 import { flushSync } from 'react-dom';
-import { cleanSettings, evaluateDocument, MAX_EXPR_LENGTH, MAX_SHEET_ROWS, type RowInput, type RowResult } from '../engine/document';
+import { cleanSettings, evaluateDocument, MAX_EXPR_LENGTH, MAX_SHEET_ROWS, type RowInput, type RowResult, type TableColumn } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
 import { plainValue, type DisplayOpts } from '../engine/format';
 import { FIND_WORD_MIN_W, NARROW_QUERY } from '../ui/breakpoints';
@@ -18,6 +18,7 @@ import { CHOICES, SWITCHES, type ModePatch } from '../ui/modes';
 import { findInsert, type FnEntry } from '../ui/search';
 import { stepSliderAnimation, type SliderDirection, type SliderRange } from '../ui/slider';
 import { starterRows, type Starter } from '../ui/starters';
+import { importTable, tableFit, TABLE_FILE_LIMIT, TABLE_FILE_TOO_LARGE, type FitModel } from '../ui/tableData';
 import { copyTableColumns } from '../ui/tables';
 import { sheetNames } from '../ui/typeset';
 import { movedLabel, UndoStack, type Step } from '../ui/undo';
@@ -27,7 +28,8 @@ import { downloadBlob, fileDate, fileStem } from './download';
 import { GraphPane, type GraphPaneHandle } from './GraphPane';
 import { useAutosave, useKeyboardInset, useMediaQuery, usePrintMode, useWindowWidth } from './hooks';
 import { BrandMark } from './icons';
-import { FindModal, HistoryModal, ModesOverlay, PrivacyModal, SaveSheetDialog, SheetsModal, ShortcutsModal, type ActiveOverlay } from './Overlays';
+import { SpatialModal } from './SpatialModal';
+import { FindModal, HistoryModal, ModesOverlay, PasteTableModal, PrivacyModal, SaveSheetDialog, SheetsModal, ShortcutsModal, type ActiveOverlay } from './Overlays';
 import { createPageApi } from './pageapi';
 import { SheetRows, type RowActions, type SheetPlacement } from './SheetRows';
 import { shortcutAria, shortcutFor, shortcuts, workspaceChord } from './shortcuts';
@@ -62,7 +64,8 @@ import {
 } from './store';
 import { Toast, ToastAnnouncement } from './Toast';
 import type { TableScroll } from './RowCard';
-import { cn, Button, Menu, Segmented, shortcutLabel, wrapDialogTab } from './ui';
+import { Glass, useSolidGlass } from './glass/scene';
+import { cn, Button, GlassGroup, Menu, Segmented, shortcutLabel, wrapDialogTab } from './ui';
 
 /** Auto shows the graph once a line plots; the other two hold the sheet or the graph whatever the lines do. */
 type WorkspaceView = 'auto' | 'sheet' | 'both' | 'graph';
@@ -134,6 +137,7 @@ export function App() {
   /** On a phone: the line that was tapped, and whether the graph is open over the whole screen. */
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [spatialId, setSpatialId] = useState<string>();
   const [overlay, setOverlay] = useState<ActiveOverlay>('none');
   const [renameFrom, setRenameFrom] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -169,6 +173,7 @@ export function App() {
   const composerRef = useRef<ComposerDockHandle>(null);
   const graphRef = useRef<GraphPaneHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dataInputRef = useRef<HTMLInputElement>(null);
   const phoneGraphOpener = useRef<HTMLButtonElement>(null);
   const sheetButtonRef = useRef<HTMLButtonElement>(null);
   const fileMenuRef = useRef<HTMLButtonElement>(null);
@@ -209,6 +214,8 @@ export function App() {
   // ---- Appearance ------------------------------------------------------------------------------------------------
 
   const appearance = useMemo(() => resolveAppearance(doc.ui, systemDark, systemReducedMotion), [doc.ui, systemDark, systemReducedMotion]);
+  const solid = useSolidGlass(appearance.contrast);
+  const headerSlide = !solid && !systemReducedMotion && appearance.motion === 'full' ? 'glass' : 'plain';
 
   // Apply the page's colors before the browser paints.
   useLayoutEffect(() => {
@@ -222,7 +229,7 @@ export function App() {
     const tokens = getComputedStyle(root);
     // Text in the accent is read against the darkest light ground or the lightest dark one it is drawn on, the chips'.
     // Green and amber fills are far too pale for white words, so what is written on a fill is picked to be read too.
-    const ground = tokens.getPropertyValue('--well').trim();
+    const ground = tokens.getPropertyValue('--well-solid').trim();
     const ink = /^#[0-9a-f]{6}$/i.test(ground) ? atLeast(appearance.accent, ground, appearance.contrast ? 7 : 4.5) : appearance.accent;
     root.style.setProperty('--accent-ink', ink);
     root.style.setProperty('--ring', ink);
@@ -465,7 +472,7 @@ export function App() {
       void withStorageLock(STORAGE_KEYS.sessions, () => {
         if (top() === pending) replay();
       }).catch((error: unknown) => {
-        if (!(error instanceof SavedSheetUndoError)) throw error;
+        if (!(error instanceof SavedSheetUndoError) && !(error instanceof DOMException && error.name === 'TimeoutError')) throw error;
         notify(SAVED_SHEETS_FAILED);
       });
     } else replay();
@@ -587,16 +594,54 @@ export function App() {
     }
   }, [changeRows, revealRow]);
 
-  const handleAddTable = useCallback(() => {
-    let tableId: string | null = null;
-    changeRows('Added table', (now) => {
-      const kept = filledRows(now);
-      const table = makeTableRow(kept);
-      tableId = table.id;
-      return [...kept, table];
-    });
-    if (tableId) revealRow(tableId);
-  }, [changeRows, revealRow]);
+  const appendTable = useCallback((source?: string | TableColumn[]) => {
+    const kept = filledRows(docRef.current.rows);
+    const data = typeof source === 'string' ? importTable(source, kept, results) : source && { columns: source };
+    if (data && 'message' in data) return notify(data.message);
+    const table = makeTableRow(kept, data?.columns);
+    if (changeRows(data ? 'Imported data table' : 'Added table', () => [...kept, table])) revealRow(table.id);
+  }, [changeRows, notify, results, revealRow]);
+  const handleAddTable = useCallback(() => appendTable(), [appendTable]);
+
+  const handleImportTable = async (file: File) => {
+    if (file.size > TABLE_FILE_LIMIT) return notify(TABLE_FILE_TOO_LARGE);
+    const target = docRef.current.rows;
+    try {
+      const text = await file.text();
+      if (target !== docRef.current.rows) return notify('The sheet changed. Choose the file again.');
+      appendTable(text);
+    } catch {
+      notify('Could not read the data file.');
+    }
+  };
+
+  const openSpatial = useCallback((id?: string) => {
+    setSpatialId(id);
+    setOverlay('spatial');
+  }, []);
+  const addPlotExample = (text: string) => {
+    const kept = filledRows(docRef.current.rows);
+    const line = makeExprRow(text, nextColor(kept));
+    setOverlay('none');
+    if (changeRows('Added 3D plot', () => [...kept, line])) {
+      revealRow(line.id);
+      recordHistory(line.id);
+    }
+  };
+
+  const handleFit = useCallback((rowId: string, model: FitModel) => {
+    const rows = docRef.current.rows;
+    const i = rows.findIndex((r) => r.id === rowId);
+    const table = rows[i];
+    if (table?.kind !== 'table') return;
+    const fit = tableFit(rows, table.columns, model, results);
+    if ('message' in fit) return notify(fit.message);
+    const line = makeExprRow(fit.text, nextColor(rows));
+    if (changeRows('Added regression', () => insertBefore(rows, line, rows[i + 1]?.id))) {
+      revealRow(line.id);
+      recordHistory(line.id);
+    }
+  }, [changeRows, notify, recordHistory, results, revealRow]);
 
   // ---- Sliders, Play and figures -------------------------------------------------------------------------------------
 
@@ -1039,11 +1084,13 @@ export function App() {
     onCycleSpeed: () => setPlaySpeed(nextSpeed),
     onDuplicate: handleDuplicateRow,
     onInsertAbove: handleInsertAbove,
+    onSpatial: openSpatial,
+    onFit: handleFit,
     onMove: handleMove,
     onDelete: handleDeleteRow,
     onHover: setHoverRowId,
     onToast: (message) => notify(message),
-  }), [handleApplyFigureEdits, handleDeleteRow, handleDuplicateRow, handleEditRow, handleSliderDrag, handleTogglePlay, handleUpdateExpr, handleUpdateRow, notify]);
+  }), [handleApplyFigureEdits, handleDeleteRow, handleDuplicateRow, handleEditRow, handleFit, handleSliderDrag, handleTogglePlay, handleUpdateExpr, handleUpdateRow, notify, openSpatial]);
 
   /** On a phone a tap picks a line; Edit in its bar opens it, and deleting it lets go of it. */
   const phoneRowActions = useMemo<RowActions>(() => ({
@@ -1139,7 +1186,7 @@ export function App() {
 
   // On the canvas the graph is a picture of itself; a tap opens it over the whole screen, where it pans and zooms.
   const graphBlock = useMemo(() => isPhone && hasGraphItems ? (
-    <div key={GRAPH_BLOCK} className="ph-block ph-graph" data-row-id={GRAPH_BLOCK}>
+    <div key={GRAPH_BLOCK} className="glass ph-block ph-graph" data-row-id={GRAPH_BLOCK}>
       <GraphPane ref={graphOpen ? undefined : graphRef} {...graphProps} showQuickSliders={false} covered coverTopPx={10} coverBottomPx={10} />
       <button ref={phoneGraphOpener} type="button" className="ph-graph-open" aria-label="Open graph" onClick={() => setGraphOpen(true)} />
     </div>
@@ -1200,6 +1247,7 @@ export function App() {
       onToggleKeypad={toggleKeypad}
       onClearAll={handleClearAll}
       onAddTable={handleAddTable}
+      onPasteTable={appendTable}
       onEditPrev={handleEditLast}
     />
   );
@@ -1210,6 +1258,9 @@ export function App() {
               { label: 'Save Sheet…', onSelect: () => showOverlay('save'), shortcut: shortcuts.save.keys },
               { label: 'New Sheet', onSelect: handleNewSheet, shortcut: shortcuts.newSheet.keys },
               { label: 'Add Data Table', icon: <Table2 className="size-3.5" />, onSelect: handleAddTable },
+              { label: 'Paste Table', onSelect: () => showOverlay('paste') },
+              { label: 'Import CSV or TSV…', onSelect: () => dataInputRef.current?.click() },
+              { label: '3D Graph…', onSelect: () => openSpatial() },
               'separator',
               ...(isPhone ? [
                 { label: 'Undo', icon: <Undo2 className="size-3.5" />, disabled: !undoRef.current.canUndo, onSelect: handleUndo, shortcut: shortcuts.undo.keys },
@@ -1256,7 +1307,9 @@ export function App() {
   const undoNotice = notice?.step && undoRef.current.top() === notice.step ? handleUndo : undefined;
 
   return (
-    <div className={cn('app-shell relative flex h-dvh w-full flex-col overflow-hidden', !showGraph && 'dot-grid')}>
+    <Glass dark={appearance.isDark} solid={solid}>
+    <div className="app-shell relative flex h-dvh w-full flex-col overflow-hidden" style={isPhone ? undefined : phoneVars}>
+      {!isPhone && !showGraph && <div className="ph-air" aria-hidden="true" />}
       {!isPhone && <header className="pointer-events-none absolute inset-x-3 top-2.5 z-20 flex items-center justify-between gap-2 sm:inset-x-4 sm:top-3">
         <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
           <Button
@@ -1265,34 +1318,36 @@ export function App() {
             aria-keyshortcuts={shortcutAria(shortcuts.sheets.keys)}
             title={sheetName ?? 'Untitled Sheet'}
             onClick={() => showOverlay('sheets')}
-            className="surface-glass min-w-0 shrink gap-2 px-2.5 [&_svg]:shrink-0"
+            className="glass min-w-0 shrink gap-2 rounded-full px-2.5 [&_svg]:shrink-0"
           >
             <BrandMark size={20} />
             <span className="max-w-[160px] truncate font-semibold tracking-[-0.015em]">{sheetName ?? 'Untitled Sheet'}</span>
             <ChevronDown className="size-3.5 text-[var(--muted-foreground)]" />
           </Button>
 
-          <div className="surface-glass inline-flex shrink-0 items-center gap-0.5 rounded-lg p-0.5">
+          <GlassGroup>
             <Button variant="ghost" size="icon-sm" aria-label="Undo" shortcut={shortcuts.undo.keys} disabled={!canUndo} onClick={handleUndo}>
               <Undo2 className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Redo" shortcut={shortcuts.redo.keys} disabled={!canRedo} onClick={handleRedo}>
               <Redo2 className="size-3.5" />
             </Button>
-          </div>
+          </GlassGroup>
         </div>
 
         <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
           <Segmented
             aria-label="Angle unit"
+            slide={headerSlide}
             items={[{ value: 'deg', label: 'Deg' }, { value: 'rad', label: 'Rad' }]}
             value={doc.settings.deg ? 'deg' : 'rad'}
             onValueChange={(v) => updateSettings({ deg: v === 'deg' })}
-            className="surface-glass"
+            className="glass"
           />
 
           <Segmented
             aria-label="Layout"
+            slide={headerSlide}
             items={[
               { value: 'sheet', label: 'Sheet' },
               { value: 'both', label: 'Both' },
@@ -1300,17 +1355,17 @@ export function App() {
             ]}
             value={desktopLayoutValue}
             onValueChange={(v) => setViewMode(v as WorkspaceView)}
-            className="surface-glass"
+            className="glass"
           />
 
-          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
+          <GlassGroup>
             <Button variant="ghost" size="icon-sm" aria-label="Find" shortcut={shortcuts.find.keys} aria-keyshortcuts={FIND_SHORTCUTS} onClick={() => showOverlay('find')}>
               <Search className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Modes" title="Modes & Appearance" onClick={() => showOverlay('modes')}>
               <SlidersHorizontal className="size-3.5" />
             </Button>
-          </div>
+          </GlassGroup>
 
           <Menu aria-label="Sheet actions" items={sheetMenu} triggerRef={fileMenuRef} />
         </div>
@@ -1341,21 +1396,22 @@ export function App() {
             <div className="contents" inert={graphOpen} aria-hidden={graphOpen || undefined}>
               <div className="ph-air" aria-hidden="true" />
               <header className="ph-header">
-                <button ref={sheetButtonRef} type="button" className="ph-glass ph-round" aria-label="Sheets" aria-keyshortcuts={shortcutAria(shortcuts.sheets.keys)} onClick={() => showOverlay('sheets')}>
+                <button ref={sheetButtonRef} type="button" className="glass ph-glass ph-round" aria-label="Sheets" aria-keyshortcuts={shortcutAria(shortcuts.sheets.keys)} onClick={() => showOverlay('sheets')}>
                   <BrandMark size={20} />
                 </button>
                 <Segmented
                   aria-label="Angle unit"
-                  className="ph-glass ph-angle"
+                  slide={headerSlide}
+                  className="glass ph-glass ph-angle"
                   itemClassName="ph-seg"
                   items={[{ value: 'deg', label: 'Deg' }, { value: 'rad', label: 'Rad' }]}
                   value={doc.settings.deg ? 'deg' : 'rad'}
                   onValueChange={(value) => updateSettings({ deg: value === 'deg' })}
                 />
-                <button type="button" className="ph-glass ph-word" aria-label="Modes" onClick={() => showOverlay('modes')}>Modes</button>
+                <button type="button" className="glass ph-glass ph-word" aria-label="Modes" onClick={() => showOverlay('modes')}>Modes</button>
                 <button
                   type="button"
-                  className={cn('ph-glass', findAsWord ? 'ph-word' : 'ph-round')}
+                  className={cn('glass ph-glass', findAsWord ? 'ph-word' : 'ph-round')}
                   aria-label="Find"
                   title={`Find (${shortcutLabel(shortcuts.find.keys)})`}
                   aria-keyshortcuts={FIND_SHORTCUTS}
@@ -1363,8 +1419,8 @@ export function App() {
                 >
                   {findAsWord ? 'Find' : <Search className="size-4" />}
                 </button>
-                <Menu aria-label="File, sheet actions" trigger="File" triggerClassName="ph-glass ph-word" items={sheetMenu} triggerRef={fileMenuRef} />
-                <button type="button" className="ph-glass ph-round" aria-label="History" aria-keyshortcuts={shortcutAria(shortcuts.history.keys)} onClick={() => showOverlay('history')}>
+                <Menu aria-label="File, sheet actions" trigger="File" triggerClassName="glass ph-glass ph-word" items={sheetMenu} triggerRef={fileMenuRef} />
+                <button type="button" className="glass ph-glass ph-round" aria-label="History" aria-keyshortcuts={shortcutAria(shortcuts.history.keys)} onClick={() => showOverlay('history')}>
                   <Clock className="size-4" />
                 </button>
               </header>
@@ -1390,7 +1446,7 @@ export function App() {
                   closePhoneGraph();
                 } else wrapDialogTab(e);
               }}>
-                <button type="button" ref={focusOpenedGraph} className="ph-glass ph-word ph-done" onClick={closePhoneGraph}>Done</button>
+                <button type="button" ref={focusOpenedGraph} className="glass ph-glass ph-word ph-done" onClick={closePhoneGraph}>Done</button>
                 <GraphPane ref={graphRef} {...graphProps} showQuickSliders={false} coverBottomPx={16} />
               </div>
             )}
@@ -1403,15 +1459,15 @@ export function App() {
             className="print-sheet pointer-events-none absolute top-[44px] bottom-4 left-4 z-10 flex w-[var(--split-sheet-width)] flex-col justify-between gap-3"
             style={{ '--split-sheet-width': `${floatingSheetWidth}px` } as React.CSSProperties}
           >
-            <div className="print-flow scroll-area pointer-events-auto flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pt-5 pr-1 pb-2">{sheet}</div>
+            <div className="print-flow scroll-area pointer-events-auto flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto pt-5 pr-1 pb-2">{sheet}</div>
             <div className="contents print-controls">{composer}</div>
           </aside>
         )}
 
         {placement === 'centered' && (
           <section aria-label="Calculator sheet" className="print-sheet relative flex h-full flex-col gap-3 pt-12 pb-4">
-            <div className="print-flow scroll-area min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-2">
-              <div className="mx-auto flex max-w-[700px] flex-col gap-2.5">{sheet}</div>
+            <div className="print-flow scroll-area min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-5 pb-2">
+              <div className="mx-auto flex max-w-[700px] flex-col gap-3">{sheet}</div>
             </div>
             <div className="print-controls relative z-10 shrink-0 px-4">{composer}</div>
           </section>
@@ -1423,6 +1479,17 @@ export function App() {
       <div role="status" className="sr-only">{committedError && <span key={reveal?.ask}>{friendlyError(committedError)}</span>}</div>
       <ToastAnnouncement toast={overlay === 'sheets' ? null : notice} />
 
+      <input
+        ref={dataInputRef}
+        type="file"
+        accept=".csv,.tsv,text/csv,text/tab-separated-values"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleImportTable(file);
+          e.target.value = '';
+        }}
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -1485,8 +1552,13 @@ export function App() {
         announcement={notice}
         notice={overlay === 'sheets' && notice ? <Toast toast={{ id: notice.id, message: notice.message, onUndo: undoNotice }} onDismiss={dismissNotice} inline /> : undefined}
       />
+      {overlay === 'paste' && <PasteTableModal rows={rows} results={results} finalFocus={fileMenuRef}
+        close={() => setOverlay('none')} add={(columns) => { setOverlay('none'); appendTable(columns); }} />}
+      {overlay === 'spatial' && <SpatialModal rows={rows} results={results} settings={doc.settings} palette={phonePalette} initialId={spatialId}
+        close={() => setOverlay('none')} add={addPlotExample} finalFocus={fileMenuRef} />}
       <PrivacyModal open={overlay === 'privacy'} onOpenChange={(open) => setOverlay(open ? 'privacy' : 'none')} finalFocus={fileMenuRef} />
       <ShortcutsModal open={overlay === 'shortcuts'} onOpenChange={(open) => setOverlay(open ? 'shortcuts' : 'none')} finalFocus={fileMenuRef} showKeypadShortcut={!isPhone} />
     </div>
+    </Glass>
   );
 }

@@ -39,7 +39,7 @@ stateDiagram-v2
 
 Writers:
 - `useAutosave` writes the working sheet (`STORAGE_KEYS.document`) and, when the sheet has a name and has changed since it was opened or saved, the named sheet too. A slider drag or Play changes the sheet every frame, which is why the write waits for a pause.
-- Where Web Locks are available, the browser serializes changes to the saved library, history, and recent functions across tabs. Each change reads the latest list after acquiring its lock.
+- Where Web Locks are available, the browser serializes changes to the saved library, history, and recent functions across tabs. Each writer leaves a checksum in a temporary lock until the queued writers finish. If the next tab still sees an older list, it waits for the storage event. After 1.5 seconds it reports a failed save and leaves the list alone.
 - `change()` in `App.tsx` is the one way lines change: it pushes one `UndoStack` step holding the document before and after. Undo and redo restore only the parts the step changed (`withParts`), so undoing a line leaves a later switch of mode alone. New, Open, Import and loading an example go through it too, with the sheet's name restored on undo.
 - `slide()` writes a slider's line from a drag or from Play, or both sliders of a point dragged on the graph. Every frame of one drag lands in a single step; pointer up closes the step, and `stopPlay` closes Play's.
 - A figure drag keeps the document from before its first move (`figureDragBeforeRef`) and pushes one step when the figure reports the release.

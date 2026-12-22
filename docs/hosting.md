@@ -23,7 +23,7 @@ Without `SITE_URL`, `npm run build` outputs only `dist/index.html` (the standalo
 | `manifest.webmanifest`, `apple-touch-icon.png` | Home-screen installation metadata and icon |
 | `preview.png`, `sitemap.xml`, `robots.txt` | Link preview image and crawler files |
 
-The landing and privacy pages run no scripts and inline their fonts. The landing page loads the screenshot that fits the viewport. The calculator's content security policy in `_headers` pins the SHA-256 hash of `app.html`'s module script. Deploy the whole output directory together.
+The landing and privacy pages run no scripts and inline their fonts. The landing page loads the screenshot that fits the viewport. The calculator's content security policy in `_headers` pins the SHA-256 hash of `app.html`'s module script. It allows `blob:` workers because the glass renderer runs in one. Deploy the whole output directory together.
 
 Open `/app` once on HTTPS to prepare it for offline reloads. The worker checks the network first and uses the cached app when the network fails. Sheets stay in browser storage. The landing page and privacy page require a connection.
 
