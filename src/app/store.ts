@@ -36,7 +36,8 @@ import {
   fullAnswer,
   type HistoryEntry,
 } from '../ui/history';
-import { EXAMPLE_LINES } from '../ui/canvas';
+import { isExampleRow } from '../ui/canvas';
+import { starterRows, WELCOME } from '../ui/starters';
 import { appearanceOf, motionOf, type ColorPref, type ModePref, type MotionPref } from '../ui/appearance';
 import { ROUND_MAX } from '../ui/rounding';
 import { pushRecent } from '../ui/search';
@@ -54,32 +55,32 @@ export const STORAGE_KEYS = {
   history: HISTORY_KEY,
 } as const;
 
-const heldStorageLocks = new Set<string>();
-
-/** Serialize a read and write across tabs. A sheet action can flush its own autosave while holding the lock. */
-export async function withStorageLock<T>(key: string, change: () => T): Promise<T> {
-  if (!navigator.locks || heldStorageLocks.has(key)) return change();
-  return navigator.locks.request(key, () => {
-    heldStorageLocks.add(key);
-    try { return change(); } finally { heldStorageLocks.delete(key); }
-  });
-}
-
 let seq = 0;
 export const newRowId = (): string => `r${Date.now().toString(36)}_${++seq}`;
 
 export const makeExprRow = (text = '', color = 0, extra: Partial<DocRow> = {}): DocRow =>
   ({ id: newRowId(), kind: 'expr', text, color, ...extra }) as DocRow;
 
-export const makeTableRow = (rows: readonly DocRow[]): DocRow => ({
+export const makeTableRow = (rows: readonly DocRow[], columns = newTableColumns(rows)): DocRow => ({
   id: newRowId(),
   kind: 'table',
-  columns: newTableColumns(rows),
+  columns,
   color: nextColor(rows),
 });
 
 /** The lines with something on them. The sheet keeps one empty line when it has nothing else; nothing shows or evaluates it. */
 export const filledRows = <R extends RowInput>(rows: readonly R[]): R[] => rows.filter((r) => r.kind === 'table' || r.text.trim().length > 0);
+
+/**
+ * Whether what another tab saved is the unnamed sheet open here, with changes, so taking it loses nothing. One line in
+ * common says it's the same sheet, and any others went on purpose. Saved under a name, it needs every line: the name may
+ * have been given to a copy from before this tab's last ones. An example nobody has added to is nothing to keep.
+ */
+export function isSameSheet(mine: readonly DocRow[], theirs: readonly DocRow[], named: boolean): boolean {
+  const ids = new Set(theirs.map((r) => r.id));
+  const own = filledRows(mine).filter((r) => !isExampleRow(r));
+  return !own.length || (named ? own.every((r) => ids.has(r.id)) : own.some((r) => ids.has(r.id)));
+}
 
 /** localStorage as it is: a write that fails (full, or turned off) throws, and the callers below say so. */
 const storage: KeyValueStorage = {
@@ -91,6 +92,72 @@ const storage: KeyValueStorage = {
 const read = (key: string): string | null => {
   try { return storage.getItem(key); } catch { return null; }
 };
+
+const heldStorageLocks = new Set<string>();
+
+// A lock can reach the next tab before the corresponding localStorage update. Leave a
+// checksum for queued writers, never sheet names or calculations, in a temporary lock.
+function checksum(value: string | null): string {
+  if (value === null) return 'empty';
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+  return `${value.length}-${hash}`;
+}
+
+function waitForStorage(key: string, expected: string): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    // An external clear or a blocked store must not stall the entire queue.
+    const timeout = AbortSignal.timeout(1500);
+    const check = (event: StorageEvent) => {
+      if (event.key !== key) return;
+      const value = read(key);
+      if (checksum(value) !== expected) return;
+      window.removeEventListener('storage', check);
+      resolve(value);
+    };
+    window.addEventListener('storage', check, { signal: timeout });
+    timeout.addEventListener('abort', () => reject(timeout.reason), { once: true });
+  });
+}
+
+function markWrite(locks: LockManager, key: string, marker: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    void locks.request(marker, () => {
+      // Hold the marker through the writers already in line. The current writer waits
+      // only for registration. Waiting for the queue here would deadlock it.
+      const drained = locks.request(key, () => {});
+      resolve();
+      return drained;
+    }).catch(reject);
+  });
+}
+
+/** Serialize list changes across tabs. A sheet action can flush its own autosave synchronously. */
+export async function withStorageLock<T>(key: string, change: () => T): Promise<T> {
+  const locks = navigator.locks;
+  if (!locks || heldStorageLocks.has(key)) return change();
+  return locks.request(key, async () => {
+    const prefix = key + ':write:';
+    let latest = 0;
+    let expected = '';
+    for (const { name } of (await locks.query()).held ?? []) {
+      if (!name?.startsWith(prefix)) continue;
+      const [order, tag] = name.slice(prefix.length).split('/');
+      if (Number(order) > latest) {
+        latest = Number(order);
+        expected = tag;
+      }
+    }
+    let before = read(key);
+    if (expected && checksum(before) !== expected) before = await waitForStorage(key, expected);
+    heldStorageLocks.add(key);
+    try { return change(); } finally {
+      heldStorageLocks.delete(key);
+      const after = read(key);
+      if (before !== after) await markWrite(locks, key, `${prefix}${latest + 1}/${checksum(after)}`);
+    }
+  });
+}
 
 /** Whether the value was stored. */
 const write = (key: string, value: string | null): boolean => {
@@ -130,14 +197,7 @@ export function normalizeWebDoc(raw: unknown): WebDoc {
 }
 
 function exampleWebDoc(): WebDoc {
-  const rows: DocRow[] = EXAMPLE_LINES.map((line, i) => ({
-    id: newRowId(),
-    kind: 'expr',
-    text: line.text,
-    ...(line.slider ? { slider: { ...line.slider } } : {}),
-    color: i,
-    example: true,
-  }));
+  const rows = starterRows(WELCOME).map((line, i): DocRow => ({ ...line, id: newRowId(), kind: 'expr', color: i, example: true }));
   return {
     rows,
     settings: blankWebDoc().settings,

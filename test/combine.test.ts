@@ -37,6 +37,8 @@ describe('planCombine', () => {
   });
   it('wraps unnamed expressions so the operator applies to the whole line', () => {
     expect(planCombine([line(0, '1+1'), line(1, '7')], '*').text).toBe('(1+1) * 7');
+    // (1,250) would be a point.
+    expect(planCombine([line(0, '1,250'), line(1, '1,000 + max(1,200)'), line(2, '2 1/4')], '+').text).toBe('1250 + (1000 + max(1,200)) + (2 1/4)');
   });
   it('leaves out empty lines with a note', () => {
     const p = planCombine([line(0, '2'), line(1, '', { value: undefined }), line(2, '3'), line(3, '  ', { value: undefined })], '+');
@@ -82,7 +84,7 @@ describe('planCombine', () => {
 describe('referring to lines', () => {
   it('says a line is empty instead of unknown', () => {
     const r = docOf(['B + 1', ''], true);
-    expect(r[0].error).toBe('Line B is empty');
+    expect(r[0].error).toBe('Line B is empty. Enter a value on line B');
   });
   it('a line never suggests itself', () => {
     const r = docOf(['B + 1', '5'], true);

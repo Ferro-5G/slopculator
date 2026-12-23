@@ -1,6 +1,7 @@
 import { BUILTINS, BUILTIN_NAMES } from '../engine/builtins';
 import { RECENT_MAX } from './document';
 import { keyCall, keyCaption, legendText, PANELS, type Key } from './keypad';
+import { EXAMPLES, type Example } from './starters';
 import { TABS, faceText, tileFor, tileKey } from './thumbindex';
 
 export const FUNCTION_REFERENCE_URL = 'https://github.com/Ferro-5G/slopculator/blob/main/docs/functions.md';
@@ -23,7 +24,8 @@ export const SYNONYMS: Record<string, string[]> = {
   zscore: ['standardize', 'standard score', 'how many standard deviations'],
   binompdf: ['binomial probability', 'exactly k successes', 'chance of exactly', 'probability of exactly', 'coin flips', 'binomial'],
   binomcdf: ['binomial probability', 'at most', 'cumulative binomial', 'binomial'],
-  convert: ['miles', 'mile', 'mi', 'km', 'kilometers', 'kilometres', 'feet', 'ft', 'meters', 'metres', 'inches', 'pounds', 'lb', 'kg', 'fahrenheit', 'celsius', 'gallons', 'liters', 'convert units', 'unit conversion', 'units'],
+  convert: ['miles', 'mile', 'mi', 'km', 'kilometers', 'kilometres', 'feet', 'ft', 'meters', 'metres', 'inches', 'pounds', 'lb', 'kg', 'fahrenheit', 'celsius', 'gallons', 'liters', 'litres',
+    'cups', 'cup', 'tablespoons', 'tbsp', 'teaspoons', 'tsp', 'ounces', 'oz', 'grams', 'pints', 'quarts', 'ml', 'yards', 'cm', 'mm', 'mph', 'convert units', 'unit conversion', 'units'],
   mean: ['average', 'avg', 'expected'],
   median: ['middle value'],
   sdp: ['standard deviation', 'population sd', 'spread'],
@@ -47,7 +49,7 @@ export const SYNONYMS: Record<string, string[]> = {
   ductsize: ['duct size', 'size a duct', 'duct diameter'],
   superheat: ['super heat', 'suction superheat'],
   subcool: ['subcooling', 'sub cool'],
-  pctchange: ['percent change', 'percentage change', 'increase', 'decrease'],
+  pctchange: ['percent change', 'percentage change', 'change', 'increase', 'decrease', 'discount', 'percent off', 'markup', 'markdown', 'raise'],
   det: ['determinant'],
   inv: ['inverse matrix', 'matrix inverse'],
   poissoncdf: ['poisson', 'at most'],
@@ -89,7 +91,7 @@ export const SHOW_FROM = 90;
 const FILLER = new Set(['to', 'in', 'into', 'of', 'the', 'a', 'an', 'for', 'and', 'from', 'with', 'how', 'do', 'i', 'find', 'get', 'what', 'is', 'per', 'on', 'at', 'by']);
 
 const STOP = new Set([...FILLER, 'it', 'its', 'where', 'when', 'which', 'that', 'this', 'these', 'those', 'them', 'value', 'values', 'number', 'numbers',
-  'does', 'can', 'me', 'my', 'you', 'want', 'need', 'are', 'be', 'will', 'there', 'some', 'calculate', 'compute', 'work', 'out',
+  'does', 'can', 'me', 'my', 'you', 'want', 'need', 'are', 'be', 'will', 'there', 'some', 'calculate', 'calculator', 'compute', 'work', 'out',
   'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);
 const BARE_NUMBER = /^[-+]?\d+([.,]\d+)?$/;
 const contentWords = (q: string): string[] => q.split(' ').filter((w) => w && !STOP.has(w) && !BARE_NUMBER.test(w));
@@ -216,3 +218,59 @@ export function searchFunctions(query: string, entries: FnEntry[] = functionCata
 }
 
 const WEAK_TAIL = 0.25;
+
+/** What people call the app's commands, by the label each has in the app (without its "…"), beside the label's own words. */
+export const COMMAND_WORDS: Record<string, string> = {
+  'Sheets & Examples': 'open load saved files documents library templates',
+  'Save Sheet': 'keep name',
+  'New Sheet': 'blank create start page',
+  'Add Data Table': 'columns rows cells list spreadsheet grid',
+  'Paste Table': 'columns rows spreadsheet excel clipboard',
+  'Import CSV or TSV': 'table spreadsheet excel file upload open',
+  '3D Graph': 'surface plot three dimensions',
+  Undo: 'back revert mistake',
+  Redo: 'again forward',
+  'Light Mode': 'dark theme appearance color white bright day',
+  'Dark Mode': 'light theme appearance color black night',
+  History: 'past earlier previous recent log',
+  'Copy Sheet as Text': 'share export clipboard',
+  'Copy Share Link': 'send url address',
+  'Copy Graph as PNG': 'share export plot image picture',
+  'Download Graph as PNG': 'share export save plot image picture',
+  'Export JSON': 'download save backup file',
+  'Import JSON': 'open restore backup file upload',
+  'Print / Save as PDF': 'printer paper export download',
+  'Keyboard Shortcuts': 'keys hotkeys help',
+  Privacy: 'data storage cookies tracking',
+  'Back to Website': 'home about',
+  'Clear Sheet': 'delete erase remove reset everything',
+  'Show Steps': 'working worked solution explain',
+  Keypad: 'keys buttons numbers pad keyboard',
+  'Modes & Appearance': 'settings preferences options theme dark light color contrast motion degrees radians angle decimals digits fractions exact',
+};
+
+const textWords = (text: string): string[] => text.toLowerCase().split(/[^\p{L}\p{N}%]+/u).filter(Boolean);
+/** Whether every word looked for is one of these, or starts one once it is `from` letters long. */
+const hasWords = (looked: readonly string[], text: string, from = 3): boolean => {
+  const words = textWords(text);
+  return looked.length > 0 && looked.every((w) => words.some((t) => t === w || (w.length >= from && t.startsWith(stem(w)))));
+};
+
+/** The app's commands that a search names, those whose own label says it first. An empty search names none. */
+export function searchCommands<T extends { label: string }>(query: string, commands: readonly T[]): T[] {
+  const looked = contentWords(query.trim().toLowerCase());
+  const byLabel = commands.filter((c) => hasWords(looked, c.label));
+  const byWord = commands.filter((c) => !byLabel.includes(c) && hasWords(looked, `${c.label} ${COMMAND_WORDS[c.label.replace('…', '')] ?? ''}`));
+  return [...byLabel, ...byWord];
+}
+
+/** The examples a search finds by what they show, what they hold or what people call them. */
+export function searchExamples(query: string): Example[] {
+  const q = query.trim().toLowerCase();
+  const looked = contentWords(q);
+  return EXAMPLES.filter((ex) => {
+    const text = [ex.title, ex.subtitle, ex.words, ...ex.lines].join(' ').toLowerCase();
+    // A bracket or a letter on its own is in most of them, and says nothing.
+    return (q.length >= 3 && text.includes(q)) || hasWords(looked, text, 2);
+  });
+}

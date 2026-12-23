@@ -14,12 +14,14 @@ export const UNDO_DEPTH = 50;
 export class UndoStack {
   private done: Step[] = [];
   private undone: Step[] = [];
+  /** What the newest step pushed out: what could be redone before it, and the oldest step once there were too many. */
+  private dropped: { by: Step; undone: Step[]; oldest: Step[] } | null = null;
   /** Told after every change to what can be undone or redone. */
   onChange: () => void = () => {};
 
   push(step: Step): Step {
     this.done.push(step);
-    if (this.done.length > UNDO_DEPTH) this.done.shift();
+    this.dropped = { by: step, undone: this.undone, oldest: this.done.splice(0, this.done.length - UNDO_DEPTH) };
     this.undone = [];
     this.onChange();
     return step;
@@ -49,6 +51,20 @@ export class UndoStack {
     return step;
   }
 
+  /** Takes back a step as if it had never happened, so what could be redone before it still can: Escape in the middle of a drag. */
+  cancel(step: Step): void {
+    const i = this.done.lastIndexOf(step);
+    if (i < 0) return;
+    step.undo();
+    this.done.splice(i, 1);
+    if (this.dropped?.by === step) {
+      this.done.unshift(...this.dropped.oldest);
+      this.undone = this.dropped.undone;
+      this.dropped = null;
+    }
+    this.onChange();
+  }
+
   get steps(): readonly Step[] {
     return this.done;
   }
@@ -57,6 +73,7 @@ export class UndoStack {
   clear(): void {
     this.done = [];
     this.undone = [];
+    this.dropped = null;
     this.onChange();
   }
 

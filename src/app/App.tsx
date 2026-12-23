@@ -1,33 +1,38 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Clock, FileText, Home, Moon, Redo2, Search, SlidersHorizontal, Sun, Table2, Trash2, Undo2 } from 'lucide-react';
 import { flushSync } from 'react-dom';
-import { cleanSettings, evaluateDocument, MAX_EXPR_LENGTH, MAX_SHEET_ROWS, type RowInput, type RowResult } from '../engine/document';
+import { cleanSettings, evaluateDocument, MAX_EXPR_LENGTH, MAX_SHEET_ROWS, type RowInput, type RowResult, type TableColumn } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
 import { plainValue, type DisplayOpts } from '../engine/format';
 import { FIND_WORD_MIN_W, NARROW_QUERY } from '../ui/breakpoints';
-import { composerPlaceholder, EXAMPLE_CLEARED, GRAPH_BLOCK, isExampleRow, sheetWires } from '../ui/canvas';
-import { atLeast, contrastingInk, themeOfChoice } from '../ui/appearance';
+import { composerPlaceholder, EXAMPLE_CLEARED, GRAPH_BLOCK, isExampleRow, sheetWires, withoutExample } from '../ui/canvas';
+import { accentFill, atLeast, themeOfChoice } from '../ui/appearance';
 import { BUILTIN_CANDIDATES, sheetCandidates } from '../ui/complete';
 import { copyName, insertBefore, moveRows, SAVE_DELAY_MS, SAVED_SHEETS_FAILED, saveFailureReporter, sheetTitleRefs, withSheetView, type AppearancePrefs, type DocRow } from '../ui/document';
 import { friendlyError } from '../ui/errortext';
 import { pairedRows, type FigureEdit } from '../ui/figures';
 import { expressionLink, linkLines, linkLinesLabel, readLinkQueries, sheetProtectedNames } from '../ui/links';
 import { analogousTint, paletteFor, tabColorFor } from '../ui/palettes';
-import { GLASS_RADIUS, glassCard, isBlackSurface } from '../ui/glass';
+import { airStrength, GLASS_RADIUS, glassCard } from '../ui/glass';
 import { CHOICES, SWITCHES, type ModePatch } from '../ui/modes';
+import { lineToEnter } from '../ui/lineedit';
 import { findInsert, type FnEntry } from '../ui/search';
-import { stepSliderAnimation, type SliderDirection, type SliderRange } from '../ui/slider';
-import { starterRows, type Starter } from '../ui/starters';
+import { sliderLine, stepSliderAnimation, withPercentSliders, type SliderDirection, type SliderRange } from '../ui/slider';
+import { CURVE_EXAMPLE, curveExample, starterRows, type Example } from '../ui/starters';
+import { importTable, tableFit, TABLE_FILE_LIMIT, TABLE_FILE_TOO_LARGE, type FitModel } from '../ui/tableData';
 import { copyTableColumns } from '../ui/tables';
 import { sheetNames } from '../ui/typeset';
+import { canUnfold } from '../ui/unfold';
 import { movedLabel, UndoStack, type Step } from '../ui/undo';
+import { DELTA_LINGER_MS, lineDeltas, lineNumbers } from '../ui/wiretags';
 import { ComposerDock, type ComposerDockHandle } from './ComposerDock';
 import { copyText } from './clipboard';
 import { downloadBlob, fileDate, fileStem } from './download';
 import { GraphPane, type GraphPaneHandle } from './GraphPane';
 import { useAutosave, useKeyboardInset, useMediaQuery, usePrintMode, useWindowWidth } from './hooks';
 import { BrandMark } from './icons';
-import { FindModal, HistoryModal, ModesOverlay, PrivacyModal, SaveSheetDialog, SheetsModal, ShortcutsModal, type ActiveOverlay } from './Overlays';
+import { SpatialModal } from './SpatialModal';
+import { type Command, FindModal, HistoryModal, ModesOverlay, PasteTableModal, PrivacyModal, SaveSheetDialog, SheetsModal, ShortcutsModal, type ActiveOverlay } from './Overlays';
 import { createPageApi } from './pageapi';
 import { SheetRows, type RowActions, type SheetPlacement } from './SheetRows';
 import { shortcutAria, shortcutFor, shortcuts, workspaceChord } from './shortcuts';
@@ -37,6 +42,7 @@ import {
   deleteHistoryEntry,
   deleteSavedSheet,
   filledRows,
+  isSameSheet,
   loadCurrentSheetName,
   loadHistoryEntries,
   loadInitialDoc,
@@ -61,8 +67,9 @@ import {
   type WebSavedSheet,
 } from './store';
 import { Toast, ToastAnnouncement } from './Toast';
-import type { TableScroll } from './RowCard';
-import { cn, Button, Menu, Segmented, shortcutLabel, wrapDialogTab } from './ui';
+import { PICKED_NUMBER_ID, type TableScroll } from './RowCard';
+import { Glass, useSolidGlass } from './glass/scene';
+import { cn, Button, GlassGroup, GlassPill, LiquidCluster, Menu, Segmented, shortcutLabel, wrapDialogTab } from './ui';
 
 /** Auto shows the graph once a line plots; the other two hold the sheet or the graph whatever the lines do. */
 type WorkspaceView = 'auto' | 'sheet' | 'both' | 'graph';
@@ -70,6 +77,7 @@ type WorkspaceView = 'auto' | 'sheet' | 'both' | 'graph';
 /** A touch screen, where the app's own keys do the typing. */
 const TOUCH_QUERY = '(pointer: coarse)';
 const SPEEDS = [0.5, 1, 2];
+const NO_DELTAS: ReadonlyMap<string, string> = new Map();
 const nextSpeed = (speed: number): number => SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
 /** A sheet file is a few kilobytes. Past this it is something else, and reading it would only stall the page. */
 const MAX_IMPORT_BYTES = 5_000_000;
@@ -107,11 +115,7 @@ const withLineEdits = (doc: WebDoc, edits: readonly LineEdit[]): WebDoc => {
   return rows.some((r, k) => r !== doc.rows[k]) ? { ...doc, rows } : doc;
 };
 
-/** A slider's line for a value, rounded so a drag doesn't write float noise into the sheet. */
-function sliderLine(name: string, value: number, digits: number): string {
-  const rounded = Number(value.toPrecision(digits));
-  return `${name} = ${Object.is(rounded, -0) ? 0 : rounded}`;
-}
+const exampleRows = (ex: Example): DocRow[] => starterRows(ex).map((line, i) => ({ ...makeExprRow(line.text, i), ...line }));
 
 class SavedSheetUndoError extends Error {}
 
@@ -134,6 +138,7 @@ export function App() {
   /** On a phone: the line that was tapped, and whether the graph is open over the whole screen. */
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [spatialId, setSpatialId] = useState<string>();
   const [overlay, setOverlay] = useState<ActiveOverlay>('none');
   const [renameFrom, setRenameFrom] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -169,6 +174,7 @@ export function App() {
   const composerRef = useRef<ComposerDockHandle>(null);
   const graphRef = useRef<GraphPaneHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dataInputRef = useRef<HTMLInputElement>(null);
   const phoneGraphOpener = useRef<HTMLButtonElement>(null);
   const sheetButtonRef = useRef<HTMLButtonElement>(null);
   const fileMenuRef = useRef<HTMLButtonElement>(null);
@@ -197,6 +203,9 @@ export function App() {
   const playMetaRef = useRef<{ range: SliderRange; dir: SliderDirection; value: number; name: string } | null>(null);
   /** The undo step a slider drag or Play is still writing into. */
   const slideRef = useRef<{ lines: string; step: Step; before: WebDoc; after: WebDoc } | null>(null);
+  /** The lines a drag is changing and every line's answer when it began, until a moment after it ends. */
+  const [dragFrom, setDragFrom] = useState<{ lines: string; answers: ReadonlyMap<string, number> } | null>(null);
+  const deltaTimer = useRef(0);
   const tableEditRef = useRef<{ field: symbol; step: Step; update: (next: WebDoc) => void } | null>(null);
   const figureDragBeforeRef = useRef<WebDoc | null>(null);
   /** The document as the named sheet has it stored. Only a change from it is written back to that sheet. */
@@ -209,12 +218,18 @@ export function App() {
   // ---- Appearance ------------------------------------------------------------------------------------------------
 
   const appearance = useMemo(() => resolveAppearance(doc.ui, systemDark, systemReducedMotion), [doc.ui, systemDark, systemReducedMotion]);
+  const solid = useSolidGlass(appearance.contrast);
+  const headerSlide = !solid && !systemReducedMotion && appearance.motion === 'full' ? 'glass' : 'plain';
 
   // Apply the page's colors before the browser paints.
   useLayoutEffect(() => {
     const root = document.documentElement;
+    const theme = appearance.isDark ? 'dark' : 'light';
+    // A new theme lands whole. Otherwise each control fades from its old color by itself, behind the page around it.
+    const recolor = root.dataset.theme !== theme;
+    if (recolor) root.dataset.recolor = '';
     root.classList.toggle('dark', appearance.isDark);
-    root.dataset.theme = appearance.isDark ? 'dark' : 'light';
+    root.dataset.theme = theme;
     root.dataset.oled = appearance.pureBlack && appearance.isDark ? 'true' : 'false';
     root.dataset.contrast = appearance.contrast ? 'true' : 'false';
     root.dataset.motion = appearance.motion;
@@ -222,14 +237,20 @@ export function App() {
     const tokens = getComputedStyle(root);
     // Text in the accent is read against the darkest light ground or the lightest dark one it is drawn on, the chips'.
     // Green and amber fills are far too pale for white words, so what is written on a fill is picked to be read too.
-    const ground = tokens.getPropertyValue('--well').trim();
+    const ground = tokens.getPropertyValue('--well-solid').trim();
     const ink = /^#[0-9a-f]{6}$/i.test(ground) ? atLeast(appearance.accent, ground, appearance.contrast ? 7 : 4.5) : appearance.accent;
     root.style.setProperty('--accent-ink', ink);
     root.style.setProperty('--ring', ink);
-    root.style.setProperty('--accent-foreground', contrastingInk(appearance.accent));
+    const filled = accentFill(appearance.accent);
+    root.style.setProperty('--accent-fill', filled.fill);
+    root.style.setProperty('--accent-foreground', filled.ink);
     // The browser's own bars take the page's colour, whichever theme the app is in (it can differ from the system's).
     const page = tokens.getPropertyValue('--background').trim();
     if (page) document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', page));
+    if (recolor) {
+      void document.body.offsetHeight; // takes every new color now, while nothing can fade to it
+      delete root.dataset.recolor;
+    }
   }, [appearance]);
 
   // ---- Notices ---------------------------------------------------------------------------------------------------
@@ -292,19 +313,24 @@ export function App() {
   // ---- The sheet, evaluated ----------------------------------------------------------------------------------------
 
   const rows = useMemo(() => filledRows(doc.rows), [doc.rows]);
-  const results = useMemo<RowResult[]>(() => evaluateDocument(rows, doc.settings), [rows, doc.settings]);
+  const results = useMemo<RowResult[]>(() => withPercentSliders(rows, evaluateDocument(rows, doc.settings)), [rows, doc.settings]);
+  const answersRef = useRef({ rows, results });
+  answersRef.current = { rows, results };
+  const deltas = useMemo(() => (dragFrom ? lineDeltas(dragFrom.answers, rows, results) : NO_DELTAS), [dragFrom, rows, results]);
   const committedError = reveal?.fromCommit ? results.find((r) => r.id === reveal.id)?.error : undefined;
 
-  /** The composer's line evaluated in place, before it is committed. */
-  const previewResult = useMemo<RowResult | undefined>(() => {
+  /** The composer's line as Enter will commit it, evaluated in place. */
+  const entering = useMemo(() => {
     if (!draft.trim()) return undefined;
-    if (editingId) {
-      const at = rows.findIndex((r) => r.id === editingId);
-      if (at < 0) return undefined;
-      return evaluateDocument(rows.map((r) => (r.id === editingId && r.kind === 'expr' ? { ...r, text: draft } : r)), doc.settings)[at];
-    }
-    const probe: RowInput[] = insertBefore<RowInput>(rows, { id: '__draft', kind: 'expr', text: draft }, insertId);
-    return evaluateDocument(probe, doc.settings)[probe.findIndex((r) => r.id === '__draft')];
+    return lineToEnter(draft.trim(), (text) => {
+      if (editingId) {
+        const at = rows.findIndex((r) => r.id === editingId);
+        if (at < 0) return undefined;
+        return evaluateDocument(rows.map((r) => (r.id === editingId && r.kind === 'expr' ? { ...r, text } : r)), doc.settings)[at];
+      }
+      const probe: RowInput[] = insertBefore<RowInput>(rows, { id: '__draft', kind: 'expr', text }, insertId);
+      return evaluateDocument(probe, doc.settings)[probe.findIndex((r) => r.id === '__draft')];
+    });
   }, [draft, editingId, insertId, rows, doc.settings]);
 
   const names = useMemo(() => sheetNames(rows, results, doc.settings.lineNames), [rows, results, doc.settings.lineNames]);
@@ -383,6 +409,45 @@ export function App() {
     setSelectedId(null);
     setDraft('');
   }, []);
+
+  /**
+   * Takes what another tab saved, when it's the sheet that is open here with changes. A different sheet is left to that
+   * tab, and this one keeps its lines.
+   */
+  const followTab = useCallback((stored: string) => {
+    const fromStorage = docRef.current === adoptedRef.current?.doc && sheetNameRef.current === adoptedRef.current.name;
+    const atStartup = docRef.current === initial.doc && sheetNameRef.current === initial.sheetName;
+    if (autosave.pending() && !fromStorage && !atStartup) return;
+    const theirs = parseWebSheet(stored);
+    if (!theirs) return;
+    const name = theirs.name === undefined ? loadCurrentSheetName() : theirs.name;
+    const currentName = sheetNameRef.current;
+    const same = currentName === null ? isSameSheet(docRef.current.rows, theirs.doc.rows, name !== null)
+      // Follow a rename of the open sheet. Keep different named sheets open independently.
+      : name === currentName || (!!name && JSON.stringify(docRef.current.rows) === JSON.stringify(theirs.doc.rows)
+        && !loadSavedSheets().some((sheet) => sheet.name === currentName));
+    if (!same) {
+      // The working sheet in storage is now theirs, so a reload here would open it.
+      adoptedRef.current = null;
+      autosave.owe();
+      return;
+    }
+    stopPlay();
+    // What's half typed here stays in the composer. Keeping this tab's old sheet for it would write over theirs on
+    // Enter. If the line it was changing is gone, it's a new line.
+    const there = (id: string | null) => (id && theirs.doc.rows.some((r) => r.id === id) ? id : null);
+    const target = { editingId: there(draftTargetRef.current.editingId), insertId: there(draftTargetRef.current.insertId) };
+    draftTargetRef.current = target;
+    setEditingId(target.editingId);
+    setInsertId(target.insertId);
+    // The undo steps belong to the sheet that was just replaced.
+    undoRef.current.clear();
+    adoptedRef.current = { doc: theirs.doc, name };
+    storedAsNamedRef.current = theirs.doc;
+    sheetNameRef.current = name;
+    setSheetName(name);
+    applyDoc(theirs.doc);
+  }, [applyDoc, autosave, initial, stopPlay]);
 
   /**
    * Changes the sheet as one undo step, and says so in a toast unless `quiet`. `sheetName` renames the open sheet with
@@ -465,7 +530,7 @@ export function App() {
       void withStorageLock(STORAGE_KEYS.sessions, () => {
         if (top() === pending) replay();
       }).catch((error: unknown) => {
-        if (!(error instanceof SavedSheetUndoError)) throw error;
+        if (!(error instanceof SavedSheetUndoError) && !(error instanceof DOMException && error.name === 'TimeoutError')) throw error;
         notify(SAVED_SHEETS_FAILED);
       });
     } else replay();
@@ -478,11 +543,11 @@ export function App() {
     const { rows, settings } = docRef.current;
     const name = sheetNameRef.current;
     void withStorageLock(STORAGE_KEYS.history, () => setHistory(recordHistoryEntry(rows, settings, rowId, name)))
-      .catch(() => notify("History couldn't be updated."));
+      .catch(() => notify('Could not update history. Browser storage may be full or off.'));
   }, [notify]);
 
   const handleCommit = useCallback(() => {
-    const text = draft.trim();
+    const text = entering?.text;
     if (!text) {
       leaveEdit();
       return;
@@ -500,7 +565,7 @@ export function App() {
     recordHistory(rowId);
     leaveEdit();
     revealRow(rowId, true);
-  }, [change, changeRows, draft, editingId, insertId, leaveEdit, notify, recordHistory, revealRow]);
+  }, [change, changeRows, editingId, entering, insertId, leaveEdit, notify, recordHistory, revealRow]);
 
   const handleEditRow = useCallback((rowId: string) => {
     const row = docRef.current.rows.find((r) => r.id === rowId);
@@ -534,6 +599,14 @@ export function App() {
     composerRef.current?.focus();
   }, [stopPlay]);
 
+  const handleShowSteps = useCallback(() => {
+    const line = rows.filter((row, k) => row.kind === 'expr' && canUnfold(row.text, results[k], names.vars)).at(-1);
+    if (!line) return notify('No line here has steps to show. Try (2 + 3) * 4.');
+    if (placement === null) setViewMode('both');
+    if (!line.open) handleUpdateRow(line.id, { open: true });
+    revealRow(line.id);
+  }, [handleUpdateRow, names, notify, placement, results, revealRow, rows]);
+
   const handleMove = useCallback((rowId: string, targetId: string, after: boolean) => {
     const rows = docRef.current.rows;
     const from = rows.findIndex((row) => row.id === rowId);
@@ -561,13 +634,22 @@ export function App() {
     changeRows('Cleared sheet', () => [makeExprRow('', 0)], { actionOnly: true });
   }, [changeRows, leaveEdit]);
 
+  /** Takes the example's lines out for `put` in their place. A new line half typed stays, and an edit of a line doesn't. */
+  const replaceExample = useCallback((label: string, put: (kept: DocRow[]) => DocRow[]) => {
+    if (editingId) leaveEdit();
+    setInsertId(null);
+    setSelectedId(null);
+    changeRows(label, (now) => put(withoutExample(now, answersRef.current.results, { lineNames: docRef.current.settings.lineNames })));
+  }, [changeRows, editingId, leaveEdit]);
+
   const handleClearExample = useCallback(() => {
-    leaveEdit();
-    changeRows(EXAMPLE_CLEARED, (now) => {
-      const kept = now.filter((r) => !isExampleRow(r));
-      return kept.length ? kept : [makeExprRow('', 0)];
-    });
-  }, [changeRows, leaveEdit]);
+    replaceExample(EXAMPLE_CLEARED, (kept) => (kept.length ? kept : [makeExprRow('', 0)]));
+  }, [replaceExample]);
+
+  /** From the welcome to a curve, in its place: the person's own lines stay. */
+  const handlePlotExample = useCallback(() => {
+    replaceExample(`Loaded ${CURVE_EXAMPLE.title}`, (kept) => [...exampleRows(curveExample(sheetNames(kept))), ...kept]);
+  }, [replaceExample]);
 
   const handleDuplicateRow = useCallback((rowId: string) => {
     let copyId: string | null = null;
@@ -587,37 +669,82 @@ export function App() {
     }
   }, [changeRows, revealRow]);
 
-  const handleAddTable = useCallback(() => {
-    let tableId: string | null = null;
-    changeRows('Added table', (now) => {
-      const kept = filledRows(now);
-      const table = makeTableRow(kept);
-      tableId = table.id;
-      return [...kept, table];
-    });
-    if (tableId) revealRow(tableId);
-  }, [changeRows, revealRow]);
+  const appendTable = useCallback((source?: string | TableColumn[]) => {
+    const kept = filledRows(docRef.current.rows);
+    const data = typeof source === 'string' ? importTable(source, kept, results) : source && { columns: source };
+    if (data && 'message' in data) return notify(data.message);
+    const table = makeTableRow(kept, data?.columns);
+    if (changeRows(data ? 'Imported data table' : 'Added table', () => [...kept, table])) revealRow(table.id);
+  }, [changeRows, notify, results, revealRow]);
+  const handleAddTable = useCallback(() => appendTable(), [appendTable]);
+
+  const handleImportTable = async (file: File) => {
+    if (file.size > TABLE_FILE_LIMIT) return notify(TABLE_FILE_TOO_LARGE);
+    const target = docRef.current.rows;
+    try {
+      const text = await file.text();
+      if (target !== docRef.current.rows) return notify('The sheet changed. Choose the file again.');
+      appendTable(text);
+    } catch {
+      notify('Could not read that file. Choose a UTF-8 CSV or TSV file.');
+    }
+  };
+
+  const openSpatial = useCallback((id?: string) => {
+    setSpatialId(id);
+    setOverlay('spatial');
+  }, []);
+  const addPlotExample = (text: string) => {
+    const kept = filledRows(docRef.current.rows);
+    const line = makeExprRow(text, nextColor(kept));
+    setOverlay('none');
+    if (changeRows('Added 3D plot', () => [...kept, line])) {
+      revealRow(line.id);
+      recordHistory(line.id);
+    }
+  };
+
+  const handleFit = useCallback((rowId: string, model: FitModel) => {
+    const rows = docRef.current.rows;
+    const i = rows.findIndex((r) => r.id === rowId);
+    const table = rows[i];
+    if (table?.kind !== 'table') return;
+    const fit = tableFit(rows, table.columns, model, results);
+    if ('message' in fit) return notify(fit.message);
+    const line = makeExprRow(fit.text, nextColor(rows));
+    if (changeRows('Added regression', () => insertBefore(rows, line, rows[i + 1]?.id))) {
+      revealRow(line.id);
+      recordHistory(line.id);
+    }
+  }, [changeRows, notify, recordHistory, results, revealRow]);
 
   // ---- Sliders, Play and figures -------------------------------------------------------------------------------------
 
   /**
-   * Writes a slider's line from a drag or from Play. Every frame of one drag goes into a single undo step: a new step
-   * starts only when another change, or the end of the drag, has come between.
+   * Writes a line from a drag of its slider or of a number in it, or from Play. Every frame of one drag goes into a
+   * single undo step: a new step starts only when another change, or the end of the drag, has come between.
    */
-  const slide = useCallback((edits: readonly LineEdit[]) => {
+  const slide = useCallback((edits: readonly LineEdit[], label = 'Moved slider') => {
     const before = docRef.current;
     const after = withLineEdits(before, edits);
     if (after === before) return;
     applyDoc(after);
     const lines = edits.map((e) => e.rowId).join(' ');
     const open = slideRef.current;
+    // Play sweeps for as long as it likes, so it has no start to measure from.
+    if (!playMetaRef.current) {
+      window.clearTimeout(deltaTimer.current);
+      const { rows: were, results: read } = answersRef.current;
+      // The last drag's changes stay up for a moment after it. A new drag of the same line measures from its own start.
+      setDragFrom((from) => (from?.lines === lines && open?.lines === lines ? from : { lines, answers: lineNumbers(were, read) }));
+    }
     if (open && open.lines === lines && undoRef.current.top() === open.step) {
       open.after = after;
       return;
     }
     const entry = { lines, before, after, step: undefined as unknown as Step };
     entry.step = undoRef.current.push({
-      label: 'Moved slider',
+      label,
       quiet: true,
       undo: () => { stopPlay(); applyDoc(withParts(docRef.current, entry.after, entry.before)); },
       redo: () => { stopPlay(); applyDoc(withParts(docRef.current, entry.before, entry.after)); },
@@ -625,21 +752,70 @@ export function App() {
     slideRef.current = entry;
   }, [applyDoc, stopPlay]);
 
-  // Lifting the finger ends a drag, so the next drag of the same slider is its own undo step. Play ends in stopPlay.
-  useEffect(() => {
-    const endDrag = () => { if (!playMetaRef.current) slideRef.current = null; };
-    window.addEventListener('pointerup', endDrag);
-    window.addEventListener('pointercancel', endDrag);
-    return () => {
-      window.removeEventListener('pointerup', endDrag);
-      window.removeEventListener('pointercancel', endDrag);
-    };
+  /** Ends a drag, so the next one is its own undo step. One that came back to where it began leaves nothing to undo. */
+  const endSlide = useCallback(() => {
+    const open = slideRef.current;
+    slideRef.current = null;
+    const text = (doc: WebDoc, id: string) => { const row = doc.rows.find((r) => r.id === id); return row?.kind === 'expr' ? row.text : undefined; };
+    if (open && undoRef.current.top() === open.step && open.lines.split(' ').every((id) => text(open.before, id) === text(open.after, id))) undoRef.current.cancel(open.step);
   }, []);
+
+  // Lifting the finger ends a drag. Play ends in stopPlay.
+  useEffect(() => {
+    const linger = (e?: Event) => {
+      // Shift or Alt let go in the middle of a drag only changes its pace.
+      if (e instanceof KeyboardEvent && /^(Shift|Alt|Control|Meta)$/.test(e.key)) return;
+      window.clearTimeout(deltaTimer.current);
+      // Nothing on the page marks the moment the changes have been read, so they stay for the time the phone app gives them.
+      deltaTimer.current = window.setTimeout(() => setDragFrom(null), DELTA_LINGER_MS);
+    };
+    const endDrag = () => {
+      if (playMetaRef.current) return;
+      endSlide();
+      linger();
+    };
+    // The browser cancels a touch's pointer when it takes the finger for scrolling, which the glass slider then follows.
+    const cancelled = (e: PointerEvent) => { if (e.pointerType !== 'touch') endDrag(); };
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', cancelled);
+    window.addEventListener('touchend', endDrag);
+    window.addEventListener('touchcancel', endDrag);
+    window.addEventListener('keyup', linger);
+    return () => {
+      window.clearTimeout(deltaTimer.current);
+      window.removeEventListener('keyup', linger);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', cancelled);
+      window.removeEventListener('touchend', endDrag);
+      window.removeEventListener('touchcancel', endDrag);
+    };
+  }, [endSlide]);
+
+  const slideTo = useCallback((rowId: string, name: string, value: number, digits: number) => {
+    const row = docRef.current.rows.find((r) => r.id === rowId);
+    if (row?.kind === 'expr') slide([{ rowId, text: sliderLine(row.text, name, value, digits) }]);
+  }, [slide]);
 
   const handleSliderDrag = useCallback((rowId: string, name: string, value: number) => {
     if (playMetaRef.current) stopPlay();
-    slide([{ rowId, text: sliderLine(name, value, 6) }]);
+    slideTo(rowId, name, value, 6);
+  }, [slideTo, stopPlay]);
+
+  const handleNumberDrag = useCallback((rowId: string, text: string) => {
+    if (playMetaRef.current) stopPlay();
+    slide([{ rowId, text }], 'Changed number');
   }, [slide, stopPlay]);
+  /** A drag of a number is its own step, whatever Play or a slider's keys have left open. */
+  const handleNumberDragStart = useCallback(() => {
+    if (playMetaRef.current) stopPlay();
+    endSlide();
+  }, [endSlide, stopPlay]);
+  const handleNumberDragCancel = useCallback(() => {
+    const open = slideRef.current;
+    slideRef.current = null;
+    setDragFrom(null);
+    if (open) undoRef.current.cancel(open.step);
+  }, []);
 
   /** A point dragged on the graph writes the two sliders it is built from, as one step for the whole drag. */
   const handlePointDrag = useCallback((edits: readonly LineEdit[]) => {
@@ -655,6 +831,8 @@ export function App() {
     const slider = results[rows.findIndex((r) => r.id === rowId)]?.slider;
     if (!slider) return;
     stopPlay();
+    window.clearTimeout(deltaTimer.current);
+    setDragFrom(null);
     playMetaRef.current = { range, dir: 1, value: slider.value, name: slider.name };
     setPlayingRowId(rowId);
   }, [playingRowId, results, rows, stopPlay]);
@@ -673,7 +851,7 @@ export function App() {
       const next = stepSliderAnimation(meta.value, meta.range, meta.dir, dt, pace);
       meta.value = next.position;
       meta.dir = next.dir;
-      slide([{ rowId: playingRowId, text: sliderLine(meta.name, next.value, 5) }]);
+      slideTo(playingRowId, meta.name, next.value, 5);
       // The sweep is drawn frame by frame for as long as Play is on; pause, an edit, a drag or a hidden tab ends it.
       frame = requestAnimationFrame(tick);
     };
@@ -685,7 +863,7 @@ export function App() {
       cancelAnimationFrame(frame);
       document.removeEventListener('visibilitychange', onHidden);
     };
-  }, [appearance.motion, playSpeed, playingRowId, slide, stopPlay]);
+  }, [appearance.motion, playSpeed, playingRowId, slideTo, stopPlay]);
 
   /** A figure's handle moved. The lines follow at once; `commit` (the release) makes the whole drag one undo step. */
   const handleApplyFigureEdits = useCallback((ownId: string, edits: readonly FigureEdit[], commit: boolean) => {
@@ -732,9 +910,8 @@ export function App() {
     if (latest) openDoc(`Opened “${latest.name}”`, latest.name, (now) => ({ ...latest.doc, ui: withSheetView(now.ui, latest.doc.ui) }));
   }, [openDoc]);
 
-  const handleLoadStarter = useCallback((starter: Starter) => {
-    const starterDocRows: DocRow[] = starterRows(starter).map((s, i) => ({ ...makeExprRow(s.text, i), ...(s.dist ? { dist: s.dist } : {}) }));
-    openDoc(`Loaded ${starter.title}`, null, (now) => ({ ...now, rows: starterDocRows }));
+  const handleLoadStarter = useCallback((starter: Example) => {
+    openDoc(`Loaded ${starter.title}`, null, (now) => ({ ...now, rows: exampleRows(starter) }));
   }, [openDoc]);
 
   const handleSaveSheet = useCallback((name: string, replace: boolean) => withStorageLock(STORAGE_KEYS.sessions, () => {
@@ -835,9 +1012,9 @@ export function App() {
   }, [notify]);
 
   const handleImportJson = useCallback((file: File) => {
-    const unreadable = () => notify('Could not read that JSON file');
+    const unreadable = () => notify('Not a Slopculator sheet. Choose a JSON export from Slopculator.');
     if (file.size > MAX_IMPORT_BYTES) {
-      notify('That file is too large to be a sheet');
+      notify('Choose a sheet file under 5 MB.');
       return;
     }
     file.text().then((raw) => {
@@ -856,13 +1033,13 @@ export function App() {
       notify('Nothing on the sheet to copy');
       return;
     }
-    void copyText(text).then((ok) => notify(ok ? 'Copied sheet as text' : 'Clipboard unavailable'));
+    void copyText(text).then((ok) => notify(ok ? 'Copied sheet as text' : 'Clipboard blocked. Select and copy manually.'));
   }, [doc.rows, results, doc.display, notify]);
 
   const handleCopyLink = useCallback(() => {
     const link = expressionLink(rows, HOME_URL ? location.origin + location.pathname : undefined);
     if ('message' in link) return notify(link.message);
-    void copyText(link.url).then((ok) => notify(ok ? 'Copied expression link' : 'Clipboard unavailable'));
+    void copyText(link.url).then((ok) => notify(ok ? 'Copied share link' : 'Clipboard blocked. Select and copy manually.'));
   }, [rows, notify]);
 
   const insertInComposer = useCallback((text: string) => {
@@ -912,7 +1089,7 @@ export function App() {
       const query = readLinkQueries(location.hash);
       if (!query) return;
       window.history.replaceState(window.history.state, '', location.pathname + location.search);
-      if (query.oversized) return notify('That link is too large to add to the sheet');
+      if (query.oversized) return notify('Link is too large to open. Use Export JSON to share big sheets.');
       const { lines, dropped, clashes } = linkLines(query.lines, sheetProtectedNames(docRef.current.rows, docRef.current.settings.lineNames));
       const room = MAX_SHEET_ROWS - filledRows(docRef.current.rows).length;
       const added = lines.slice(0, room);
@@ -933,7 +1110,6 @@ export function App() {
     return () => window.removeEventListener('hashchange', addFromLink);
   }, [changeRows, notify]);
 
-  const hasDraft = draft.trim() !== '' || editingId !== null;
   // Refresh shared lists even when this tab is busy editing a sheet of its own.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -945,33 +1121,11 @@ export function App() {
       if (e.key === STORAGE_KEYS.sessions || e.key === null) setSavedSheets(loadSavedSheets());
       if (e.key === STORAGE_KEYS.history || e.key === null) setHistory(loadHistoryEntries());
       if (e.key === STORAGE_KEYS.recentFunctions || e.key === null) setRecentFns(loadRecentFunctions());
-      const fromStorage = docRef.current === adoptedRef.current?.doc && sheetNameRef.current === adoptedRef.current.name;
-      const atStartup = docRef.current === initial.doc && sheetNameRef.current === initial.sheetName;
-      const pendingLocalEdit = autosave.pending() && !fromStorage && !atStartup;
-      if (e.key !== STORAGE_KEYS.document || !e.newValue || pendingLocalEdit || hasDraft || overlay !== 'none') return;
-      const theirs = parseWebSheet(e.newValue);
-      if (!theirs) return;
-      const name = theirs.name === undefined ? loadCurrentSheetName() : theirs.name;
-      const currentName = sheetNameRef.current;
-      if (currentName && name !== currentName) {
-        // Follow a rename of the open sheet. Keep different named sheets open independently.
-        const currentRows = JSON.stringify(docRef.current.rows);
-        if (!name || currentRows !== JSON.stringify(theirs.doc.rows)
-          || loadSavedSheets().some((sheet) => sheet.name === currentName)) return;
-      }
-      stopPlay();
-      leaveEdit();
-      // The undo steps belong to the sheet that was just replaced.
-      undoRef.current.clear();
-      adoptedRef.current = { doc: theirs.doc, name };
-      storedAsNamedRef.current = theirs.doc;
-      sheetNameRef.current = name;
-      setSheetName(name);
-      applyDoc(theirs.doc);
+      if (e.key === STORAGE_KEYS.document && e.newValue) followTab(e.newValue);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [applyDoc, autosave, hasDraft, initial, leaveEdit, overlay, stopPlay]);
+  }, [followTab]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1035,15 +1189,21 @@ export function App() {
     onUpdateRow: handleUpdateRow,
     onApplyFigureEdits: handleApplyFigureEdits,
     onSliderDrag: handleSliderDrag,
+    onNumberDrag: handleNumberDrag,
+    onNumberDragStart: handleNumberDragStart,
+    onNumberDragEnd: endSlide,
+    onNumberDragCancel: handleNumberDragCancel,
     onTogglePlay: handleTogglePlay,
     onCycleSpeed: () => setPlaySpeed(nextSpeed),
     onDuplicate: handleDuplicateRow,
     onInsertAbove: handleInsertAbove,
+    onSpatial: openSpatial,
+    onFit: handleFit,
     onMove: handleMove,
     onDelete: handleDeleteRow,
     onHover: setHoverRowId,
     onToast: (message) => notify(message),
-  }), [handleApplyFigureEdits, handleDeleteRow, handleDuplicateRow, handleEditRow, handleSliderDrag, handleTogglePlay, handleUpdateExpr, handleUpdateRow, notify]);
+  }), [handleApplyFigureEdits, handleDeleteRow, handleDuplicateRow, handleEditRow, handleFit, handleNumberDrag, handleNumberDragCancel, handleNumberDragStart, endSlide, handleSliderDrag, handleTogglePlay, handleUpdateExpr, handleUpdateRow, notify, openSpatial]);
 
   /** On a phone a tap picks a line; Edit in its bar opens it, and deleting it lets go of it. */
   const phoneRowActions = useMemo<RowActions>(() => ({
@@ -1072,7 +1232,7 @@ export function App() {
     const card = p.hc ? null : glassCard(p);
     const deckTint = phoneTabIdx === null ? p.accent2 : tabColorFor(p, phoneTabIdx);
     const deckPartner = analogousTint(deckTint, p.dark);
-    const [airA1, airA2] = p.dark ? (isBlackSurface(p) ? ['17%', '10%'] : ['22%', '14%']) : ['16%', '11%'];
+    const [airNear, airFar] = airStrength(p);
     return {
       '--ph-bg': p.bg,
       '--ph-surface': p.surfaceHigh,
@@ -1086,8 +1246,8 @@ export function App() {
       '--ph-on-accent': p.onAccent,
       '--ph-deck-tint': deckTint,
       '--ph-deck-partner': deckPartner,
-      '--ph-air-a1': airA1,
-      '--ph-air-a2': airA2,
+      '--ph-air-a1': `${airNear * 100}%`,
+      '--ph-air-a2': `${airFar * 100}%`,
       '--ph-error': p.error,
       '--ph-key-bed': p.keyBed,
       '--ph-key-num': p.caps.num.cap,
@@ -1160,6 +1320,7 @@ export function App() {
       editingId={editingId}
       playingRowId={playingRowId}
       playSpeed={playSpeed}
+      deltas={deltas}
       hasExample={hasExampleRows}
       revealId={reveal?.id ?? null}
       revealRef={revealRef}
@@ -1169,6 +1330,7 @@ export function App() {
       graphAfterId={graphAfterId}
       actions={placement === 'phone' ? phoneRowActions : rowActions}
       onClearExample={handleClearExample}
+      onPlotExample={handlePlotExample}
       onLoadStarter={handleLoadStarter}
     />
   );
@@ -1185,7 +1347,7 @@ export function App() {
       editingId={editingId}
       inserting={insertId !== null}
       placeholder={insertId ? 'Insert line above' : composerPlaceholder(rows)}
-      previewResult={previewResult}
+      previewResult={entering?.result}
       display={doc.display}
       names={names}
       candidates={candidates}
@@ -1200,16 +1362,24 @@ export function App() {
       onToggleKeypad={toggleKeypad}
       onClearAll={handleClearAll}
       onAddTable={handleAddTable}
+      onPasteTable={appendTable}
       onEditPrev={handleEditLast}
     />
   );
 
+  const graphMenu = [
+    { label: 'Copy Graph as PNG', onSelect: () => graphRef.current?.copyPng() },
+    { label: 'Download Graph as PNG', onSelect: () => graphRef.current?.downloadPng() },
+  ];
   /** What can be done with the sheet: the wide window's menu, and File on a phone (which has no undo buttons of its own). */
   const sheetMenu: React.ComponentProps<typeof Menu>['items'] = [
               { label: 'Sheets & Examples…', icon: <FileText className="size-3.5" />, onSelect: () => showOverlay('sheets'), shortcut: shortcuts.sheets.keys },
               { label: 'Save Sheet…', onSelect: () => showOverlay('save'), shortcut: shortcuts.save.keys },
               { label: 'New Sheet', onSelect: handleNewSheet, shortcut: shortcuts.newSheet.keys },
               { label: 'Add Data Table', icon: <Table2 className="size-3.5" />, onSelect: handleAddTable },
+              { label: 'Paste Table', onSelect: () => showOverlay('paste') },
+              { label: 'Import CSV or TSV…', onSelect: () => dataInputRef.current?.click() },
+              { label: '3D Graph…', onSelect: () => openSpatial() },
               'separator',
               ...(isPhone ? [
                 { label: 'Undo', icon: <Undo2 className="size-3.5" />, disabled: !undoRef.current.canUndo, onSelect: handleUndo, shortcut: shortcuts.undo.keys },
@@ -1217,29 +1387,39 @@ export function App() {
                 'separator' as const,
               ] : []),
               {
-                label: appearance.isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+                label: appearance.isDark ? 'Light Mode' : 'Dark Mode',
                 icon: appearance.isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />,
                 onSelect: () => updateUI({ mode: appearance.isDark ? 'light' : 'dark' }),
               },
               { label: 'History', icon: <Clock className="size-3.5" />, onSelect: () => showOverlay('history'), shortcut: shortcuts.history.keys },
               'separator',
               { label: 'Copy Sheet as Text', onSelect: handleCopySheet },
-              { label: 'Copy Expression Link', onSelect: handleCopyLink },
+              { label: 'Copy Share Link', onSelect: handleCopyLink },
               // A wide window has these beside the graph; a phone's graph has room for Fit and Reset only.
-              ...(isPhone && hasGraphItems ? [
-                { label: 'Copy Graph as PNG', onSelect: () => graphRef.current?.copyPng() },
-                { label: 'Download Graph as PNG', onSelect: () => graphRef.current?.downloadPng() },
-              ] : []),
+              ...(isPhone && hasGraphItems ? graphMenu : []),
               { label: 'Export JSON', onSelect: handleExportJson, shortcut: shortcuts.json.keys },
               { label: 'Import JSON…', onSelect: () => fileInputRef.current?.click() },
               { label: 'Print / Save as PDF…', onSelect: () => window.print(), shortcut: shortcuts.print.keys },
               'separator',
               { label: 'Keyboard Shortcuts', onSelect: () => showOverlay('shortcuts') },
               { label: 'Privacy', onSelect: () => showOverlay('privacy') },
-              ...(HOME_URL ? [{ label: 'Slopculator home', icon: <Home className="size-3.5" />, onSelect: () => location.assign(HOME_URL) }] : []),
+              ...(HOME_URL ? [{ label: 'Back to Website', icon: <Home className="size-3.5" />, onSelect: () => location.assign(HOME_URL) }] : []),
               'separator',
               { label: 'Clear Sheet', icon: <Trash2 className="size-3.5" />, destructive: true, onSelect: handleClearAll, shortcut: shortcuts.clear.keys },
   ];
+  /** The same for Find, with what the wide window keeps on buttons. */
+  const offered: typeof sheetMenu = [
+    ...sheetMenu,
+    ...(isPhone ? [] : [
+      { label: 'Undo', disabled: !undoRef.current.canUndo, onSelect: handleUndo, shortcut: shortcuts.undo.keys },
+      { label: 'Redo', disabled: !undoRef.current.canRedo, onSelect: handleRedo, shortcut: shortcuts.redo.keys },
+      { label: 'Keypad', disabled: placement === null, onSelect: toggleKeypad, shortcut: shortcuts.keypad.keys },
+      ...(showGraph && hasGraphItems ? graphMenu : []),
+    ]),
+    { label: 'Show Steps', onSelect: handleShowSteps },
+    { label: 'Modes & Appearance', onSelect: () => showOverlay('modes') },
+  ];
+  const commands = offered.filter((item): item is Command => item !== 'separator' && !item.disabled);
 
   const saveDialog = (
     <SaveSheetDialog
@@ -1247,7 +1427,8 @@ export function App() {
       initialName={renameFrom ?? sheetName ?? ''}
       renaming={renameFrom !== null}
       otherNames={savedSheets.map((s) => s.name).filter((name) => name !== (renameFrom ?? sheetName))}
-      onClose={(saved) => setOverlay(saveFromSheets.current && !saved ? 'sheets' : 'none')}
+      // A save ends a moment after the new name shows, and by then Sheets or another dialog may be the one open.
+      onClose={(saved) => setOverlay((now) => (now !== 'save' ? now : saveFromSheets.current && !saved ? 'sheets' : 'none'))}
       onSave={handleSaveSheet}
     />
   );
@@ -1256,43 +1437,46 @@ export function App() {
   const undoNotice = notice?.step && undoRef.current.top() === notice.step ? handleUndo : undefined;
 
   return (
-    <div className={cn('app-shell relative flex h-dvh w-full flex-col overflow-hidden', !showGraph && 'dot-grid')}>
+    <Glass dark={appearance.isDark} solid={solid} motionFull={headerSlide === 'glass'}>
+    <div className="app-shell relative flex h-dvh w-full flex-col overflow-clip" style={isPhone ? undefined : phoneVars}>
+      {!isPhone && !showGraph && <div className="ph-air" aria-hidden="true" />}
       {!isPhone && <header className="pointer-events-none absolute inset-x-3 top-2.5 z-20 flex items-center justify-between gap-2 sm:inset-x-4 sm:top-3">
-        <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
-          <Button
+        <LiquidCluster className="pointer-events-auto flex min-w-0 items-center gap-1.5">
+          <GlassPill
             ref={sheetButtonRef}
-            size="md"
             aria-keyshortcuts={shortcutAria(shortcuts.sheets.keys)}
             title={sheetName ?? 'Untitled Sheet'}
             onClick={() => showOverlay('sheets')}
-            className="surface-glass min-w-0 shrink gap-2 px-2.5 [&_svg]:shrink-0"
+            className="inline-flex h-8 min-w-0 shrink items-center justify-center gap-2 rounded-full px-2.5 text-[13px] font-medium text-[var(--foreground)] cursor-pointer select-none outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] [&_svg]:shrink-0"
           >
             <BrandMark size={20} />
             <span className="max-w-[160px] truncate font-semibold tracking-[-0.015em]">{sheetName ?? 'Untitled Sheet'}</span>
             <ChevronDown className="size-3.5 text-[var(--muted-foreground)]" />
-          </Button>
+          </GlassPill>
 
-          <div className="surface-glass inline-flex shrink-0 items-center gap-0.5 rounded-lg p-0.5">
+          <GlassGroup>
             <Button variant="ghost" size="icon-sm" aria-label="Undo" shortcut={shortcuts.undo.keys} disabled={!canUndo} onClick={handleUndo}>
               <Undo2 className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Redo" shortcut={shortcuts.redo.keys} disabled={!canRedo} onClick={handleRedo}>
               <Redo2 className="size-3.5" />
             </Button>
-          </div>
-        </div>
+          </GlassGroup>
+        </LiquidCluster>
 
         <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
           <Segmented
             aria-label="Angle unit"
+            slide={headerSlide}
             items={[{ value: 'deg', label: 'Deg' }, { value: 'rad', label: 'Rad' }]}
             value={doc.settings.deg ? 'deg' : 'rad'}
             onValueChange={(v) => updateSettings({ deg: v === 'deg' })}
-            className="surface-glass"
+            className="glass"
           />
 
           <Segmented
             aria-label="Layout"
+            slide={headerSlide}
             items={[
               { value: 'sheet', label: 'Sheet' },
               { value: 'both', label: 'Both' },
@@ -1300,19 +1484,21 @@ export function App() {
             ]}
             value={desktopLayoutValue}
             onValueChange={(v) => setViewMode(v as WorkspaceView)}
-            className="surface-glass"
+            className="glass"
           />
 
-          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
-            <Button variant="ghost" size="icon-sm" aria-label="Find" shortcut={shortcuts.find.keys} aria-keyshortcuts={FIND_SHORTCUTS} onClick={() => showOverlay('find')}>
-              <Search className="size-3.5" />
-            </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="Modes" title="Modes & Appearance" onClick={() => showOverlay('modes')}>
-              <SlidersHorizontal className="size-3.5" />
-            </Button>
-          </div>
+          <LiquidCluster className="flex shrink-0 items-center gap-1.5">
+            <GlassGroup>
+              <Button variant="ghost" size="icon-sm" aria-label="Find" shortcut={shortcuts.find.keys} aria-keyshortcuts={FIND_SHORTCUTS} onClick={() => showOverlay('find')}>
+                <Search className="size-3.5" />
+              </Button>
+              <Button variant="ghost" size="icon-sm" aria-label="Modes" title="Modes & Appearance" onClick={() => showOverlay('modes')}>
+                <SlidersHorizontal className="size-3.5" />
+              </Button>
+            </GlassGroup>
 
-          <Menu aria-label="Sheet actions" items={sheetMenu} triggerRef={fileMenuRef} />
+            <Menu aria-label="Sheet actions" items={sheetMenu} triggerRef={fileMenuRef} />
+          </LiquidCluster>
         </div>
       </header>}
 
@@ -1341,20 +1527,20 @@ export function App() {
             <div className="contents" inert={graphOpen} aria-hidden={graphOpen || undefined}>
               <div className="ph-air" aria-hidden="true" />
               <header className="ph-header">
-                <button ref={sheetButtonRef} type="button" className="ph-glass ph-round" aria-label="Sheets" aria-keyshortcuts={shortcutAria(shortcuts.sheets.keys)} onClick={() => showOverlay('sheets')}>
+                <GlassPill ref={sheetButtonRef} className="ph-glass ph-round" aria-label="Sheets" aria-keyshortcuts={shortcutAria(shortcuts.sheets.keys)} onClick={() => showOverlay('sheets')}>
                   <BrandMark size={20} />
-                </button>
+                </GlassPill>
                 <Segmented
                   aria-label="Angle unit"
-                  className="ph-glass ph-angle"
+                  slide={headerSlide}
+                  className="glass ph-glass ph-angle"
                   itemClassName="ph-seg"
                   items={[{ value: 'deg', label: 'Deg' }, { value: 'rad', label: 'Rad' }]}
                   value={doc.settings.deg ? 'deg' : 'rad'}
                   onValueChange={(value) => updateSettings({ deg: value === 'deg' })}
                 />
-                <button type="button" className="ph-glass ph-word" aria-label="Modes" onClick={() => showOverlay('modes')}>Modes</button>
-                <button
-                  type="button"
+                <GlassPill className="ph-glass ph-word" aria-label="Modes" onClick={() => showOverlay('modes')}>Modes</GlassPill>
+                <GlassPill
                   className={cn('ph-glass', findAsWord ? 'ph-word' : 'ph-round')}
                   aria-label="Find"
                   title={`Find (${shortcutLabel(shortcuts.find.keys)})`}
@@ -1362,11 +1548,11 @@ export function App() {
                   onClick={() => showOverlay('find')}
                 >
                   {findAsWord ? 'Find' : <Search className="size-4" />}
-                </button>
-                <Menu aria-label="File, sheet actions" trigger="File" triggerClassName="ph-glass ph-word" items={sheetMenu} triggerRef={fileMenuRef} />
-                <button type="button" className="ph-glass ph-round" aria-label="History" aria-keyshortcuts={shortcutAria(shortcuts.history.keys)} onClick={() => showOverlay('history')}>
+                </GlassPill>
+                <Menu aria-label="File, sheet actions" trigger="File" triggerClassName="glass ph-glass ph-word" items={sheetMenu} triggerRef={fileMenuRef} />
+                <GlassPill className="ph-glass ph-round" aria-label="History" aria-keyshortcuts={shortcutAria(shortcuts.history.keys)} onClick={() => showOverlay('history')}>
                   <Clock className="size-4" />
-                </button>
+                </GlassPill>
               </header>
               <div className="ph-canvas" onFocus={(e) => {
                 if (e.target instanceof HTMLInputElement && e.target.type === 'text') {
@@ -1390,7 +1576,7 @@ export function App() {
                   closePhoneGraph();
                 } else wrapDialogTab(e);
               }}>
-                <button type="button" ref={focusOpenedGraph} className="ph-glass ph-word ph-done" onClick={closePhoneGraph}>Done</button>
+                <GlassPill ref={focusOpenedGraph} className="ph-glass ph-word ph-done" onClick={closePhoneGraph}>Done</GlassPill>
                 <GraphPane ref={graphRef} {...graphProps} showQuickSliders={false} coverBottomPx={16} />
               </div>
             )}
@@ -1400,18 +1586,18 @@ export function App() {
         {placement === 'floating' && (
           <aside
             aria-label="Calculator sheet"
-            className="print-sheet pointer-events-none absolute top-[44px] bottom-4 left-4 z-10 flex w-[var(--split-sheet-width)] flex-col justify-between gap-3"
+            className="print-sheet pointer-events-none absolute top-[44px] bottom-4 left-0 z-10 flex w-[calc(var(--split-sheet-width)+32px)] flex-col justify-between gap-3"
             style={{ '--split-sheet-width': `${floatingSheetWidth}px` } as React.CSSProperties}
           >
-            <div className="print-flow scroll-area pointer-events-auto flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pt-5 pr-1 pb-2">{sheet}</div>
-            <div className="contents print-controls">{composer}</div>
+            <div className="print-flow scroll-area pointer-events-auto flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto px-4 pt-5 pb-2">{sheet}</div>
+            <div className="print-controls px-4">{composer}</div>
           </aside>
         )}
 
         {placement === 'centered' && (
           <section aria-label="Calculator sheet" className="print-sheet relative flex h-full flex-col gap-3 pt-12 pb-4">
-            <div className="print-flow scroll-area min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-2">
-              <div className="mx-auto flex max-w-[700px] flex-col gap-2.5">{sheet}</div>
+            <div className="print-flow scroll-area min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-5 pb-2">
+              <div className="mx-auto flex max-w-[700px] flex-col gap-3">{sheet}</div>
             </div>
             <div className="print-controls relative z-10 shrink-0 px-4">{composer}</div>
           </section>
@@ -1420,9 +1606,21 @@ export function App() {
 
       {!isPhone && notice && overlay !== 'sheets' && <Toast toast={{ id: notice.id, message: notice.message, onUndo: undoNotice }} onDismiss={dismissNotice} />}
 
+      <div role="status" id={PICKED_NUMBER_ID} className="sr-only" />
       <div role="status" className="sr-only">{committedError && <span key={reveal?.ask}>{friendlyError(committedError)}</span>}</div>
       <ToastAnnouncement toast={overlay === 'sheets' ? null : notice} />
 
+      <input
+        ref={dataInputRef}
+        type="file"
+        accept=".csv,.tsv,text/csv,text/tab-separated-values"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleImportTable(file);
+          e.target.value = '';
+        }}
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -1438,6 +1636,8 @@ export function App() {
       <FindModal
         open={overlay === 'find'}
         recentFunctions={recentFns}
+        commands={commands}
+        onCommand={(command) => command.onSelect?.()}
         onOpenChange={(open) => setOverlay(open ? 'find' : 'none')}
         onInsertFunction={handleInsertFunction}
         onLoadStarter={handleLoadStarter}
@@ -1460,9 +1660,9 @@ export function App() {
         onInsert={insertInComposer}
         finalFocus={returnAfterInsert}
         onDelete={(entry) => void withStorageLock(STORAGE_KEYS.history, () => setHistory(deleteHistoryEntry(entry)))
-          .catch(() => notify("History couldn't be updated."))}
+          .catch(() => notify('Could not update history. Browser storage may be full or off.'))}
         onClearAll={() => void withStorageLock(STORAGE_KEYS.history, () => setHistory(clearHistoryEntries()))
-          .catch(() => notify("History couldn't be updated."))}
+          .catch(() => notify('Could not update history. Browser storage may be full or off.'))}
       />
       {!saveFromSheets.current && saveDialog}
       <SheetsModal
@@ -1485,8 +1685,13 @@ export function App() {
         announcement={notice}
         notice={overlay === 'sheets' && notice ? <Toast toast={{ id: notice.id, message: notice.message, onUndo: undoNotice }} onDismiss={dismissNotice} inline /> : undefined}
       />
+      {overlay === 'paste' && <PasteTableModal rows={rows} results={results} finalFocus={fileMenuRef}
+        close={() => setOverlay('none')} add={(columns) => { setOverlay('none'); appendTable(columns); }} />}
+      {overlay === 'spatial' && <SpatialModal rows={rows} results={results} settings={doc.settings} palette={phonePalette} initialId={spatialId}
+        close={() => setOverlay('none')} add={addPlotExample} finalFocus={fileMenuRef} />}
       <PrivacyModal open={overlay === 'privacy'} onOpenChange={(open) => setOverlay(open ? 'privacy' : 'none')} finalFocus={fileMenuRef} />
       <ShortcutsModal open={overlay === 'shortcuts'} onOpenChange={(open) => setOverlay(open ? 'shortcuts' : 'none')} finalFocus={fileMenuRef} showKeypadShortcut={!isPhone} />
     </div>
+    </Glass>
   );
 }

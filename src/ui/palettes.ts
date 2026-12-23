@@ -194,7 +194,7 @@ const M_LIGHT: Palette = {
   axis: '#71717a',
   hatch: false,
   glow: false,
-  curves: ['#2563eb', '#bf2346', '#08764a', '#7c3aed', '#006f83', '#935600', '#ad2d83', '#18181b'],
+  curves: ['#1d57d3', '#bf2346', '#08764a', '#7c3aed', '#006f83', '#935600', '#ad2d83', '#18181b'],
 };
 
 /** Neutral graphite: the same sheet with the lights off. */

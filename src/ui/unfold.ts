@@ -9,7 +9,7 @@ import { shortError } from './errortext';
 export { shortError };
 import type { Settings } from '../engine/evaluator';
 import { Lru } from '../engine/memo';
-import { inParens, type Node, type Spanned } from '../engine/parser';
+import { inParens, isMixed, type Node, type Spanned } from '../engine/parser';
 import type { Precise } from '../engine/precise';
 import type { Value } from '../engine/values';
 import { formatValue, valueExpression, type DisplayOpts } from '../engine/format';
@@ -113,14 +113,15 @@ function lineShape(text: string): Shape | null {
 }
 
 /**
- * A leaf isn't a step: a name, a number, a slider's input, text, and literal data made of those (−3, 5%, 30°,
+ * A leaf isn't a step: a name, a number (2 1/4 too), a slider's input, text, and literal data made of those (−3, 5%, 30°,
  * {9.6, 10.4}). So is a part with no place in the text (the fraction ½ stands for).
  */
 function isLeaf(n: Node, read: Spanned): boolean {
+  if (isMixed(n)) return true;
   switch (n.k) {
     case 'num': case 'str': case 'id': return true;
     case 'un': return !read.spanOf(n) || isLeaf(n.a, read);
-    case 'post': return !read.spanOf(n) || (n.op !== '!' && (n.a.k === 'num' || (n.a.k === 'un' && n.a.a.k === 'num')));
+    case 'post': return !read.spanOf(n) || (n.op !== '!' && (n.a.k === 'num' || isMixed(n.a) || (n.a.k === 'un' && (n.a.a.k === 'num' || isMixed(n.a.a)))));
     case 'list': case 'point': case 'vec': case 'bracket': return n.items.every((c) => isLeaf(c, read));
     default: return !read.spanOf(n);
   }
@@ -179,7 +180,7 @@ function partsOf(n: Node, isDefined: (name: string) => boolean): Node[] {
   switch (n.k) {
     case 'bin': {
       const f = family(n.op);
-      const flat = (c: Node): Node[] => (f && c.k === 'bin' && family(c.op) === f && !inParens(c) ? [...flat(c.a), ...flat(c.b)] : [c]);
+      const flat = (c: Node): Node[] => (f && c.k === 'bin' && family(c.op) === f && !inParens(c) && !isMixed(c) ? [...flat(c.a), ...flat(c.b)] : [c]);
       return [...flat(n.a), ...flat(n.b)];
     }
     case 'un': case 'post': case 'abs': return [n.a];

@@ -1,5 +1,7 @@
 {
   "timers": {
+    "scripts/e2e.mjs": 1,
+    "src/app/App.tsx": 1,
     "src/app/ComposerDock.tsx": 3,
     "src/app/Toast.tsx": 1,
     "src/app/download.ts": 1,
@@ -7,6 +9,7 @@
     "src/app/hooks.ts": 1
   },
   "raf": {
+    "src/app/glass/handover.ts": 1,
     "src/app/App.tsx": 2,
     "src/app/graph.ts": 6
   },
@@ -15,6 +18,7 @@
     "src/app/Figures.tsx": 3,
     "src/app/Overlays.tsx": 2,
     "src/app/Toast.tsx": 1,
-    "src/app/hooks.ts": 3
+    "src/app/hooks.ts": 3,
+    "src/app/glass/scene.tsx": 1
   }
 }

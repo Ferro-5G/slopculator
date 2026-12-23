@@ -90,11 +90,11 @@ describe('selectedBlockActions', () => {
     expect(acts.map((a) => a.label)).toEqual(['Edit', 'Copy', 'Delete', '⋯']);
     expect(acts[0].primary).toBe(true);
   });
-  it('offers Hide or Show on graph for a curve, and skips Edit on a table', () => {
+  it('offers Hide or Show on graph for a curve, and offers Edit on a table', () => {
     const curve = evalRow('y = sin(x)');
     expect(selectedBlockActions({ id: '0', kind: 'expr', text: 'y = sin(x)', hidden: false }, curve).map((a) => a.label)).toEqual(['Edit', 'Hide', 'Delete', '⋯']);
     expect(selectedBlockActions({ id: '0', kind: 'expr', text: 'y = sin(x)', hidden: true }, curve).map((a) => a.label)).toEqual(['Edit', 'Show', 'Delete', '⋯']);
-    expect(selectedBlockActions({ id: '0', kind: 'table', columns: [] }, undefined).map((a) => a.label)).toEqual(['Delete', '⋯']);
+    expect(selectedBlockActions({ id: '0', kind: 'table', columns: [] }, undefined).map((a) => a.label)).toEqual(['Edit', 'Delete', '⋯']);
   });
 });
 

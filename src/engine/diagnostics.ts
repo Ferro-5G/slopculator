@@ -1,7 +1,8 @@
-import { tokenize, type Token } from './lexer';
+import { tokenize, withoutThousands, type Token } from './lexer';
 import { INFIX_WORDS, PREFIX_FUNCS, TRIG, inParens, isHeading, parseSpanned, type Node, type Spanned } from './parser';
 import { Lru } from './memo';
 import { readError } from './errors';
+import { unitPhrase } from './units';
 
 export interface Span {
   start: number;
@@ -61,7 +62,7 @@ class Line {
     const t = this.toks[i];
     if (!t) return -1;
     let k: number;
-    if (t.type === 'num') k = i + 1;
+    if (t.type === 'num') k = t.mixed ? i + 4 : i + 1;
     else if (t.type === 'ident') k = isOp(this.toks[i + 1], '(') ? this.afterGroup(i + 1) : i + 1;
     else if (t.type === 'op' && OPEN.has(t.value)) k = this.afterGroup(i);
     else return -1;
@@ -153,9 +154,10 @@ function negativePower(l: Line): LineWarning | null {
 function numbersSideBySide(l: Line): LineWarning | null {
   for (let i = 0; i + 1 < l.toks.length; i++) {
     const a = l.toks[i], b = l.toks[i + 1];
-    if (a.type !== 'num' || b.type !== 'num') continue;
+    // 2 1/4 is one number, two and a quarter. In 3 2½ it can't be told apart from the 3, so there's no rewrite to offer.
+    if (a.type !== 'num' || a.mixed || b.type !== 'num' || b.mixed) continue;
     let j = i + 1;
-    while (l.toks[j + 1]?.type === 'num') j++;
+    while (l.toks[j + 1]?.type === 'num' && !l.toks[j + 1].mixed) j++;
     const run = l.toks.slice(i, j + 1).map((t) => t.value);
     const head = l.text.slice(0, a.pos), tail = l.text.slice(l.end(j));
     const joined = head + run.join('') + tail, times = head + run.join(' * ') + tail;
@@ -174,7 +176,7 @@ function numbersSideBySide(l: Line): LineWarning | null {
 
 function divisionRunsOn(l: Line): LineWarning | null {
   for (let i = 1; i < l.toks.length; i++) {
-    if (!isOp(l.toks[i], '/')) continue;
+    if (!isOp(l.toks[i], '/') || l.toks[i - 2]?.mixed) continue;
     // d/dx x^2 is a derivative, not a fraction that runs on.
     const over = l.toks[i - 1], under = l.toks[i + 1];
     if (over.type === 'ident' && over.value === 'd' && under?.type === 'ident' && /^d\p{L}/u.test(under.value)) continue;
@@ -285,7 +287,8 @@ function walk(n: Node, visit: (node: Node) => boolean | void): boolean {
   }
 }
 
-function nodeSpan(sp: Spanned, n: Node, expand = true): [number, number] | null {
+/** A part's place in the line without the spaces after it, with the brackets round it unless expand is false. */
+export function nodeSpan(sp: Spanned, n: Node, expand = true): [number, number] | null {
   const raw = sp.spanOf(n);
   if (!raw) return null;
   let [s, e] = raw;
@@ -490,21 +493,34 @@ export function lineWarnings(text: string, settings: { deg: boolean }): LineWarn
 function findWarnings(text: string, deg: boolean): LineWarning[] {
   const trimmed = text.trim();
   // A LaTeX line is rewritten before it is read, so nothing here knows where on the typed line a token sits.
-  if (!trimmed || isHeading(trimmed) || trimmed.includes('\\')) return [];
-  const toks = tokens(trimmed);
+  // 1/2 cup to mL is a conversion, with nothing under its fraction to ask about.
+  if (!trimmed || isHeading(trimmed) || trimmed.includes('\\') || unitPhrase(trimmed) !== null) return [];
+  let toks = tokens(trimmed);
   if (!toks) return [];
+  // A fix can put part of the line in brackets, where a thousands comma would separate two values: (-1,200)^2 is a
+  // point. So the checks read the line without those commas, and what they find is placed back on it.
+  const bare = toks.some((t) => t.commas) ? withoutThousands(trimmed) : trimmed;
+  if (bare !== trimmed) toks = tokens(bare)!;
   const offset = text.length - text.trimStart().length;
   const lead = text.slice(0, offset);
   const trail = text.slice(offset + trimmed.length);
-  const l = new Line(trimmed, toks);
+  const l = new Line(bare, toks);
+  const typed = (at: number): number => at + offset + (bare === trimmed ? 0 : commasBefore(trimmed, bare, at));
   const found = [numbersSideBySide(l), negativePower(l), fractionalPower(l), stackedPower(l), divisionRunsOn(l), powerRunsOn(l), fractionInASum(l), angleMode(l, deg), functionWithoutBrackets(l)];
   return found.filter((w): w is LineWarning => !!w).map((w) => ({
     ...w,
-    start: w.start + offset,
-    end: w.end + offset,
+    start: typed(w.start),
+    end: w.end ? typed(w.end - 1) + 1 : offset,
     fix: w.fix === undefined ? undefined : lead + w.fix + trail,
     alt: w.alt === undefined ? undefined : lead + w.alt + trail,
   }));
+}
+
+/** How many of the commas left out of `bare` come before its character at `at`. */
+function commasBefore(text: string, bare: string, at: number): number {
+  let i = 0;
+  for (let k = 0; k <= at && i < text.length; k++, i++) while (text[i] === ',' && bare[k] !== ',') i++;
+  return i - 1 - at;
 }
 
 /** The part of the line an error is about. Null when it's about the whole line. */

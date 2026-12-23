@@ -79,13 +79,13 @@ describe('friendlyError', () => {
   });
   it('covers lines that stop early and empty parentheses', () => {
     expect(shown('2 +')).toBe('Unfinished');
-    expect(shown('()')).toBe('Empty ( )');
+    expect(shown('()')).toBe('Put a value inside ( )');
   });
   it('leaves everything else alone', () => {
-    expect(friendlyError('Unexpected ","')).toBe('Unexpected ","');
+    expect(friendlyError('Unexpected ","')).toBe('Remove the comma, or wrap a list in { }');
     expect(friendlyError('Division by zero')).toBe('Division by zero');
     expect(friendlyError('Unknown name "foo". Did you mean floor?')).toBe('Unknown name "foo". Did you mean floor?');
-    expect(friendlyError('Unexpected "x"')).toBe('Unexpected "x"');
+    expect(friendlyError('Unexpected "x"')).toBe('Check the syntax near x');
     expect(friendlyError('')).toBe('');
   });
 });

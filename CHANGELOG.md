@@ -4,6 +4,80 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.7.0-alpha] - 2026-12-24
+
+Drag any number in a line and every answer that depends on it follows. Lines read everyday math the way people write it, every floating panel and control is Liquid Glass, and there's a **3D Graph** viewer and spreadsheet, CSV and TSV import.
+
+### Different on sheets you already have
+
+- `2 1/4` is two and a quarter, so `2 1/4 * 1.5` is 3.375 and `1 3/4 + 2 1/2` is 4.25. They used to multiply the 2 by the fraction. `2 (1/4)`, `2 1/4^2` and `2 1/4x` still multiply.
+- A slider for a positive number starts at 0. `bill = 84.50` used to run from -200 to 200.
+- A line that starts with `×`, `*`, `÷`, `/` or `^` goes on from the last answer, so `/ 4` divides it by 4. `-4` is still minus four.
+
+### Drag any number
+
+- Drag a number in any line and the sheet follows. Each answer that moved says how far, such as `+25.0%`, until a moment after you let go. The whole drag is one undo step, and Esc takes it back.
+- Shift moves it ten times as fast and Alt a tenth. On a phone, tap the line first. From the keyboard, the arrow keys pick a number on a focused line and change it.
+- A number stops at zero, and before a step that would make the line mean something else: the 99 of `1 99/100` goes no higher.
+- Moving a slider or a point shows the same changes.
+
+### Everyday math
+
+- Numbers can have thousands commas: `income = 3,400`. Inside brackets a comma still separates, as in `max(1,200)`.
+- Conversions take feet and inches, pounds and ounces, and hours and minutes, as in `5 ft 11 in to cm`. They also take fractions, as in `3 1/2 ft to in`, and inches written as `in`.
+- With `tip = 18%`, `bill + tip` adds 0.18, not 18%. A note now says so and offers `bill * (1 + tip)`.
+- `5 x 3` draws a graph, because `x` is a variable. A note now says so and offers `5 * 3`.
+- A percent such as `r = 6.5%` has a slider that keeps it a percent.
+- A share link keeps lines that use a built-in function's name for a variable, such as `total = subtotal + tax`. They used to be left out.
+
+### Getting started
+
+- A first visit opens on a bill, a tip, the total and each person's share. Drag the bill or the tip and the rest follows. **Plot a curve** is beside it. Taking the example away leaves any line of it that yours read.
+- **Sheets & Examples** and **Find** have new examples: a split bill, a loan payment, and a discount with tax. An empty sheet offers the first two.
+- **Find** runs commands too: try "print", "share", "dark", "table" or "steps". It also knows "tip", "split", "discount" and "cups".
+
+### Liquid Glass and interface
+
+- Every floating panel is Liquid Glass: line cards, the composer, header and graph controls, menus, dialogs, and messages. Light comes from the top left, and curves bend and dissolve as they pass under a card. One shared WebGL renderer draws it, with CSS blur as the fallback. High Contrast and Reduce Transparency keep solid panels.
+- Sliders, switches and buttons are glass too. A lens lifts out of a slider as you drag it, and slides over `Deg | Rad` and the layout switch. Dragging still works with reduced motion, High Contrast, or WebGL off.
+- Buttons are pills, and most have an outline only in High Contrast.
+- On desktop, a line steps right for the lines above that it reads, with a wire from each. The composer lights up as you type, and a sheet with no graph gets the phone's soft dotted background.
+- On a phone, dialogs are sheets at the bottom of the screen: swipe one down to close it. Hold a line, or right-click it on a computer, for its menu. A phone's menus leave out keyboard shortcuts.
+- Prompts, empty screens and error messages say what to do next.
+- In Light, the first curve is darker, so it stays readable under a panel.
+- Page Up, Page Down and Shift with an arrow key move a slider ten steps, and Home and End go to its ends.
+- Scrollbars on Windows are thin and match the theme.
+
+### Graph
+
+- When every curve is out of view, as `y = 1000*1.05^x` is, the graph shows a **Fit curves** button. In degrees, fitting zooms out to whole waves only for a curve that has them, such as `y = sin(x)`.
+- Open **3D Graph** from the sheet menu, or click **Surface in 3D Graph** or **Curve in 3D Graph** under a line, to rotate a surface such as `z = x^2 - y^2`, a parametric curve, a point, or a vector. Try a built-in example or use lines from your sheet.
+- Compare surfaces, curves, points, and vectors on shared axes and select plots in the legend to show or hide them. The 3D plot list breaks long formulas between terms.
+- Set the x, y, and t limits in **Ranges**. Try `-π` and `π` for a full turn in radians.
+
+### Tables and data
+
+- Paste a spreadsheet selection or import a CSV or TSV file into the current sheet. Fit a line, quadratic, or exponential to the first two columns from the table menu.
+- CSV and TSV imports recognize headers after blank lines, pasting into a cell keeps blank rows in place, and tables distinguish a probability column from headings such as `price` or `pressure`.
+
+### Fixes
+
+- Working in one tab no longer wipes the lines of another. An edit to a saved sheet, a new sheet, or a half-typed line you finished could replace an unnamed sheet open in a second tab. Tabs now follow each other only when they have the same sheet open.
+- Saving two sheets at once in separate tabs keeps both sheets.
+- Opening **Sheets & Examples** right after naming a sheet no longer closes it again.
+- A press that closes a menu does nothing else. It could press the button or line under it.
+- A double tap zooms the graph in even while the page is busy.
+- Switching High Contrast or Motion from the keyboard keeps your place in the dialog.
+- A dark page no longer flashes white as it loads.
+- The first keys you type on a phone-sized screen no longer freeze the page for a moment.
+- After you drag a slider, its line's buttons go away when the pointer leaves the line.
+- The search box in **Find**, **History** and **Sheets & Examples** stays put while its results change.
+
+### Website
+
+- The landing page opens on a working example: drag a price or a quantity and the subtotal, tax, bill and graph follow, by mouse, touch or keyboard. Its lines open in the app with the numbers you left them on.
+- It shows exact answers next to what floating point gives, says what stays on your device, and moves Redline to a line in the footer.
+
 ## [0.6.1-alpha] - 2026-12-11
 
 - Adding or duplicating a table now chooses unused column names. Existing calculations keep their answers when a new table appears.
@@ -325,7 +399,8 @@ The first public version.
 - A line that takes more than 2 seconds, or a sheet that takes more than 6 in all, stops with an error instead of freezing the page.
 - iOS and Android apps are in development and not part of this release.
 
-[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.6.1-alpha...HEAD
+[Unreleased]: https://github.com/Ferro-5G/slopculator/compare/v0.7.0-alpha...HEAD
+[0.7.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.6.1-alpha...v0.7.0-alpha
 [0.6.1-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.6.0-alpha...v0.6.1-alpha
 [0.6.0-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.2-alpha...v0.6.0-alpha
 [0.5.2-alpha]: https://github.com/Ferro-5G/slopculator/compare/v0.5.1-alpha...v0.5.2-alpha

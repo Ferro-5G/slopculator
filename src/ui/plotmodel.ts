@@ -5,7 +5,7 @@ import { canonicalName } from '../engine/lexer';
 import { binomPdf, normBetween, scaledDifference, normPdf } from '../engine/numeric';
 import { parse, type Node } from '../engine/parser';
 import type { DocRow } from './document';
-import { wholeAwareRange } from './slider';
+import { movesPercent, wholeAwareRange } from './slider';
 
 export type Distribution = Extract<GraphItem, { type: 'normal' | 'binom' }>;
 
@@ -231,6 +231,99 @@ export function fitCurves(fs: readonly ((x: number) => number)[], v: PlotView): 
 /** The curves a Fit can frame: every plain y = f(x), since an inequality's shading has no top or bottom. */
 export const fittableCurves = (items: readonly GraphItem[]): ((x: number) => number)[] => items.flatMap((it) => (it.type === 'fx' && !it.ineq ? [it.f] : []));
 
+/** How finely a curve is looked at to tell whether it shows: closer than this and a peak is thinner than its line. */
+const SHOW_SAMPLES = 480;
+
+/** Whether the graph of f over a to b has a point between lo and hi, or passes through between two samples. */
+function passesThrough(f: (t: number) => number, a: number, b: number, lo: number, hi: number, ineq?: string): boolean {
+  let was: number | null = null, at = a;
+  for (let i = 0; i <= SHOW_SAMPLES; i++) {
+    const t = a + (b - a) * (i / SHOW_SAMPLES), v = f(t);
+    if (!Number.isFinite(v)) { was = null; continue; }
+    // Shading runs from the curve to the edge of the plot, so it shows from a curve that is off the other side.
+    if (v >= lo && v <= hi || ineq?.startsWith('<') && v > hi || ineq?.startsWith('>') && v < lo) return true;
+    if (was !== null && (was < lo) !== (v < lo) && asymptoteAcross(f, at, was, t, v) === null && !jumpAcross(f, at, was, t, v, (hi - lo) / SHOW_SAMPLES)) return true;
+    was = v;
+    at = t;
+  }
+  return false;
+}
+
+/** Whether an outline (where f changes sign) or a shaded side of one shows, looked for on a grid across the view. */
+function outlineShows(f: (x: number, y: number) => number, v: PlotView, ineq?: string): boolean {
+  const n = 48;
+  let below: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const row: number[] = [];
+    for (let j = 0; j <= n; j++) {
+      const z = f(v.xmin + (v.xmax - v.xmin) * (j / n), v.ymin + (v.ymax - v.ymin) * (i / n));
+      if (z === 0 || ineq?.startsWith('<') && z < 0 || ineq?.startsWith('>') && z > 0) return true;
+      if (row[j - 1] * z < 0 || below[j] * z < 0) return true;
+      row.push(z);
+    }
+    below = row;
+  }
+  return false;
+}
+
+type Pt = readonly number[];
+
+/** Whether the straight line from one point to the other has any of itself in the view. */
+function lineShows([x0, y0]: Pt, [x1, y1]: Pt, v: PlotView): boolean {
+  // The part of the way along that is between the view's sides, then of that the part between its top and bottom.
+  let from = 0, to = 1;
+  for (const [start, run, lo, hi] of [[x0, x1 - x0, v.xmin, v.xmax], [y0, y1 - y0, v.ymin, v.ymax]]) {
+    if (run === 0) {
+      if (start < lo || start > hi) return false;
+      continue;
+    }
+    from = Math.max(from, Math.min((lo - start) / run, (hi - start) / run));
+    to = Math.min(to, Math.max((lo - start) / run, (hi - start) / run));
+  }
+  return from <= to;
+}
+
+/** Whether a closed shape's shading covers a point: its outline goes round it, one way more than the other. */
+function covers(pts: readonly Pt[], x: number, y: number): boolean {
+  let turns = 0;
+  pts.forEach(([x1, y1], i) => {
+    const [x0, y0] = pts[i ? i - 1 : pts.length - 1];
+    if (y0 <= y === y1 <= y) return;
+    const side = (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0);
+    if (y1 > y ? side > 0 : side < 0) turns += y1 > y ? 1 : -1;
+  });
+  return turns !== 0;
+}
+
+/** Whether any of a plotted item shows in the view. */
+export function showsIn(it: GraphItem, v: PlotView): boolean {
+  switch (it.type) {
+    case 'fx': return passesThrough(it.f, v.xmin, v.xmax, v.ymin, v.ymax, it.ineq);
+    case 'fy': return passesThrough(it.f, v.ymin, v.ymax, v.xmin, v.xmax, it.ineq);
+    // A bell's tails run along the axis for ever, so what counts is the bell.
+    case 'normal': case 'binom': {
+      const corners = distCorners(it, binomPeakAtMean), xs = corners.map((p) => p[0]), ys = corners.map((p) => p[1]);
+      return Math.max(...xs) >= v.xmin && Math.min(...xs) <= v.xmax && Math.max(...ys) >= v.ymin && Math.min(...ys) <= v.ymax;
+    }
+    case 'vector': return lineShows([0, 0], it.to, v);
+    // With none of its sides in the view, a shape either covers all of it or none.
+    case 'polygon': return it.pts.some((p, i) => lineShows(it.pts[i ? i - 1 : it.pts.length - 1], p, v)) || covers(it.pts, v.xmin, v.ymin);
+    case 'points': return it.pts.some(([x, y]) => x >= v.xmin && x <= v.xmax && y >= v.ymin && y <= v.ymax);
+    case 'implicit': return outlineShows(it.f, v, it.ineq);
+    case 'region': return outlineShows((x, y) => (it.test(x, y) ? 0 : 1), v);
+  }
+}
+
+/**
+ * Whether to offer Fit on the graph itself: nothing plotted shows in `view`, and something would in the view Fit goes to
+ * (`fit` gives null when it has none).
+ */
+export function offersFit(items: readonly GraphItem[], view: PlotView, fit: () => PlotView | null): boolean {
+  if (!items.length || items.some((it) => showsIn(it, view))) return false;
+  const fitted = fit();
+  return !!fitted && items.some((it) => showsIn(it, fitted));
+}
+
 export function squareView(v: PlotView, w: number, h: number): PlotView {
   const dx = v.xmax - v.xmin, dy = v.ymax - v.ymin;
   const s = Math.max(dx / w, dy / h), cx = v.xmin + dx / 2, cy = v.ymin + dy / 2;
@@ -340,7 +433,7 @@ export function draggablePoints(rows: readonly DocRow[], results: readonly (RowR
   // By the rows, not the results: right after Clear all the results still list the old lines.
   rows.forEach((row, k) => {
     const r = results[k];
-    if (r?.slider && !r.error && row.kind === 'expr') sliders.set(r.slider.name, { line: row, value: r.slider.value });
+    if (r?.slider && !movesPercent(r.slider) && !r.error && row.kind === 'expr') sliders.set(r.slider.name, { line: row, value: r.slider.value });
   });
   return rows.flatMap((row, k) => {
     if (row.kind !== 'expr' || row.hidden || results[k]?.error) return [];

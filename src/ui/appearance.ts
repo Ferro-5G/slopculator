@@ -28,8 +28,8 @@ export const SWATCHES: Record<Exclude<ColorPref, 'default'>, { light: string; da
 };
 
 const hexRgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const fade = (hex: string, a: number): string => `rgba(${hexRgb(hex).join(',')},${a})`;
-function mix(a: string, b: string, t: number): string {
+export const fade = (hex: string, a: number): string => `rgba(${hexRgb(hex).join(',')},${a})`;
+export function mix(a: string, b: string, t: number): string {
   const y = hexRgb(b);
   return `#${hexRgb(a).map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('')}`;
 }
@@ -49,6 +49,14 @@ export function contrast(a: string, b: string): number {
 /** Text on an opaque accent fill. Black reaches AA wherever white falls short. */
 export function contrastingInk(fill: string): string {
   return contrast('#ffffff', fill) >= 4.5 ? '#ffffff' : '#000000';
+}
+/**
+ * A button filled with the accent, and what is written on it. White is the better label, so an accent that nearly carries it
+ * is deepened until it does. Green, amber and cyan are far too pale for that and take black.
+ */
+export function accentFill(accent: string): { fill: string; ink: string } {
+  if (contrast('#ffffff', accent) < 3) return { fill: accent, ink: '#000000' };
+  return { fill: atLeast(accent, '#ffffff', 4.5), ink: '#ffffff' };
 }
 export function atLeast(fg: string, bg: string, ratio: number): string {
   const toward = luminance(bg) > 0.18 ? '#000000' : '#ffffff';

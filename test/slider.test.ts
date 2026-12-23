@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { niceCeil, sliderFraction, sliderPosition, sliderStop, wholeAwareRange } from '../src/ui/slider';
+import { cleanSettings, evaluateDocument } from '../src/engine/document';
+import { draggablePoints } from '../src/ui/plotmodel';
+import { movesPercent, niceCeil, plainSteps, sliderFraction, sliderKey, sliderLine, sliderPosition, sliderStop, wholeAwareRange, withPercentSliders } from '../src/ui/slider';
 
 const lands = (value: number, r: { min: number; step: number }) => {
   const k = (value - r.min) / r.step;
@@ -30,10 +32,18 @@ describe('wholeAwareRange', () => {
   it('centres zero', () => {
     expect(wholeAwareRange(0)).toEqual({ min: -10, max: 10, step: 1 });
   });
-  it('runs any other value either side of zero, ending on a clean number', () => {
-    expect(wholeAwareRange(24.99)).toEqual({ min: -50, max: 50, step: 0.01 });
+  it('runs any other positive value from 0, and a negative one either side of zero', () => {
+    expect(wholeAwareRange(24.99)).toEqual({ min: 0, max: 50, step: 0.01 });
+    expect(wholeAwareRange(84.5)).toEqual({ min: 0, max: 200, step: 0.1 });
+    expect(wholeAwareRange(3.5)).toEqual({ min: 0, max: 10, step: 0.01 });
     expect(wholeAwareRange(-24.99)).toEqual({ min: -50, max: 50, step: 0.01 });
-    expect(wholeAwareRange(3.5)).toEqual({ min: -10, max: 10, step: 0.01 });
+  });
+  it('starts every positive value at 0, however small or large', () => {
+    for (const v of [1e-300, 5e-13, 5e-5, 0.1, 1, 6.5, 84.5, 1e6 + 0.5, 2 ** 60, 1.7e308]) {
+      const r = wholeAwareRange(v);
+      expect(r.min, `${v}`).toBe(0);
+      expect(v <= r.max && r.step > 0, `${v}: ${JSON.stringify(r)}`).toBe(true);
+    }
   });
   it('uses a finer step when the usual one can\'t land on the value', () => {
     expect(wholeAwareRange(0.25).step).toBe(0.001);
@@ -88,5 +98,62 @@ describe('slider touch and accessibility input', () => {
     const r = { min: 10_000_000_000, max: 10_000_000_020, step: 1 };
     expect(sliderStop(r.min + 1, r)).toBe(r.min + 1);
     expect(sliderStop(r.max - 1, r)).toBe(r.max - 1);
+  });
+});
+
+describe('percent sliders', () => {
+  const sheet = (...lines: string[]) => {
+    const rows = lines.map((text, k) => ({ id: String(k), kind: 'expr' as const, text, color: 0 }));
+    const results = evaluateDocument(rows, cleanSettings({}));
+    return { rows, results, shown: withPercentSliders(rows, results) };
+  };
+  it('moves the number as it was typed, over a range that starts at 0', () => {
+    const { results, shown } = sheet('r = 6.5%', 'tip = 20 %', 'drop = -4%');
+    expect(shown.map((r) => r.slider?.value)).toEqual([6.5, 20, -4]);
+    expect(shown.every((r) => movesPercent(r.slider))).toBe(true);
+    expect(shown.map((r) => r.value)).toEqual(results.map((r) => r.value));
+    expect(wholeAwareRange(6.5)).toEqual({ min: 0, max: 20, step: 0.01 });
+  });
+  it('gives none to a percent that is worked out, or to a line with an error', () => {
+    const { shown } = sheet('a = 5% + 1%', '20%', 'b = (3+4)%', 'y = 5%', 'c = 5%%', 'd = 7');
+    expect(shown.map((r) => movesPercent(r.slider))).toEqual([false, false, false, false, false, false]);
+    expect(shown[5].slider).toEqual({ name: 'd', value: 7 });
+  });
+  it('writes a percent back as one, and a number as a number', () => {
+    expect(sliderLine('r = 6.5%', 'r', 7.250000001, 6)).toBe('r = 7.25%');
+    expect(sliderLine('tip=20 %', 'tip', 18, 6)).toBe('tip = 18%');
+    expect(sliderLine('bill = 80', 'bill', 84.5, 6)).toBe('bill = 84.5');
+    expect(sliderLine('bill = 80', 'bill', -0, 6)).toBe('bill = 0');
+  });
+  it('leaves the point a percent places on the graph alone, since a drag would write the value', () => {
+    const { rows, shown } = sheet('a = 50%', 'b = 2', '(a, b)', '(b, b)');
+    expect(draggablePoints(rows, shown).map((p) => [p.x, p.y])).not.toContainEqual([0.5, 2]);
+  });
+});
+
+describe('sliderKey', () => {
+  const small = wholeAwareRange(0.00005);
+  it('steps a value written with an exponent by its own step', () => {
+    expect(plainSteps(small)).toBe(false);
+    expect(sliderKey('ArrowRight', false, 0.00005, small)).toBe(0.0000501);
+    expect(sliderKey('ArrowLeft', false, 0.00005, small)).toBe(0.0000499);
+  });
+  it('stays on the stops of a range that starts off its step', () => {
+    const range = { min: 0.25, max: 10.25, step: 1 };
+    expect(plainSteps(range)).toBe(false);
+    expect(sliderKey('ArrowUp', false, 1.25, range)).toBe(2.25);
+    expect(sliderKey('PageUp', false, 1.25, range)).toBe(10.25);
+  });
+  it('takes ten steps with Shift and Page keys, and the ends with Home and End', () => {
+    const range = { min: 0, max: 50, step: 1 };
+    expect(plainSteps(range)).toBe(true);
+    expect(sliderKey('ArrowRight', true, 5, range)).toBe(15);
+    expect(sliderKey('PageDown', false, 5, range)).toBe(0);
+    expect(sliderKey('Home', false, 5, range)).toBe(0);
+    expect(sliderKey('End', false, 5, range)).toBe(50);
+    expect(sliderKey('a', false, 5, range)).toBeNull();
+  });
+  it('gives a range with no step a hundredth of its span', () => {
+    expect(sliderKey('ArrowRight', false, 0, { min: 0, max: 10, step: 0 })).toBe(0.1);
   });
 });

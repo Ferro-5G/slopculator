@@ -1,3 +1,4 @@
+import { canvasDrawn } from './glass/paced';
 import { sameGraphItem, type GraphItem } from '../engine/document';
 import { normPdf, binomPdf } from '../engine/numeric';
 import { probLabelPlacement } from '../ui/problabel';
@@ -6,7 +7,7 @@ import { nameSpot, piLabel, plotBadgeArea, plotBadgeSpot, yTickSpot } from '../u
 import type { ViewportBox } from '../ui/viewportbox';
 import { downloadBlob, fileDate } from './download';
 import { markFinder, findTraceTarget, markText, type Mark, type TraceCurve, type TraceTarget } from '../ui/pois';
-import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, contourCrossings, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, jumpAcross, NO_COVER, normalPdf, type PlotCover, type PiStep, piStep, plotCenter, type PlotView as View, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow, zoomPlotAt } from '../ui/plotmodel';
+import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, contourCrossings, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, jumpAcross, NO_COVER, normalPdf, offersFit, type PlotCover, type PiStep, piStep, plotCenter, type PlotView as View, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow, zoomPlotAt } from '../ui/plotmodel';
 
 /** The face of the graph's numbers and labels: a fixed stack on purpose, because canvas text doesn't follow the look. */
 const LABEL_FONT = '"Superscripts", "Geist Mono", ui-monospace, monospace';
@@ -57,6 +58,8 @@ interface Theme {
   nameFace: string;
   nameRadius: number;
   toolCol: number;
+  /** Two soft lights on the ground behind the plot, as rgba(), or '' for none. */
+  air: [string, string];
 }
 
 function readTheme(el: HTMLElement): Theme {
@@ -80,6 +83,7 @@ function readTheme(el: HTMLElement): Theme {
     nameFace: v('--graph-name-face') || 'system-ui, sans-serif',
     nameRadius: Number(v('--graph-name-radius')) || 2,
     toolCol: parseFloat(v('--graph-tool-col')) || 0,
+    air: [v('--graph-air-1'), v('--graph-air-2')],
   };
 }
 
@@ -293,7 +297,9 @@ export class Graph {
       const cx = (this.view.xmin + this.view.xmax) / 2, cy = (this.view.ymin + this.view.ymax) / 2;
       this.view = { xmin: cx - (sx * this.w) / 2, xmax: cx + (sx * this.w) / 2, ymin: cy - (sy * this.h) / 2, ymax: cy + (sy * this.h) / 2 };
     }
-    this.redraw();
+    // Waiting for the next frame would show the graph empty in this one.
+    if (oldW === 0) this.draw();
+    else this.redraw();
   }
 
   refreshTheme(): void {
@@ -404,12 +410,46 @@ export class Graph {
     return distNeedsFit(this.items.map((d) => d.item), this.view);
   }
 
-  fit(only?: (d: Drawable) => boolean, animate = false): boolean {
-    const items = only ? this.items.filter(only) : this.items;
-    const fitted = fitBounds(items.map((d) => d.item), this.w, this.h, (b, m) => Math.max(...[Math.floor(m), Math.ceil(m)].map((k) => binomPdf(b.n, b.p, Math.min(b.n, k)))), this.cover);
-    if (!fitted) return false;
-    this.moveTo(fitted.view, fitted.square, animate);
-    return true;
+  /** The view that frames what has a size of its own, or else the curves. Null when nothing can be framed. */
+  private fitTarget(): { view: View; square: boolean } | null {
+    const items = this.items.map((d) => d.item);
+    const sized = fitBounds(items, this.w, this.h, (b, m) => Math.max(...[Math.floor(m), Math.ceil(m)].map((k) => binomPdf(b.n, b.p, Math.min(b.n, k)))), this.cover);
+    if (sized) return sized;
+    const clear = this.uncovered(this.view);
+    const curves = fitCurves(fittableCurves(items), this.degreeWaves ? degreeWaves(clear) : clear);
+    return curves && { view: clearOfCover(curves, this.h, this.cover, this.w), square: false };
+  }
+
+  /** The part of a view to the right of the sheet that floats over the plot. */
+  private uncovered(v: View): View {
+    const left = this.cover.left ?? 0;
+    return left && left < this.w ? { ...v, xmin: v.xmin + (left / this.w) * (v.xmax - v.xmin) } : v;
+  }
+
+  /** Told when nothing plotted shows and Fit would bring it into view, and when that stops being so. */
+  onFitOffer?: (offer: boolean) => void;
+  private fitOffered = false;
+  /** Something is held down on the graph. */
+  private pressed = false;
+  private _playing = false;
+  /** A slider is playing. The offer waits for it to stop, or it would come and go with the curve. */
+  set playing(playing: boolean) {
+    if (playing === this._playing) return;
+    this._playing = playing;
+    if (!playing) this.settleFitOffer();
+  }
+  private setFitOffer(offer: boolean): void {
+    if (offer === this.fitOffered) return;
+    this.fitOffered = offer;
+    this.onFitOffer?.(offer);
+  }
+  /** Decides the offer once the plot is at rest: not while it is held, gliding or playing. */
+  private settleFitOffer(): void {
+    if (this._playing || this.pressed || this.glideFrame || this.flingFrame || !this.w) return;
+    this.setFitOffer(offersFit(this.items.map((d) => d.item), this.uncovered(this.view), () => {
+      const fitted = this.fitTarget();
+      return fitted && this.uncovered(fitted.view);
+    }));
   }
 
   private fxValues(f: (x: number) => number, n = 96): number[] {
@@ -440,18 +480,13 @@ export class Graph {
     return this.degreeWaves && this.view.xmax - this.view.xmin < DEGREE_WAVE;
   }
 
-  fitFunctions(fs: readonly ((x: number) => number)[], animate = false): boolean {
-    const left = this.cover.left ?? 0;
-    const visible = left && left < this.w ? { ...this.view, xmin: this.toX(left) } : this.view;
-    const v = fitCurves(fs, this.degreeWaves ? degreeWaves(visible) : visible);
-    if (!v) return false;
-    this.moveTo(clearOfCover(v, this.h, this.cover, this.w), false, animate);
-    return true;
-  }
-
-  /** Fit's button: what has a size of its own, or else the curves. False when nothing can be framed. */
+  /** Fit's button. False when nothing can be framed. */
   fitAll(animate = false): boolean {
-    return this.fit(undefined, animate) || this.fitFunctions(fittableCurves(this.items.map((d) => d.item)), animate);
+    const target = this.fitTarget();
+    if (!target) return false;
+    this.setFitOffer(false);
+    this.moveTo(target.view, target.square, animate);
+    return true;
   }
 
   get isHome(): boolean {
@@ -578,6 +613,7 @@ export class Graph {
       const { px, py } = pixel(e);
       c.setPointerCapture(e.pointerId);
       this.cancelViewMotion();
+      this.pressed = true;
       trail = [];
       if (e.pointerType === 'touch') {
         fingers.set(e.pointerId, { x: px, y: py });
@@ -632,7 +668,8 @@ export class Graph {
         return;
       }
       if (!moving && down && Math.hypot(px - down.px, py - down.py) < 4) {
-        const now = performance.now();
+        // When the finger lifted, not when a busy page got round to it.
+        const now = e.timeStamp;
         if (e.pointerType === 'touch' && now - lastTap.t < 300 && Math.hypot(px - lastTap.x, py - lastTap.y) < 24) {
           lastTap = { t: -Infinity, x: 0, y: 0 };
           this.zoom(0.5, px, py, true);
@@ -718,6 +755,8 @@ export class Graph {
         this.zoomBox = null;
         this.redraw();
       }
+      this.pressed = false;
+      this.settleFitOffer();
     };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
@@ -767,6 +806,31 @@ export class Graph {
     this.flingFrame = requestAnimationFrame(step);
   }
 
+  /**
+   * The light the glass over the plot picks up: one glow behind the sheet's cards, one low on the far side. They hold
+   * still while the plot pans, and a copied or saved picture leaves them out.
+   */
+  private drawAir(): void {
+    const { ctx, w, h } = this;
+    // A plot as small as a phone's card would sit wholly inside the glow.
+    const strength = w < 600 ? 0.45 : 1;
+    const glows: [string, number, number, number][] = [
+      [this.theme.air[0], Math.min(260, w * 0.3), h * 0.3, Math.max(520, h * 0.85)],
+      [this.theme.air[1], w * 0.94, h * 1.02, Math.max(480, w * 0.55)],
+    ];
+    for (const [color, x, y, r] of glows) {
+      const rgb = /^rgba\((\d+), ?(\d+), ?(\d+), ?([\d.]+)\)$/.exec(color);
+      if (!rgb) continue;
+      const light = ctx.createRadialGradient(x, y, 0, x, y, r);
+      // Eased stops: a straight fade shows a ring where it ends.
+      for (const [at, share] of [[0, 1], [0.25, 0.78], [0.5, 0.38], [0.75, 0.1], [1, 0]]) {
+        light.addColorStop(at, `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${Number(rgb[4]) * share * strength})`);
+      }
+      ctx.fillStyle = light;
+      ctx.fillRect(0, 0, w, h);
+    }
+  }
+
   private drawScene(target: CanvasRenderingContext2D): boolean {
     const main = this.ctx;
     this.ctx = target;
@@ -774,6 +838,7 @@ export class Graph {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = this.theme.bg;
     ctx.fillRect(0, 0, this.w, this.h);
+    if (!this.still) this.drawAir();
     this.drawGrid();
     let animating = false;
     const clipped = (d: Drawable, draw: () => void) => {
@@ -862,22 +927,24 @@ export class Graph {
       ctx.drawImage(this.scene, 0, 0);
     }
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    const key = `${this.activeRowId}|${this.viewKey()}`;
+    const key = `${this.activeRowId}|${this.viewKey()}|${this.cover.left ?? 0}`;
     if (key !== this.poiKey || this.items !== this.poiItems) {
       const sameCurves = this.items === this.poiItems && this.poiKey.startsWith(`${this.activeRowId}|`);
       this.poiKey = key;
       this.poiItems = this.items;
       clearTimeout(this.poiTimer);
-      if (sameCurves) {
-        this.poiTimer = window.setTimeout(() => {
-          this.pois = this.findPOIs();
-          this.sceneKey = '';
-          this.redraw();
-        }, 120);
-      } else {
+      if (!sameCurves) {
         this.pois = this.findPOIs();
         this.sceneKey = '';
       }
+      this.poiTimer = window.setTimeout(() => {
+        if (sameCurves) {
+          this.pois = this.findPOIs();
+          this.sceneKey = '';
+          this.redraw();
+        }
+        this.settleFitOffer();
+      }, 120);
     }
     this.badgeBoxes.length = 0;
     for (const p of this.pins) this.drawLabel(p, true);
@@ -918,6 +985,7 @@ export class Graph {
       ctx.strokeRect(x + 0.5, y + 0.5, w, hgt);
       ctx.setLineDash([]);
     }
+    canvasDrawn(this.canvas);
   }
 
   private ticks(): { pi: PiStep | null; sx: number; sy: number } {

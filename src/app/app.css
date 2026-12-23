@@ -1,4 +1,5 @@
 @import "tailwindcss" source(none);
+@import "./glass.css";
 @source "./";
 
 @custom-variant dark (&:is(.dark, .dark *));
@@ -9,9 +10,8 @@
 }
 
 /*
- * The app's look: neutral carbon surfaces, 1px hairline borders, a restrained frosted glass on what floats over the
- * graph, Inter for the interface and STIX Two Text for the math. The surface and glass treatment follows the pattern
- * of T3 Code's web stylesheet (apps/web/src/index.css in pingdotgg/t3code).
+ * The app's look: Liquid Glass (glass.css) over a neutral page, Inter for the interface and STIX Two Text for the math.
+ * What sits inside the glass, a control, a well or a key, is a tint of it, so these colours let the glass through.
  */
 
 /* The app's exponents (10⁶⁰, 10⁻⁵, sin⁻¹) come from one tight set, built by scripts/build-fonts.py. The Latin
@@ -32,37 +32,39 @@
   --surface: #ffffff;
   --surface-hover: #f4f4f6;
   --popover: #ffffff;
-  --well: #e9e9ed;
-  --input: #ffffff;
-  --control: #ffffff;
-  --control-hover: #f1f1f4;
+  --well: rgb(20 20 40 / 7%);
+  /* The ground accent-coloured text is measured against (App.tsx), and a well that can't be seen through. */
+  --well-solid: #e9e9ed;
+  --input: rgb(255 255 255 / 70%);
+  --control: rgb(255 255 255 / 72%);
+  --control-hover: rgb(255 255 255 / 96%);
   --control-active: #ffffff;
   --control-shadow: 0 1px 2px rgb(0 0 0 / 7%);
-  --key-fn: #dfdfe5;
-  --key-fn-hover: #d5d5dc;
-  --key-num: #ffffff;
-  --key-num-hover: #f3f3f6;
+  /* A button is told from the glass by its fill. High Contrast outlines it as well. */
+  --control-edge: transparent;
+  --key-fn: rgb(60 60 80 / 13%);
+  --key-fn-hover: rgb(60 60 80 / 20%);
+  --key-num: rgb(255 255 255 / 86%);
+  --key-num-hover: #ffffff;
   --track: rgb(0 0 0 / 44%);
   --muted: rgb(0 0 0 / 6%);
   --foreground: #09090b;
   --muted-foreground: #5d5d68;
-  --border: rgb(0 0 0 / 13%);
+  --border: rgb(20 20 50 / 9%);
   --border-strong: rgb(0 0 0 / 24%);
   --ring: #2563eb;
   --accent: #2563eb;
+  --accent-fill: #2563eb;
   --accent-foreground: #ffffff;
   --destructive: #dc2626;
   --math-string: #16763b;
   --warning: #b45309;
-  --glass-blur: 14px;
-  --glass-opacity: 90%;
-  --glass-saturation: 1.12;
 
   /* Canvas 2D Grapher CSS variables read by src/app/graph.ts */
-  --graph-bg: #f8f8fa;
-  --graph-grid: rgba(9, 9, 11, 0.055);
-  --graph-grid-major: rgba(9, 9, 11, 0.11);
-  --graph-axis: rgba(9, 9, 11, 0.45);
+  --graph-bg: #f4f6fa;
+  --graph-grid: rgba(15, 23, 42, 0.068);
+  --graph-grid-major: rgba(15, 23, 42, 0.14);
+  --graph-axis: rgba(15, 23, 42, 0.48);
   --ink-2: #52525b;
   --panel: #ffffff;
   --rule-2: rgba(9, 9, 11, 0.14);
@@ -79,36 +81,35 @@
   --surface: #19191d;
   --surface-hover: #202025;
   --popover: #17171b;
-  --well: #25252b;
-  --input: #0e0e11;
-  --control: #1f1f24;
-  --control-hover: #292930;
-  --control-active: #34343c;
-  --control-shadow: inset 0 1px rgb(255 255 255 / 6%), 0 1px 2px rgb(0 0 0 / 40%);
-  --key-fn: #1d1d22;
-  --key-fn-hover: #27272d;
-  --key-num: #2d2d34;
-  --key-num-hover: #383840;
+  --well: rgb(255 255 255 / 8%);
+  --well-solid: #2a2a30;
+  --input: rgb(0 0 0 / 28%);
+  --control: rgb(255 255 255 / 9%);
+  --control-hover: rgb(255 255 255 / 15%);
+  --control-active: rgb(255 255 255 / 20%);
+  --control-shadow: inset 0 1px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 18%);
+  --key-fn: rgb(255 255 255 / 7%);
+  --key-fn-hover: rgb(255 255 255 / 13%);
+  --key-num: rgb(255 255 255 / 15%);
+  --key-num-hover: rgb(255 255 255 / 22%);
   --track: rgb(255 255 255 / 35%);
   --muted: rgb(255 255 255 / 9%);
   --foreground: #fafafa;
   --muted-foreground: #a9a9b4;
-  --border: rgb(255 255 255 / 13%);
+  --border: rgb(255 255 255 / 9%);
   --border-strong: rgb(255 255 255 / 24%);
   --ring: #3b82f6;
   --accent: #3b82f6;
+  --accent-fill: #2563eb;
   --accent-foreground: #ffffff;
   --destructive: #f87171;
   --math-string: #4ade80;
   --warning: #fbbf24;
-  --glass-blur: 16px;
-  --glass-opacity: 90%;
-  --glass-saturation: 1.08;
 
   --graph-bg: #09090b;
-  --graph-grid: rgba(255, 255, 255, 0.048);
-  --graph-grid-major: rgba(255, 255, 255, 0.10);
-  --graph-axis: rgba(255, 255, 255, 0.36);
+  --graph-grid: rgba(255, 255, 255, 0.064);
+  --graph-grid-major: rgba(255, 255, 255, 0.13);
+  --graph-axis: rgba(255, 255, 255, 0.40);
   --ink-2: #a1a1aa;
   --panel: #141418;
   --rule-2: rgba(255, 255, 255, 0.14);
@@ -119,24 +120,20 @@
   --surface: #141417;
   --surface-hover: #1b1b1f;
   --popover: #121215;
-  --well: #212126;
-  --control: #1a1a1e;
-  --control-hover: #24242a;
-  --key-fn: #17171b;
-  --key-fn-hover: #212126;
-  --key-num: #28282e;
-  --key-num-hover: #33333a;
+  --well-solid: #212126;
   --graph-bg: #000000;
 }
 
 :root[data-contrast="true"] {
   --border: rgb(0 0 0 / 46%);
+  --control-edge: var(--border);
   --border-strong: rgb(0 0 0 / 58%);
   --track: rgb(0 0 0 / 51%);
 }
 
 :root.dark[data-contrast="true"] {
   --border: rgb(255 255 255 / 42%);
+  --control-edge: var(--border);
   --border-strong: rgb(255 255 255 / 55%);
   --track: rgb(255 255 255 / 46%);
 }
@@ -146,7 +143,10 @@
  * under a held finger, the whole app rubber-banding. In the base layer, so a utility on one element still wins.
  */
 @layer base {
+  /* Windows draws a wide grey bar with arrows otherwise, in the light theme's colours even on a dark dialog. */
+  * { scrollbar-width: thin; }
   html {
+    scrollbar-color: color-mix(in srgb, var(--foreground) 26%, transparent) transparent;
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
     overscroll-behavior: none;
@@ -206,104 +206,27 @@
 .brand-mark-tail { fill: color-mix(in srgb, var(--accent) 34%, transparent); }
 :root.dark .brand-mark-tail { fill: color-mix(in srgb, var(--accent) 45%, transparent); }
 
+/* Until the app has read which theme was chosen, the page is in its default one. A dark page flashed white on every load. */
+:root:not([data-theme]) { --background: #000000; --foreground: #ececef; }
+
 html, body, #app {
   margin: 0;
   padding: 0;
   width: 100%;
   height: 100%;
-  overflow: hidden;
+  overflow: clip;
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
-/* Frosted surfaces: what floats over the graph lets a little of it through. */
-.surface-glass {
-  background: color-mix(in srgb, var(--surface) var(--glass-opacity), transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  border: 1px solid var(--border);
-  box-shadow: 0 10px 30px -16px rgb(0 0 0 / 35%);
-}
-
-:root.dark .surface-glass {
-  box-shadow:
-    inset 0 1px rgb(255 255 255 / 5%),
-    0 16px 40px -18px rgb(0 0 0 / 80%);
-}
-
-.dialog-backdrop {
-  background: color-mix(in srgb, var(--background) 62%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-}
-
-.dialog-glass {
-  background: color-mix(in srgb, var(--popover) 90%, transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  border-color: var(--border);
-  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 55%);
-}
-
-:root.dark .dialog-glass {
-  box-shadow:
-    inset 0 1px rgb(255 255 255 / 6%),
-    0 24px 72px -20px rgb(0 0 0 / 90%);
-}
-
-.dropdown-glass {
-  background: color-mix(in srgb, var(--popover) 92%, transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  border: 1px solid var(--border);
-  box-shadow: 0 16px 40px -16px rgb(0 0 0 / 45%);
-}
-
-.dialog-glass,
-.dropdown-glass {
-  --overlay-control-border: rgb(0 0 0 / 48%);
-  --destructive: #b91c1c;
-}
-
-:root.dark :is(.dialog-glass, .dropdown-glass) {
-  --overlay-control-border: rgb(255 255 255 / 46%);
-  --destructive: #f87171;
-}
-
-.dialog-glass :is(.dialog-field, button[data-variant='default'], [role='switch'][aria-checked='false']) {
-  border-color: var(--overlay-control-border);
-}
-
-.dialog-glass :is(button, a):focus-visible,
-.dialog-glass [role='option'][aria-selected='true'],
-.dropdown-glass [data-highlighted] {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-:root[data-contrast='true'] :is(.dialog-glass, .dropdown-glass) {
-  background: var(--popover);
-  border-color: var(--overlay-control-border);
-}
-
-/* A faint dot grid behind the sheet when nothing is plotted. */
-.dot-grid {
-  background-color: var(--background);
-  background-image: radial-gradient(color-mix(in srgb, var(--foreground) 12%, transparent) 1px, transparent 1px);
-  background-size: 22px 22px;
-}
+/* A table's header stays put while its rows scroll under it, so it can't be glass. */
+.table-cells th { background: var(--surface); }
 
 /* The keypad's tab strip scrolls sideways on a narrow phone, without a bar of its own. */
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
-
-/* Thin scrollbars for the sheet's lists */
-.scroll-area {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
-}
 
 /* ---------- STIX Two Text Math Typesetting ---------- */
 .math-view {
@@ -320,6 +243,12 @@ html, body, #app {
 }
 
 .row-card:focus-within > .row-actions { transition: none !important; }
+/* One line's actions at a time: those of the line under the pointer, unless the keyboard is in the others. */
+:root:has(.row-card:hover) .row-card:not(:hover) > .row-actions:not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
+/* A line that was only pressed with a mouse keeps the focus. Its actions go with the pointer all the same. */
+@media (hover: hover) {
+  .row-card:not(:hover, :has(:focus-visible)) > .row-actions:not([data-editing]) { opacity: 0; pointer-events: none; }
+}
 
 .row-card .math-view {
   overflow-x: auto;
@@ -333,6 +262,24 @@ html, body, #app {
 .m-op { padding: 0 0.14em; color: var(--muted-foreground); }
 .m-punct { color: var(--muted-foreground); }
 .m-num { font-variant-numeric: lining-nums tabular-nums; }
+/* A number that can be dragged (useNumberDrag.ts) shows it as the pointer comes to its line. */
+.m-drag {
+  border-radius: 4px;
+  cursor: ew-resize;
+  text-decoration: underline 1px dotted transparent;
+  text-underline-offset: 0.2em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.row-card:hover .m-drag, .row-main:focus-visible .m-drag, .ph-block[data-selected] .m-drag { text-decoration-color: var(--muted-foreground); }
+.m-drag:hover, .m-drag[data-picked] { color: var(--accent-ink); text-decoration: underline 1.5px solid var(--accent-ink); }
+.m-drag[data-picked] { background: color-mix(in srgb, var(--accent-ink) 16%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-ink) 16%, transparent); }
+.row-main:has([data-picked]) { cursor: ew-resize; }
+/* A finger drags a number sideways, and still scrolls the sheet up and down. A picked phone line takes a finger that lands
+   near a number too, so its whole formula gives up its own sideways scrolling, which it has again once let go. */
+.m-drag, .ph-block[data-selected] .row-main:has([data-at]), .ph-block[data-selected] .row-main:has([data-at]) .math-view { touch-action: pan-y; }
+/* What the drag did to an answer. Its width is set, so the line doesn't jump as the digits change. */
+.row-delta { min-width: 6.5ch; text-align: right; font: 600 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
 .m-str { font-family: var(--font-mono); font-size: 0.85em; color: var(--math-string); }
 
 .m-sup, .m-subs { display: inline-block; white-space: nowrap; }
@@ -621,6 +568,11 @@ html, body, #app {
   }
 }
 
+/* While the page changes theme (App.tsx). */
+:root[data-recolor] *,
+:root[data-recolor] *::before,
+:root[data-recolor] *::after { transition: none !important; }
+
 /*
  * Motion preference, set on <html> as data-motion. Reduced keeps short colour and opacity fades and drops
  * movement and scaling; off drops every transition and animation. This is unlayered so it beats the utilities.
@@ -668,14 +620,13 @@ html, body, #app {
 /* Typed custom properties so deck swaps morph the entire screen's atmosphere and Aurora smoothly across 360ms. */
 @property --ph-deck-tint { syntax: '<color>'; inherits: true; initial-value: #7cb0ff; }
 @property --ph-deck-partner { syntax: '<color>'; inherits: true; initial-value: #7d79ff; }
-@property --ph-aurora-angle { syntax: '<angle>'; inherits: true; initial-value: 110deg; }
 
 .ph {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: clip;
   padding-inline: var(--safe-left) var(--safe-right);
   --ph-header-space: calc(62px + var(--safe-top));
   background: var(--ph-bg);
@@ -687,6 +638,7 @@ html, body, #app {
   --border-strong: var(--ph-rule2);
   --accent: var(--ph-accent);
   --accent-ink: var(--ph-accent-ink);
+  --accent-fill: var(--ph-accent);
   --accent-foreground: var(--ph-on-accent);
   --ring: var(--ph-accent);
   --surface: var(--ph-surface);
@@ -700,6 +652,13 @@ html, body, #app {
   --destructive: var(--ph-red-ink);
   --key-fn: var(--ph-key-fn);
   --key-num: var(--ph-key-num);
+  /* Its glass is the phone app's: glassCard in src/ui/glass.ts. */
+  --glass-blur: 14px;
+  --glass-saturation: 1.4;
+  --glass-fill: var(--ph-card-fill);
+  --glass-fill-hover: var(--ph-card-fill);
+  --glass-edge: var(--ph-card-edge);
+  --glass-shadow: var(--ph-card-shadow);
 }
 
 /* The air behind the lines: two soft clouds of the chosen deck tint and its analogous shade, matched to iOS Skia's deep OLED falloff. */
@@ -718,7 +677,7 @@ html, body, #app {
   background-image: radial-gradient(var(--ph-dot) 1.2px, transparent 1.4px);
   background-size: 18px 18px;
 }
-.ph[data-plain] .ph-air { background: none; }
+:root[data-contrast='true'] .ph-air { background: none; }
 
 /* The bar of round buttons and words over the canvas, which scrolls under it. */
 .ph-header {
@@ -740,10 +699,7 @@ html, body, #app {
   flex: none;
   align-items: center;
   justify-content: center;
-  border: 1px solid color-mix(in srgb, var(--ph-ink) 12%, transparent);
-  background: color-mix(in srgb, var(--ph-ink) 9%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  backdrop-filter: blur(18px) saturate(1.4);
+  --glass-fill: color-mix(in srgb, var(--ph-ink) 9%, transparent);
   color: var(--ph-ink);
   cursor: pointer;
   outline: none;
@@ -765,8 +721,23 @@ html, body, #app {
   cursor: pointer;
   outline: none;
 }
-.ph-seg[aria-checked='true'] { background: color-mix(in srgb, var(--ph-ink) 24%, transparent); color: var(--ph-ink); }
+.ph-seg:not([data-lg-segment])[aria-checked='true'] { background: color-mix(in srgb, var(--ph-ink) 24%, transparent); color: var(--ph-ink); }
 .ph-seg:focus-visible { box-shadow: 0 0 0 2px var(--ph-accent); }
+
+/*
+ * The header's glass switches. The renderer draws the pill; until it has, the chosen option wears one of its own. That one
+ * is an inset shadow because the renderer would copy a background as part of the label, and leaves these out.
+ */
+[data-lg-segmented] {
+  --lg-segmented-padding: 2px;
+  --lg-segment-selected-color: var(--foreground);
+  color: var(--muted-foreground);
+  font: 500 12px/1 var(--font-sans);
+}
+[data-lg-segment] { padding-inline: 10px; border-radius: 999px; }
+.ph-angle [data-lg-segment] { min-height: 0; padding-inline: 0; }
+[data-lg-segment]:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--ring); }
+[data-lg-segmented]:not([data-lg-entered]) [data-selected] { box-shadow: inset 0 0 0 40px var(--glass-pill); color: var(--foreground); }
 
 /* The canvas: the lines in a column, each a pill as wide as what it says. */
 .ph-canvas {
@@ -793,10 +764,13 @@ html, body, #app {
   gap: 12px;
   margin: 0 var(--ph-col-end) 0 var(--ph-col-start);
 }
+/* The desktop's lines. Wires run under the glass, in the space a stepped card leaves at its left. */
+.sheet-col { position: relative; display: flex; flex-direction: column; gap: 12px; }
+.sheet-col > [data-row-id] { margin-left: var(--row-indent, 0px); }
 .ph-wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .ph-wires path { fill: none; stroke: var(--ph-wire); stroke-width: 1.5; }
 .ph-wires .w-from { fill: var(--ph-wire); }
-.ph-wires .w-to { fill: var(--ph-bg); stroke: var(--ph-wire); stroke-width: 1.5; }
+.ph-wires .w-to { fill: var(--ph-bg, var(--background)); stroke: var(--ph-wire); stroke-width: 1.5; }
 
 .ph .ph-block {
   position: relative;
@@ -804,12 +778,7 @@ html, body, #app {
   margin-left: var(--row-indent, 0px);
   max-width: calc(100% - var(--row-indent, 0px));
   min-height: 48px;
-  border: 1px solid var(--ph-card-edge);
   border-radius: var(--ph-radius);
-  background: var(--ph-card-fill);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  box-shadow: var(--ph-card-shadow);
   scroll-margin: 72px 0 14px;
 }
 .ph .ph-block[data-span] { align-self: stretch; }
@@ -828,11 +797,9 @@ html, body, #app {
 }
 .ph .ph-block .row-strip {
   background: rgb(0 0 0 / 22%);
-  border-bottom-left-radius: calc(var(--ph-radius) - 1px);
-  border-bottom-right-radius: calc(var(--ph-radius) - 1px);
 }
 .ph[data-light] .ph-block .row-strip { background: rgb(23 23 26 / 4%); }
-.ph .ph-block > .rounded-b-xl {
+.ph .ph-block > :is(.row-strip, .row-card-end):last-child {
   border-bottom-left-radius: calc(var(--ph-radius) - 1px);
   border-bottom-right-radius: calc(var(--ph-radius) - 1px);
 }
@@ -853,6 +820,7 @@ html, body, #app {
 .ph .ph-block .m-var { color: inherit; }
 .ph .ph-block .m-op { padding: 0 0.24em; color: inherit; }
 .ph .slider-thumb { width: 30px; height: 20px; border: 0; border-radius: 10px; box-shadow: 0 1px 5px rgb(0 0 0 / 45%); }
+.ph .row-slider [data-lg-slider] { --lg-slider-height: 36px; --lg-slider-thumb-width: 32px; --lg-slider-thumb-height: 20px; }
 .ph-bar { align-self: stretch; flex: none; width: 3px; min-height: 22px; margin: 1px 2px 1px -6px; border-radius: 2px; background: var(--ph-ink3); }
 
 /* A slider's line: its name and value, then the track beside them and Play under the track. */
@@ -893,27 +861,23 @@ html, body, #app {
 .ph-actions {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  left: calc(-1 * var(--row-indent, 0px));
   z-index: 4;
   display: flex;
   align-items: center;
   gap: 2px;
-  max-width: calc(100cqw - var(--ph-col-start) - var(--ph-col-end) - var(--row-indent, 0px) - 2px);
+  max-width: calc(100cqw - var(--ph-col-start) - var(--ph-col-end) - 2px);
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
   padding: 3px;
-  border: 1px solid color-mix(in srgb, var(--ph-ink) 14%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--ph-surface) 80%, var(--ph-ink) 12%);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
   white-space: nowrap;
 }
-.ph-block[data-span] > .ph-actions { max-width: 100%; }
+.ph-block[data-span] > .ph-actions { left: 0; max-width: 100%; }
 .ph-actions::-webkit-scrollbar { display: none; }
-.ph-act { height: 32px; padding: 0 11px; border-radius: 999px; font: 600 13px/1 var(--font-sans); color: var(--ph-ink); cursor: pointer; outline: none; }
+.ph-act { height: 32px; padding: 0 9px; border-radius: 999px; font: 600 13px/1 var(--font-sans); color: var(--ph-ink); cursor: pointer; outline: none; }
 .ph-act-menu { width: 32px; padding-inline: 0; }
 @media (max-width: 360px) {
   .ph-actions { gap: 1px; }
@@ -922,7 +886,7 @@ html, body, #app {
 }
 .ph-act:active, .ph-act[aria-pressed='true'] { background: color-mix(in srgb, var(--ph-ink) 14%, transparent); }
 .ph-act:focus-visible { box-shadow: 0 0 0 2px var(--ph-accent); }
-.ph-act-main { background: var(--ph-accent); color: var(--ph-on-accent); }
+.ph-act-main { --glass-tint: var(--ph-accent); --lg-label-dark: var(--ph-on-accent); --lg-label-light: var(--ph-on-accent); background: var(--ph-accent); color: var(--ph-on-accent); }
 .ph-act-main:active { background: var(--ph-accent); filter: brightness(0.92); }
 .ph-act-del { color: var(--ph-red-ink); }
 
@@ -934,14 +898,16 @@ html, body, #app {
   align-items: flex-start;
   gap: 12px;
   margin: 0 -6px 0 -10px;
-  padding: 34px 6px 12px 10px;
+  padding: 50px 6px 12px 10px;
   border: 1.5px dashed var(--ph-group);
   border-radius: 26px;
   position: relative;
 }
+/* Its two buttons share the frame's top edge, so the lines under them still fit above the keys. */
+.ph-example > .ph-word { position: absolute; top: 9px; left: 10px; }
 .ph-clear {
   position: absolute;
-  top: 8px;
+  top: 15px;
   right: 14px;
   font: 500 14px/1.4 var(--font-sans);
   color: var(--ph-ink2);
@@ -951,7 +917,8 @@ html, body, #app {
 }
 
 /* The graph, as a block of its own under the last line it draws. A tap opens it whole. */
-.ph .ph-graph { align-self: stretch; height: 190px; overflow: hidden; padding: 0; background: var(--ph-bg); }
+.ph .ph-graph { align-self: stretch; height: 190px; overflow: hidden; padding: 0; border: 1px solid var(--ph-card-edge); background: var(--ph-bg); box-shadow: var(--ph-card-shadow); }
+.ph[data-plain] .ph-graph { box-shadow: none; }
 .ph-graph > section { border-radius: inherit; pointer-events: none; }
 .ph-graph-open { position: absolute; inset: 0; z-index: 2; border-radius: inherit; cursor: pointer; outline: none; }
 .ph-graph-open:focus-visible { box-shadow: inset 0 0 0 2px var(--ph-accent); }
@@ -970,16 +937,36 @@ html, body, #app {
 .ph-dock { position: relative; z-index: 7; flex: none; background: transparent; }
 .ph-tray { position: relative; z-index: 1; margin-top: 3px; padding-bottom: max(6px, var(--safe-bottom)); background: var(--ph-key-bed); }
 .ph-composer-wrap { position: relative; z-index: 2; isolation: isolate; margin: 0 8px; }
-/* iOS Aurora around the composer: blurred bloom + 0.45 glass backlight behind the translucent bar, and a 1.5px gradient rim. */
-.ph-aurora { display: contents; }
+.ph-composer-wrap[data-wide] { margin: 0; --ph-radius: 22px; }
+/* The first key hands the focus ring over to the aurora's rim, and the two cross-fade so the box always has an edge. Enter
+   gives it back at once: the page is busy with the new line then, and a ring fading in would be late. */
+.ph-composer-wrap[data-wide] > .glass {
+  outline: 2px solid transparent;
+  outline-offset: -1px;
+  transition: outline-color 160ms ease;
+}
+.ph-composer-wrap[data-wide][data-state='idle'] > .glass:has(input:focus-visible),
+:root[data-contrast='true'] .ph-composer-wrap[data-wide] > .glass:has(input:focus-visible) {
+  outline-color: var(--ring);
+  transition-duration: 0s;
+}
+/* With the keypad open the panel is tall, and a color behind all of it would tint every key: the light stays at the edge. */
+.ph-composer-wrap[data-wide] .ph-aurora-fill { display: none; }
+.ph-composer-wrap[data-wide] .ph-aurora-bloom { background: none; }
+/*
+ * iOS Aurora around the composer: a soft bloom and a backlight behind the translucent bar, and a 2px rim. It lights up on
+ * the first key typed, so it is only shadows, borders and solid colors. The browser builds each mask, blur filter and new
+ * kind of gradient the first time it is drawn, and on a Windows laptop that froze the first line for a second.
+ */
+.ph-aurora { display: contents; --glow: color-mix(in srgb, var(--ph-deck-tint, var(--ph-accent)), var(--ph-deck-partner, var(--ph-accent))); }
 .ph-aurora-bloom {
   position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   border-radius: var(--ph-radius);
-  background: linear-gradient(90deg, var(--ph-deck-tint, var(--ph-accent)), var(--ph-deck-partner, var(--ph-accent)));
-  filter: blur(10px);
+  background: var(--glow);
+  box-shadow: 0 0 20px var(--glow);
   opacity: 0;
   transition: opacity 420ms ease, background 420ms ease;
 }
@@ -989,68 +976,42 @@ html, body, #app {
   z-index: 0;
   pointer-events: none;
   border-radius: var(--ph-radius);
-  background: linear-gradient(90deg, var(--ph-deck-tint, var(--ph-accent)), var(--ph-deck-partner, var(--ph-accent)));
+  background: var(--glow);
   opacity: 0;
   transition: opacity 420ms ease, background 420ms ease;
 }
-.ph-aurora-rim {
+.ph-aurora-rim, .ph-aurora-sheen {
   position: absolute;
-  inset: -0.75px;
+  inset: -1px;
   z-index: 2;
   pointer-events: none;
-  padding: 1.5px;
-  border-radius: calc(var(--ph-radius) + 0.75px);
-  background: conic-gradient(
-    from var(--ph-aurora-angle),
-    var(--ph-deck-tint, var(--ph-accent)),
-    var(--ph-deck-partner, var(--ph-accent)),
-    var(--ph-deck-tint, var(--ph-accent)),
-    var(--ph-deck-partner, var(--ph-accent)),
-    var(--ph-deck-tint, var(--ph-accent))
-  );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  opacity: 0;
-  transition: opacity 380ms ease, --ph-aurora-angle 9000ms cubic-bezier(.45, 0, .55, 1);
-}
-.ph-aurora-sheen {
-  position: absolute;
-  inset: -0.75px;
-  z-index: 3;
-  pointer-events: none;
-  padding: 1.5px;
-  border-radius: calc(var(--ph-radius) + 0.75px);
-  background: linear-gradient(105deg, transparent 0%, transparent 34%, rgb(255 255 255 / 92%) 50%, transparent 66%, transparent 100%);
-  background-size: 260% 100%;
-  background-position: 130% 0%;
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
+  border: 2px solid var(--ph-deck-partner, var(--ph-accent));
+  border-radius: calc(var(--ph-radius) + 1px);
   opacity: 0;
 }
-.ph[data-light] .ph-aurora-sheen {
-  background: linear-gradient(105deg, transparent 0%, transparent 34%, color-mix(in srgb, var(--ph-deck-tint, var(--ph-accent)) 92%, white) 50%, transparent 66%, transparent 100%);
-  background-size: 260% 100%;
-}
+.ph-aurora-rim { transition: opacity 160ms ease, border-color 4500ms ease-in-out; }
+/* It drifts between its two colors as what is typed changes. */
+.ph-aurora-rim[data-turned] { border-color: var(--ph-deck-tint, var(--ph-accent)); }
+/* The light of a new answer. Once the line is entered the box is empty, and the light goes with it. */
+.ph-aurora-sheen { z-index: 3; border-color: rgb(255 255 255 / 92%); }
+.ph-composer-wrap[data-state='idle'] .ph-aurora-sheen { visibility: hidden; }
+:root:not(.dark) .ph-aurora-sheen { border-color: color-mix(in srgb, var(--ph-deck-tint, var(--ph-accent)) 60%, white); }
 .ph-composer-wrap[data-state='typing'] .ph-aurora-bloom { opacity: 0.16; }
 .ph-composer-wrap[data-state='ok'] .ph-aurora-bloom { opacity: 0.28; }
 .ph-composer-wrap[data-state='err'] .ph-aurora-bloom { opacity: 0.16; }
 .ph-composer-wrap[data-state='typing'] .ph-aurora-fill { opacity: 0.08; }
 .ph-composer-wrap[data-state='ok'] .ph-aurora-fill { opacity: 0.14; }
 .ph-composer-wrap[data-state='err'] .ph-aurora-fill { opacity: 0.08; }
-.ph[data-light] .ph-composer-wrap[data-state='typing'] .ph-aurora-bloom { opacity: 0.10; }
-.ph[data-light] .ph-composer-wrap[data-state='ok'] .ph-aurora-bloom { opacity: 0.17; }
-.ph[data-light] .ph-composer-wrap[data-state='err'] .ph-aurora-bloom { opacity: 0.10; }
-.ph[data-light] .ph-composer-wrap[data-state='typing'] .ph-aurora-fill { opacity: 0.05; }
-.ph[data-light] .ph-composer-wrap[data-state='ok'] .ph-aurora-fill { opacity: 0.09; }
-.ph[data-light] .ph-composer-wrap[data-state='err'] .ph-aurora-fill { opacity: 0.05; }
+:root:not(.dark) .ph-composer-wrap[data-state='typing'] .ph-aurora-bloom { opacity: 0.10; }
+:root:not(.dark) .ph-composer-wrap[data-state='ok'] .ph-aurora-bloom { opacity: 0.17; }
+:root:not(.dark) .ph-composer-wrap[data-state='err'] .ph-aurora-bloom { opacity: 0.10; }
+:root:not(.dark) .ph-composer-wrap[data-state='typing'] .ph-aurora-fill { opacity: 0.05; }
+:root:not(.dark) .ph-composer-wrap[data-state='ok'] .ph-aurora-fill { opacity: 0.09; }
+:root:not(.dark) .ph-composer-wrap[data-state='err'] .ph-aurora-fill { opacity: 0.05; }
 .ph-composer-wrap[data-state='typing'] .ph-aurora-rim { opacity: 0.72; }
 .ph-composer-wrap[data-state='ok'] .ph-aurora-rim { opacity: 0.90; }
 .ph-composer-wrap[data-state='err'] .ph-aurora-rim { opacity: 0.68; }
-.ph[data-plain] .ph-aurora-bloom, .ph[data-plain] .ph-aurora-fill, .ph[data-plain] .ph-aurora-rim, .ph[data-plain] .ph-aurora-sheen { display: none; }
+:root[data-contrast='true'] .ph-aurora > * { display: none; }
 .ph-composer {
   position: relative;
   z-index: 1;
@@ -1059,22 +1020,13 @@ html, body, #app {
   gap: 8px;
   min-height: 52px;
   padding: 5px 5px 5px 14px;
-  border: 1px solid var(--ph-card-edge);
   border-radius: var(--ph-radius);
-  background: var(--ph-card-fill);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 38%);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
   transition: border-color 160ms ease, box-shadow 260ms ease;
 }
-.ph[data-light] .ph-composer { box-shadow: 0 4px 14px rgb(32 48 96 / 7%); }
 .ph[data-plain] .ph-composer { box-shadow: none; }
 .ph-composer[data-lit] { border-color: transparent; }
 .ph-composer[data-state='ok'] {
-  box-shadow: 0 8px 24px rgb(0 0 0 / 38%), 0 0 12px color-mix(in srgb, var(--ph-deck-tint, var(--ph-accent)) 22%, transparent);
-}
-.ph[data-light] .ph-composer[data-state='ok'] {
-  box-shadow: 0 4px 14px rgb(32 48 96 / 7%), 0 0 12px color-mix(in srgb, var(--ph-deck-tint, var(--ph-accent)) 22%, transparent);
+  box-shadow: var(--glass-shadow), 0 0 12px color-mix(in srgb, var(--ph-deck-tint, var(--ph-accent)) 22%, transparent);
 }
 .ph[data-plain] .ph-composer[data-lit] { border-color: var(--ph-rule); box-shadow: none; }
 .ph-line { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; min-height: 36px; overflow: hidden; }
@@ -1135,27 +1087,11 @@ html, body, #app {
   max-width: 100%;
   padding: 7px 14px;
   border-radius: 999px;
-  border: 1px solid rgb(255 255 255 / 14%);
-  background: rgb(24 24 28 / 90%);
   color: var(--ph-ink);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 6px 20px rgb(0 0 0 / 42%);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  backdrop-filter: blur(18px) saturate(1.4);
   font: 500 13px/1.2 var(--font-sans);
   animation: ph-toast-in 280ms cubic-bezier(.22, 1.28, .36, 1) both;
 }
-.ph[data-light] .ph-toast {
-  border-color: rgb(23 23 26 / 8%);
-  background: rgb(255 255 255 / 92%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 95%), 0 6px 18px rgb(30 45 90 / 10%);
-}
-.ph[data-plain] .ph-toast {
-  border: 2px solid var(--ph-rule2);
-  background: var(--ph-surface);
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
+.ph[data-plain] .ph-toast { border: 2px solid var(--ph-rule2); }
 .ph-toast-undo {
   flex: none;
   padding: 0;
@@ -1203,16 +1139,22 @@ html, body, #app {
   gap: 6px;
   max-width: 100%;
   padding: 4px 10px;
-  border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface);
   color: var(--foreground);
   font-size: 12px;
   cursor: pointer;
 }
 .composer-option > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer-option[aria-selected='true'] { background: var(--accent); color: var(--accent-foreground); border-color: transparent; }
+.composer-option[aria-selected='true'] {
+  --glass-tint: var(--accent-fill);
+  --lg-label-dark: var(--accent-foreground);
+  --lg-label-light: var(--accent-foreground);
+  background: var(--accent-fill);
+  color: var(--accent-foreground);
+  border-color: transparent;
+}
 .composer-usage { flex-shrink: 2; font-size: 10.5px; opacity: 0.8; }
+.composer-option[aria-selected='true'] .composer-usage { opacity: 0.9; }
 .ph-suggest { padding-inline: 8px; }
 .ph-suggest .composer-option { justify-content: center; border-radius: 999px; }
 
@@ -1410,6 +1352,166 @@ html, body, #app {
   max-height: min(85dvh, calc(100dvh - var(--safe-top) - var(--dialog-bottom) - 16px));
 }
 
+/* On a phone a dialog is a sheet of glass off the bottom edge, which a swipe down puts away. */
+.dialog-sheet {
+  --dialog-bottom: max(var(--safe-bottom), var(--keyboard-inset), 8px);
+  position: fixed;
+  right: calc(var(--safe-right) + 8px);
+  bottom: var(--dialog-bottom);
+  left: calc(var(--safe-left) + 8px);
+  max-height: calc(100dvh - var(--safe-top) - var(--dialog-bottom) - 40px);
+  margin-inline: auto;
+  border-radius: 30px;
+  transform: translateY(var(--drawer-swipe-movement-y, 0px));
+  transition: transform 340ms cubic-bezier(.32, .72, 0, 1);
+}
+.dialog-sheet:is([data-starting-style], [data-ending-style]) { transform: translateY(calc(100% + var(--dialog-bottom))); }
+.dialog-sheet[data-swiping] { transition: none; user-select: none; }
+.dialog-sheet[data-ending-style] { transition-duration: calc(var(--drawer-swipe-strength, 1) * 260ms); }
+.dialog-grabber { flex: none; width: 36px; height: 5px; margin: 7px auto -3px; border-radius: 3px; background: color-mix(in srgb, var(--foreground) 26%, transparent); }
+.dialog-backdrop { opacity: calc(1 - var(--drawer-swipe-progress, 0)); transition: opacity 260ms ease; }
+.dialog-backdrop:is([data-starting-style], [data-ending-style]) { opacity: 0; }
+.dialog-backdrop[data-swiping] { transition: none; }
+
+/* The graph keeps its own drag area while the plot list or range fields scroll beside it. */
+.spatial-dialog {
+  max-height: calc(100dvh - var(--safe-top) - var(--dialog-bottom) - 16px);
+  --plot-height: calc(100dvh - var(--safe-top) - var(--dialog-bottom) - 110px);
+}
+.spatial-dialog > .panel-clip > div:nth-last-child(2) { padding-block: 7px; }
+.spatial-dialog > .panel-clip > div:last-child { padding: 12px; }
+.spatial-layout {
+  container: spatial / size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(45%, 294px);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+  height: min(600px, 68dvh, var(--plot-height));
+  min-height: 116px;
+}
+.spatial-plot {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+}
+.spatial-scale {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 14px;
+  padding: 4px 6px 8px;
+  font: 500 12px/1.35 var(--font-mono);
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.spatial-tabs {
+  display: flex;
+  flex-shrink: 0;
+  width: clamp(120px, 45vw, 244px);
+  border: 1px solid var(--border);
+  background: var(--well);
+  border-radius: 11px;
+  padding: 2px;
+}
+.spatial-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  min-height: 32px;
+  border-radius: 8px;
+  font: 600 13px var(--font-sans);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.spatial-tabs[data-lg-segmented] {
+  border-color: transparent;
+  background: var(--glass-track);
+  border-radius: 11px;
+  --lg-segmented-radius: 11px;
+  --lg-segmented-padding: 2px;
+}
+.spatial-tabs button[aria-selected='true']:not([data-lg-segment]) {
+  background: var(--control-active);
+  color: var(--foreground);
+  box-shadow: var(--control-shadow);
+}
+.spatial-tabs [data-lg-segment][aria-selected='true'] { color: var(--foreground); }
+.spatial-tabs button span { font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.spatial-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 10px;
+  margin-block: 2px;
+}
+.spatial-row code { color: var(--muted-foreground); }
+.spatial-bounds > div:not(:first-child) .spatial-end { display: none; }
+.spatial-row[data-visible='true'] { background: var(--muted); }
+.spatial-row[data-visible='true'] code { color: var(--foreground); }
+@media (hover: hover) {
+  .spatial-row:hover { background: var(--control-hover); }
+}
+@media (pointer: coarse) {
+  .spatial-tabs button { min-height: 44px; }
+}
+@media (max-width: 559px) {
+  .spatial-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) min(34dvh, 276px);
+    height: min(800px, var(--plot-height));
+    gap: 12px;
+  }
+  .spatial-layout[data-editing='true'] {
+    grid-template-rows: minmax(0, 1fr) min(calc(100% - 12px), 260px);
+  }
+  .spatial-scale { gap: 2px 10px; font-size: 11px; }
+  .spatial-tabs button svg { display: none; }
+  .spatial-tabs { width: min(46vw, calc(100vw - 196px)); }
+}
+@media (max-width: 345px) {
+  .spatial-tabs button span { display: none; }
+}
+@media (max-height: 500px) {
+  .spatial-layout { height: var(--plot-height); gap: 10px; }
+}
+@media (max-height: 369px) {
+  .spatial-dialog { --plot-height: calc(100dvh - var(--safe-top) - var(--dialog-bottom) - 94px); }
+  .spatial-dialog > .panel-clip > div:first-child { padding-block: 3px; }
+  .spatial-dialog > .panel-clip > div:last-child { padding-block: 8px; }
+}
+/* Use the space above the keyboard, even when it covers part of the layout viewport. */
+@container spatial (max-height: 535px) and (max-width: 509px) {
+  .spatial-layout[data-editing='true'] .spatial-tools { display: none; }
+}
+@container spatial (max-height: 361px) and (max-width: 509px) {
+  .spatial-layout[data-editing='true'] .spatial-plot { display: none; }
+  .spatial-layout[data-editing='true'] #spatial-panel { grid-row: 1 / -1; justify-content: center; }
+}
+@container spatial (max-height: 255px) {
+  .spatial-fields { padding-block: 0; }
+  .spatial-bounds { row-gap: 2px; margin-bottom: 4px; }
+  .spatial-fields p:not([role='alert']) { display: none; }
+  .spatial-fields p[role='alert'] { margin-block: 0 3px; }
+}
+/* In landscape a keyboard can leave room for just one row of inputs. */
+@container spatial (max-height: 201px) and (min-width: 510px) {
+  .spatial-layout[data-editing='true'] .spatial-plot { display: none; }
+  .spatial-layout[data-editing='true'] #spatial-panel { grid-column: 1 / -1; }
+  .spatial-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .spatial-bounds { flex: 1 0 min(100%, 432px); grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
+  .spatial-bounds > div { display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 2px 4px; }
+  .spatial-bounds > div:not(:first-child) .spatial-end { display: block; }
+  .spatial-actions { flex: 1 0 208px; }
+  .spatial-fields p[role='alert'] { order: 1; flex-basis: 100%; }
+}
+
 @media (pointer: coarse) {
   /* Keep compact visual pills while expanding invisible touch hit areas via ::after (matching iOS hitSlop). */
   .ph-enter, .ph-cancel, .ph-tab, .ph-act, .ph-page, .ph-seg, .ph-toast-btn { position: relative; }
@@ -1472,6 +1574,7 @@ html, body, #app {
   .ph-tab, .ph-tab[aria-checked] { padding-inline: 2px; font-size: 10.5px; }
   .ph-tab-123, .ph-tab-123[aria-checked] { padding-inline: 5px; }
   .ph-tab-sep { margin: 0 1px; }
+  .ph .row-slider [data-lg-slider] { --lg-slider-thumb-width: 20px; --lg-slider-thumb-height: 16px; }
 }
 
 @media (max-height: 350px) and (pointer: coarse) {
@@ -1534,7 +1637,7 @@ html, body, #app {
   }
   body > :not(#app), .app-shell > :not(main),
   .print-controls, .ph-header, .ph-air, .ph-dock, .ph-full, .ph-wires, .ph-graph-open,
-  .row-actions, .row-slider, .ph-actions, .ph-clear, [aria-label='Delete heading'],
+  .row-actions, .row-slider, .ph-actions, .ph-clear, .ph-example > .ph-word, [aria-label='Delete heading'],
   [aria-label='Show figure or numbers'], .print-graph > :not(.print-graph-image) {
     display: none !important;
   }
@@ -1547,7 +1650,7 @@ html, body, #app {
     overflow-wrap: anywhere;
   }
 
-  .print-sheet, .print-flow, .ph, .ph-canvas {
+  .print-sheet, .print-flow, .sheet-col, .ph, .ph-canvas {
     position: static;
     display: block;
     width: auto;
@@ -1558,6 +1661,7 @@ html, body, #app {
   }
 
   .print-flow > *, .ph-col { max-width: none; }
+  .sheet-col > [data-row-id] { margin-left: 0; }
   .print-flow [data-row-id], .ph-col > [data-row-id] { margin-bottom: 5pt; }
 
   .print-graph {
@@ -1573,7 +1677,7 @@ html, body, #app {
 
   .row-card, .ph-graph, .table-cells tr { break-inside: avoid; }
   .row-card .row-answer { max-width: none; white-space: normal; overflow-wrap: anywhere; }
-  .app-shell [data-row-id].surface-glass, .app-shell .ph .ph-block {
+  .app-shell :is([data-row-id], .ph-block):is(.glass, .ph-graph) {
     background: #fff;
     backdrop-filter: none;
     box-shadow: none;

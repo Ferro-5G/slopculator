@@ -1,5 +1,5 @@
 export const shortcuts = {
-  find: { label: 'Find functions and examples', keys: 'K', alternate: '/' },
+  find: { label: 'Find functions, commands and examples', keys: 'K', alternate: '/' },
   sheets: { label: 'Open Sheets & Examples', keys: 'Alt+O' },
   save: { label: 'Save sheet', keys: 'S', alternate: 'Alt+S' },
   history: { label: 'Open History', keys: 'Alt+Y' },

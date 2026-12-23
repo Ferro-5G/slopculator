@@ -23,7 +23,7 @@ Without `SITE_URL`, `npm run build` outputs only `dist/index.html` (the standalo
 | `manifest.webmanifest`, `apple-touch-icon.png` | Home-screen installation metadata and icon |
 | `preview.png`, `sitemap.xml`, `robots.txt` | Link preview image and crawler files |
 
-The landing and privacy pages run no scripts and inline their fonts. The landing page loads the screenshot that fits the viewport. The calculator's content security policy in `_headers` pins the SHA-256 hash of `app.html`'s module script. Deploy the whole output directory together.
+Both pages inline their fonts, and the privacy page runs no script. The landing page runs one, the working example in `site/demo.js`, which the build inlines. It loads the screenshot that fits the viewport once the reader scrolls near it. The content security policies in `_headers` name scripts only by SHA-256 hash: `/` allows the example and `/app` allows `app.html`'s module script. The page is written to read the same with JavaScript off, so its markup carries the example's starting answers. `test/landing.test.ts` checks every answer the page quotes against the engine. The app's policy allows `blob:` workers because the glass renderer runs in one. Deploy the whole output directory together.
 
 Open `/app` once on HTTPS to prepare it for offline reloads. The worker checks the network first and uses the cached app when the network fails. Sheets stay in browser storage. The landing page and privacy page require a connection.
 
@@ -31,14 +31,14 @@ Open `/app` once on HTTPS to prepare it for offline reloads. The worker checks t
 
 ## Including the Redline pre-alpha
 
-Set `REDLINE_WEB_DIR` to a built Redline web bundle containing `index.html` and `app.wasm`. The hosted build copies the entire bundle to `/app-redline/` and adds a pre-alpha link to the landing page's Redline section.
+Set `REDLINE_WEB_DIR` to a built Redline web bundle containing `index.html` and `app.wasm`. The hosted build copies the entire bundle to `/app-redline/` and adds a pre-alpha link to the Redline line in the landing page's footer.
 
 ```sh
 REDLINE_WEB_DIR=/path/to/dist/web SITE_URL=https://your.domain/ npx vite build --outDir dist-site
 node scripts/site-e2e.mjs --no-build
 ```
 
-You can also run `node scripts/sync-redline-web.mjs --from /path/to/dist/web` to stage the bundle in the ignored `redline-web/` directory. With no `--from` argument the helper uses `../slopculator-redline/dist/web`. Hosted builds use the staged bundle when `REDLINE_WEB_DIR` is unset. Without either input, the build omits Redline, and the Redline section says this copy of the site doesn't include it. Pass `--emptyOutDir` when rebuilding into a dedicated output directory outside the checkout so Vite clears old assets.
+You can also run `node scripts/sync-redline-web.mjs --from /path/to/dist/web` to stage the bundle in the ignored `redline-web/` directory. With no `--from` argument the helper uses `../slopculator-redline/dist/web`. Hosted builds use the staged bundle when `REDLINE_WEB_DIR` is unset. Without either input, the build omits Redline, and the footer links only to the page about it. Pass `--emptyOutDir` when rebuilding into a dedicated output directory outside the checkout so Vite clears old assets.
 
 The Cloudflare Pages `release` build requires `SITE_URL` and a Redline bundle. Commit the verified bundle under `redline-web/` in the public release tree so Pages can build it. The sync script stages an ignored directory, so use `git add -f redline-web/` when preparing that public release commit.
 

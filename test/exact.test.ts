@@ -335,7 +335,7 @@ describe('the lexer keeps literals as typed', () => {
     const t = tokenize('9007199254740993 + 0.1')[0];
     expect(t.value).toBe('9007199254740993');
     expect(t.num).toBe(9007199254740992);
-    expect(parse('1e308')).toEqual({ k: 'num', v: 1e308, s: '1e308' });
+    expect(parse('1e308')).toEqual({ k: 'num', v: 1e308, s: '1e308', pos: 0 });
   });
 });
 

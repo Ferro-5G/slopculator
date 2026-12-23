@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { loadInitialDoc, normalizeWebDoc, parseWebSheet, saveDocToStorage, STORAGE_KEYS } from '../src/app/store';
+import { isSameSheet, loadInitialDoc, makeExprRow, normalizeWebDoc, parseWebSheet, saveDocToStorage, STORAGE_KEYS } from '../src/app/store';
 import { evaluateDocument, MAX_SHEET_ROWS } from '../src/engine/document';
-import { cleanBody, sheetAsText, sheetStore, tableAsCsv } from '../src/ui/document';
+import { cleanBody, sheetAsText, sheetStore, tableAsCsv, type DocRow } from '../src/ui/document';
 import { expressionLink, readLinkQueries } from '../src/ui/links';
 import { fileStem } from '../src/app/download';
 import { formatShortcut, shortcutFor, shortcuts, workspaceChord } from '../src/app/shortcuts';
@@ -220,5 +220,22 @@ describe('sheet I/O', () => {
     const range = wholeAwareRange(Number.MIN_VALUE);
     expect(range.step).toBeGreaterThan(0);
     expect(Number.isFinite((range.max - range.min) / range.step)).toBe(true);
+  });
+});
+
+describe("whether another tab's sheet is the one open here", () => {
+  const [a, b, c] = ['1', '2', '3'].map((text) => makeExprRow(text));
+  const example = makeExprRow('bill = 80', 0, { example: true }), blank = makeExprRow('');
+  it.each<[string, DocRow[], DocRow[], boolean, boolean]>([
+    ['a line was added', [a], [a, b], true, true],
+    ['a line was changed', [a, b], [a, { ...b, text: '20' } as DocRow], true, true],
+    ['a line was removed', [a, b], [a], true, false],
+    ['it is another sheet', [a, b], [c], false, false],
+    ['it is a new, empty sheet', [a], [blank], false, false],
+    ['there is nothing here to keep', [blank], [a], true, true],
+    ['there is only the example here', [example], [a], true, true],
+  ])('%s', (_, mine, theirs, unnamed, named) => {
+    expect(isSameSheet(mine, theirs, false)).toBe(unnamed);
+    expect(isSameSheet(mine, theirs, true)).toBe(named);
   });
 });

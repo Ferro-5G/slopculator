@@ -87,6 +87,26 @@ describe('the undo stack', () => {
     expect(u.top()).toBe(step);
   });
 
+  it('cancels a step as if it had never happened', () => {
+    const u = new UndoStack();
+    const log: string[] = [];
+    const step = (label: string) => u.push({ label, undo: () => log.push(`-${label}`), redo: () => log.push(`+${label}`) });
+    for (let k = 0; k <= UNDO_DEPTH; k++) step(String(k));
+    u.undo();
+    step('one more');
+    const drag = step('drag');
+    expect(u.canRedo).toBe(false);
+    const before = [...u.steps].slice(0, -1);
+    u.cancel(drag);
+    expect(log.at(-1)).toBe('-drag');
+    expect([...u.steps].slice(-before.length)).toEqual(before);
+    expect(u.size).toBe(UNDO_DEPTH);
+    u.undo();
+    u.cancel(step('drag again'));
+    expect(u.peekRedo()?.label).toBe('one more');
+    expect(u.redo()?.label).toBe('one more');
+  });
+
   it('says so when there is nothing to undo or redo', () => {
     const u = new UndoStack();
     expect(u.undo()).toBeNull();

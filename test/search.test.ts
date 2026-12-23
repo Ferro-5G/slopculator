@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { findDefaults, findInsert, functionCatalog, pushRecent, searchFunctions, searchScore, SYNONYMS } from '../src/ui/search';
+import { readFileSync } from 'node:fs';
+import { COMMAND_WORDS, findDefaults, findInsert, functionCatalog, pushRecent, searchCommands, searchExamples, searchFunctions, searchScore, SYNONYMS } from '../src/ui/search';
 import { BUILTINS } from '../src/engine/builtins';
+import { isUnit } from '../src/engine/units';
 
 const top = (q: string, n = 3) => searchFunctions(q).slice(0, n).map((e) => e.name);
 
@@ -149,4 +151,61 @@ it('treats punctuation literally and bounds a burst of recent functions', () => 
   const newest = recent.at(-1)!;
   expect(findDefaults(catalog, pushRecent(recent, newest)).slice(0, 6).map((entry) => entry.name))
     .toEqual([newest, ...recent.slice(0, -1)]);
+});
+
+describe('everyday words', () => {
+  const commands = Object.keys(COMMAND_WORDS).filter((label) => label !== 'Light Mode').map((label) => ({ label }));
+  const found = (q: string) => [...searchFunctions(q).map((e) => e.name), ...searchCommands(q, commands).map((c) => c.label), ...searchExamples(q).map((ex) => ex.title)];
+
+  it.each([
+    ['tip', 'Split a bill'],
+    ['split', 'Split a bill'],
+    ['split the bill', 'Split a bill'],
+    ['tip calculator', 'Split a bill'],
+    ['discount', 'pctchange'],
+    ['discount', 'Discount and tax'],
+    ['percent off', 'pctchange'],
+    ['percent change', 'pctchange'],
+    ['tax', 'Discount and tax'],
+    ['mortgage', 'pmt'],
+    ['mortgage', 'Loan payment'],
+    ['cups', 'convert'],
+    ['cups to ml', 'convert'],
+    ['tablespoons', 'convert'],
+    ['table', 'Add Data Table'],
+    ['steps', 'Show Steps'],
+    ['dark', 'Dark Mode'],
+    ['dark mode', 'Dark Mode'],
+    ['print', 'Print / Save as PDF'],
+    ['share', 'Copy Share Link'],
+    ['settings', 'Modes & Appearance'],
+    ['undo', 'Undo'],
+    ['excel', 'Import CSV or TSV'],
+    ['3d', '3D Graph'],
+  ])('finds %s', (q, what) => {
+    expect(found(q)).toContain(what);
+  });
+  it('puts the command whose own name says it first', () => {
+    const first = (q: string) => searchCommands(q, commands)[0]?.label;
+    expect(['table', 'steps', 'dark', 'print', 'share', 'clear', 'history'].map(first)).toEqual(
+      ['Add Data Table', 'Show Steps', 'Dark Mode', 'Print / Save as PDF', 'Copy Share Link', 'Clear Sheet', 'History'],
+    );
+  });
+  it('names no command for an empty search, a stray letter or a function', () => {
+    for (const q of ['', '  ', 'c', 'pr', 'the', 'normalcdf', 'qqqzzz']) expect(searchCommands(q, commands), q).toEqual([]);
+    for (const q of ['', '(', '^', 'a', 'qqqzzz']) expect(searchExamples(q), q).toEqual([]);
+    expect(searchExamples('z-sc').map((ex) => ex.id)).toEqual(['zscore']);
+    // On the way to "tip", Find has it already.
+    expect(searchExamples('ti').map((ex) => ex.title)).toContain('Split a bill');
+  });
+  it('has no words for a command the app has dropped or renamed', () => {
+    const app = readFileSync(new URL('../src/app/App.tsx', import.meta.url), 'utf8');
+    for (const label of Object.keys(COMMAND_WORDS)) expect([`'${label}'`, `'${label}…'`].some((s) => app.includes(s)), label).toBe(true);
+  });
+  it('sends only units convert knows to convert', () => {
+    for (const unit of ['cups', 'cup', 'tablespoons', 'tbsp', 'teaspoons', 'tsp', 'ounces', 'oz', 'grams', 'pints', 'quarts', 'ml', 'yards', 'cm', 'mm', 'mph', 'litres']) {
+      expect(SYNONYMS.convert, unit).toContain(unit);
+      expect(isUnit(unit), unit).toBe(true);
+    }
+  });
 });

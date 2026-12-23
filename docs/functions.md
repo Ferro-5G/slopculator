@@ -7,7 +7,7 @@ Every built-in function, grouped by area. Press `Ctrl+K` (`⌘K` on Mac) in the 
 - Operators: `+ − × ÷ ^ √ ∛ nthroot |x| ! %`, `floor`, `ceil`, `round(x, n)`, `mod`, `π`, `e`, `1.5E3`.
 - References: `ans` is the line above. With Line letters on, line 1 is `A`, line 2 is `B`, and so on.
 - Definitions: `a = 3` defines a variable with a slider; `f(x) = x^2` defines a reusable graphed function.
-- Natural syntax: `2x`, `nt`, `sin 30`, `sin30`, `sqrt 16`, `ln2`, `abs -5`, `10% of 50`, `7 mod 3`, `1 000 000`.
+- Natural syntax: `2x`, `nt`, `sin 30`, `sin30`, `sqrt 16`, `ln2`, `abs -5`, `10% of 50`, `7 mod 3`, `2 1/4` (a mixed number, 2.25), `1,000,000` or `1 000 000`.
 - Logs: `log`, `ln`, `log_2(8)`, `log2(8)`, `log₂(8)`, `log(b, x)`.
 - Solving: `solve(1000(1.05)^t = 2000, t)`, or bounded `solve(sin(x) = 0.5, x, 0, 360)`.
 - Finance: `simple(P, r, t)`, `compound(P, r, n, t)`, `continuous(P, r, t)`, `pmt(rate, n, loan)`, `fvannuity(rate, n, payment)`, `pvannuity`, `pctchange(old, new)`.
@@ -71,6 +71,7 @@ Turn on **Exact** (`Ctrl+Alt+E`) for fraction, root, and `π` outputs (`3/8`, `�
 - Polynomials: `roots(1, -6, 11, -6)`, `polyval({1, -3, 2}, 5)`.
 - Bases: `hex`, `bin`, `oct`, `base(n, b)` (bases 2 to 36), `dec("ff", 16)`, `dec("0b101")`.
 - Units: `convert(5, "mi", "km")` covers length, mass, time, volume, area, speed, temperature, data (kB/KiB), angle, pressure, power, energy, flow, Btu/lb, humidity ratio, density, ΔT, and R-value.
+- Unit phrases: `5 mi to km`, `72 F in C`, `3 1/2 ft to in`, and two units together: `5 ft 11 in to cm`, `10 lb 4 oz to kg`, `1 h 30 min to s`.
 - Inside quoted units, use `*`, `/`, and whole-number powers such as `ft^2`. For example, `convert(500, "CFM/ft^2", "fpm")` returns 500 and `convert(2, "ft/m", "1")` returns 0.6096. Use `dF`, `dC`, `dR`, or `dK` for temperature differences in a compound unit.
 
 ## Other calculator syntax

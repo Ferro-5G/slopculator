@@ -36,10 +36,10 @@ A feature or behavior reaches every front end together, unless the platform is t
 | When | Run |
 | --- | --- |
 | Any change | `npm run lint`, `npm run typecheck`, `npm test` |
-| Anything visible on the web or desktop | `npm run build`, then `npm run e2e` (or `npm run cli -- ...` / `npm run fuzz:ui`) |
-| Before asking for review | `npm run verify`: everything CI runs, then the browser suite |
+| Anything visible on the web or desktop | `npm run build`, then `npm run e2e` (or `npm run cli -- ...` / `npm run fuzz:ui`), and record a proof video with `npm run proof` |
+| Before asking for review | `npm run verify` plus a proof video in `.shots/proof/` for any UI or interactive change (see [docs/pr-proof.md](docs/pr-proof.md)) |
 
-The browser suite and native builds are heavy, so run one at a time. See [docs/feature-map.md](docs/feature-map.md) for feature names and CLI verification recipes, and [docs/statecharts.md](docs/statecharts.md) for interactive state machines.
+The browser suite and native builds are heavy, so run one at a time. See [docs/feature-map.md](docs/feature-map.md) for feature names and CLI verification recipes, [docs/statecharts.md](docs/statecharts.md) for interactive state machines, and [docs/pr-proof.md](docs/pr-proof.md) for recording and attaching PR proof videos (never commit `.shots/` videos to git).
 
 `npm run lint` enforces these rules beyond the shared layers above:
 
@@ -47,6 +47,7 @@ The browser suite and native builds are heavy, so run one at a time. See [docs/f
 - `console.log` is disallowed in `src/` and `mobile/src/`.
 - Files outside `mobile/` and `src-tauri/` cannot statically import from those directories (`src/`, `test/`, and `site/` cannot import from them at all).
 - Inside `mobile/src/`, `state/` and `lib/` stay below `components/` and `app/`, and `components/` does not import from `app/`.
+- Panels wear the shared Liquid Glass. On the web only `src/app/glass.css` sets a `backdrop-filter`, and nothing in `src/app/` paints a panel with `bg-[var(--surface)]` or `bg-[var(--popover)]`: use `.glass`, `.glass-thick` or `.glass-inset`. `src/app/glass/scene.tsx` draws them, and a new pane needs nothing but the class. In `mobile/src/`, only `GlassSurface.tsx` imports `expo-glass-effect`.
 - Stray Markdown files outside `docs/` and the repo root docs fail lint.
 - A file can't gain a `setTimeout`/`sleep`, `requestAnimationFrame`, or `useEffect` (in `src/app/` and `mobile/src/`) past its number in `scripts/lint-baseline.json` or `mobile/lint-baseline.json`. Wait on a real condition, derive state during render, or run work in an event handler. If one is truly needed, say why in a comment at the call and raise the number.
 - When a file loses one, the lint lowers its number. Commit that change.

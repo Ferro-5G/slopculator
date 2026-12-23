@@ -24,7 +24,7 @@ Each call reads the sheet as it is at that moment, so `setLines` followed by `li
 Opening `index.html#q=normalcdf(-inf,-2.5)&q=zscore(180,280,40)` (or `/app#q=...` on the hosted site) appends those lines to the open sheet as one undoable step.
 
 - Limit: 50 lines, 1,000 characters each.
-- Lines that try to redefine a built-in function or an existing sheet variable are skipped.
+- Lines that define a name the sheet already defines or uses are skipped. A variable can share a built-in function's name, such as `total`, if the sheet doesn't use that function. Lines that redefine a built-in function or constant itself are added only to a sheet that uses no names.
 - Only the `#` fragment is read (`?q=` is ignored), so browsers never send the math to a server.
 
 Every control carries an accessible label, so tools like Playwright can drive the page by role and name (as `scripts/e2e.mjs` does).

@@ -3,8 +3,8 @@ import { children, isGraphVar, lettersOf, namesIn } from '../engine/ast';
 import { BUILTINS, CONSTANTS } from '../engine/builtins';
 import { lineDefines, parseLine, parseLineSpanned, type RowInput, type RowResult } from '../engine/document';
 import { RESERVED, type Settings } from '../engine/evaluator';
-import { canonicalName, lexedText } from '../engine/lexer';
-import { inParens, isHeading, type Node, type Spanned } from '../engine/parser';
+import { canonicalName, lexedText, withoutThousands } from '../engine/lexer';
+import { inParens, isHeading, isMixed, type Node, type Spanned } from '../engine/parser';
 import { isFitNode } from '../engine/regress';
 import { anyCase } from '../engine/resolve';
 import { unitPhrase } from '../engine/units';
@@ -298,7 +298,7 @@ function makeInspector(rows: readonly CanvasRow[], results: readonly (RowResult 
           return { model, tree, parts };
         }
       }
-    } else if (rhs.k === 'num' || (rhs.k === 'un' && rhs.a.k === 'num' && model.name && !inParens(rhs.a))) {
+    } else if (rhs.k === 'num' || isMixed(rhs) || (rhs.k === 'un' && (rhs.a.k === 'num' || isMixed(rhs.a)) && model.name && !inParens(rhs.a))) {
       describe(numberTemplate);
       return { model, tree, parts };
     } else if (rhs.k === 'list' || result && rowPorts(row, result)?.kind === 'list' && rhs.k === 'bracket') {
@@ -425,7 +425,7 @@ const exprRow = (rows: readonly CanvasRow[], id: string): ExprRow | undefined =>
 function replacePins(text: string, inspection: NodeInspection, index: number, value: string): string | null {
   const replacement = parseValue(value);
   if (!replacement || replacement.k === 'rel' || !inspection.model.inputs[index]?.editable) return null;
-  const expression = unitPhrase(value) ?? lexedText(value);
+  const expression = unitPhrase(value) ?? withoutThousands(lexedText(value));
   const parts = [...inspection.parts[index]].sort((a, b) => b.span[0] - a.span[0]);
   const expected = new Map<Node, Node>();
   let edited = text;

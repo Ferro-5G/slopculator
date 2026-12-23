@@ -42,6 +42,16 @@ describe('prettyText', () => {
     ['convert(5, "mi", "km")', 'convert(5, "mi", "km")'],
     ['{1, 2, 3}', '{1, 2, 3}'],
     ['x^(1/2)', 'x^(1/2)'],
+    ['2 1/4 * 1.5', '2 1/4 × 1.5'],
+    ['1 3/4 + 2 1/2', '1 3/4 + 2 1/2'],
+    ['-1 1/2', '−1 1/2'],
+    ['80 + 2 1/2%', '80 + 2 1/2%'],
+    ['2 1/2 a', '2 1/2 × a'],
+    ['1½^2', '(1 1/2)²'],
+    ['6 / 1 1/2', '6/(1 1/2)'],
+    ['3 * 2 1/4 / 5', '(3 × 2 1/4)/5'],
+    ['2 (1/4)', '2(1/4)'],
+    ['income = 3,400', 'income = 3400'],
   ])('%s → %s', (src, out) => {
     expect(prettyText(src)).toBe(out);
   });
@@ -85,6 +95,13 @@ describe('typeset', () => {
     expect(kinds(typeset('x^2/4', { stack: false }))).toEqual(['sup', '/', '4']);
   });
 
+  it('sets a mixed number as 2 against its fraction, and spaces it where the fraction is on the line', () => {
+    const quarter = { t: 'frac', num: [{ t: 'run', s: '1', role: 'num' }], den: [{ t: 'run', s: '4', role: 'num' }] };
+    expect(typeset('2 1/4')).toEqual([{ t: 'run', s: '2', role: 'num' }, quarter]);
+    expect(typeset('2 1/4 * 3')!.slice(0, 3)).toEqual([{ t: 'run', s: '2', role: 'num' }, quarter, { t: 'run', s: '×', role: 'op' }]);
+    expect(typeset('2 1/4', { stack: false })!.map((b) => (b.t === 'run' ? b.s : b.t))).toEqual(['2', ' ', '1', '/', '4']);
+    expect(typeset('2 (1/4)')!.map((b) => b.t)).toEqual(['run', 'fence']);
+  });
   it('stacks short nested fractions and keeps long fractions and exponents inline', () => {
     expect(kinds(typeset('(price + tax + shipping)/4'))).toEqual(['fence', '/', '4']);
     const f = typeset('(1/2)/3')![0];

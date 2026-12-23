@@ -220,11 +220,12 @@ export const undefinedNameText = (name: string, hint: string | null): string =>
   `${unknownNameText(name)}. ${hint ? `Did you mean ${hint}? Or define` : 'Define'} it on its own line, like ${name} = 5`;
 export const unknownFunctionText = (name: string, hint: string | null = null): string =>
   `Unknown function "${name}"${hint ? `. Did you mean ${hint}?` : ''}`;
-export const emptyLineText = (name: string): string => `Line ${name} is empty`;
+export const emptyLineText = (name: string): string => `Line ${name} is empty. Enter a value on line ${name}`;
 export const varErrorText = (name: string, message: string): string => `"${name}" has an error: ${message}`;
 export const FUNCTION_DEPTH = 'Too many nested function calls. Check for recursion or shorten the call chain';
-const FUNCTION_CYCLE = 'Circular function calls follow ';
-export const functionCycleText = (path: string[]): string => FUNCTION_CYCLE + path.join(' → ');
+const FUNCTION_CYCLE = 'Circular function loop: ';
+const FUNCTION_CYCLE_FIX = '. Break the cycle in one definition';
+export const functionCycleText = (path: string[]): string => FUNCTION_CYCLE + path.join(' → ') + FUNCTION_CYCLE_FIX;
 /** Every division by zero says this first; some say why after it ("…: total heat is 0"). */
 export const DIVISION_BY_ZERO = 'Division by zero';
 export const divisionByZeroText = (why = ''): string => `${DIVISION_BY_ZERO}${why}`;
@@ -256,7 +257,7 @@ export function readError(message: string): ErrorForm {
   if (message === EMPTY_PARENS) return { k: 'emptyParens' };
   if (message === TOO_BIG) return { k: 'tooBig' };
   if (message === FUNCTION_DEPTH) return { k: 'functionDepth' };
-  if (message.startsWith(FUNCTION_CYCLE)) return { k: 'functionCycle', path: message.slice(FUNCTION_CYCLE.length).split(' → ') };
+  if (message.startsWith(FUNCTION_CYCLE)) return { k: 'functionCycle', path: message.slice(FUNCTION_CYCLE.length).replace(FUNCTION_CYCLE_FIX, '').split(' → ') };
   let m = /^"([^"]+)" has an error: ([\s\S]*)$/.exec(message);
   if (m) return { k: 'inVar', name: m[1], inner: readError(m[2]) };
   m = /^Expected "(.+?)" to close (.+?), got (.+)$/.exec(message);

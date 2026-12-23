@@ -233,6 +233,27 @@ export function formatDelta(now: number, start: number): string | null {
   return `${sign}${p < 100 ? p.toFixed(1) : p.toFixed(0)}%`;
 }
 
+/** Every line's number, by row id: what a drag measures its changes from. */
+export function lineNumbers(rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[]): Map<string, number> {
+  const out = new Map<string, number>();
+  rows.forEach((row, k) => {
+    const v = results[k]?.error ? undefined : results[k]?.value;
+    if (typeof v === 'number') out.set(row.id, v);
+  });
+  return out;
+}
+
+/** How far each line's answer has moved since `start`. A slider's line already says its number, so it has no label. */
+export function lineDeltas(start: ReadonlyMap<string, number>, rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [id, now] of lineNumbers(rows, results)) {
+    const was = start.get(id);
+    const label = was === undefined || results[rows.findIndex((r) => r.id === id)]?.slider ? null : formatDelta(now, was);
+    if (label) out.set(id, label);
+  }
+  return out;
+}
+
 /** How far a value moved, as itself (+2, −0.7321): a line's steps show their changes this way. Null when it didn't. */
 export function formatChange(now: number, start: number): string | null {
   if (!Number.isFinite(now) || !Number.isFinite(start) || now === start) return null;

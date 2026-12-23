@@ -1,13 +1,14 @@
 import { type CSSProperties, forwardRef, memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, Maximize2, Pause, Play, RotateCcw, Spline, ZoomIn, ZoomOut } from 'lucide-react';
 import type { RowResult } from '../engine/document';
-import { atLeast } from '../ui/appearance';
+import { atLeast, fade } from '../ui/appearance';
+import { airStrength } from '../ui/glass';
 import type { DocRow } from '../ui/document';
-import { draggablePoints, draggedLines } from '../ui/plotmodel';
-import { wholeAwareRange, type SliderRange } from '../ui/slider';
+import { draggablePoints, draggedLines, wantsDegreeWaves } from '../ui/plotmodel';
+import { movesPercent, wholeAwareRange, type SliderRange } from '../ui/slider';
 import { Graph, type Draggable, type Drawable } from './graph';
-import { paletteCurve, type Palette } from '../ui/palettes';
-import { Button, Menu, Slider } from './ui';
+import { analogousTint, paletteCurve, type Palette } from '../ui/palettes';
+import { Button, GlassGroup, LiquidCluster, Menu, Slider } from './ui';
 
 export interface GraphPaneHandle {
   fitAll: () => void;
@@ -50,6 +51,7 @@ function QuickGraphSlider({
   row,
   name,
   value,
+  percent,
   color,
   playing,
   onChange,
@@ -58,6 +60,7 @@ function QuickGraphSlider({
   row: DocRow;
   name: string;
   value: number;
+  percent: boolean;
   color: string;
   playing: boolean;
   onChange: (v: number) => void;
@@ -86,7 +89,7 @@ function QuickGraphSlider({
         aria-label={playing ? `Pause ${name}` : `Play ${name}`}
         onClick={() => onTogglePlay(range)}
         style={{ color }}
-        className="inline-flex size-6 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--control)] hover:bg-[var(--control-hover)] cursor-pointer"
+        className="inline-flex size-6 items-center justify-center rounded-full border border-[var(--control-edge)] bg-[var(--control)] hover:bg-[var(--control-hover)] cursor-pointer"
       >
         {playing ? <Pause className="size-3" /> : <Play className="size-3" />}
       </button>
@@ -110,7 +113,7 @@ function QuickGraphSlider({
         />
       </div>
       <span className="min-w-[38px] text-right font-mono text-[12px] text-[var(--muted-foreground)]">
-        {Number(value.toPrecision(4))}
+        {Number(value.toPrecision(4))}{percent && '%'}
       </span>
     </div>
   );
@@ -146,6 +149,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
   const isPhoneRef = useRef(isPhone);
   isPhoneRef.current = isPhone;
   const [mark, setMark] = useState('');
+  const [offerFit, setOfferFit] = useState(false);
 
   const drawables = useMemo<Drawable[]>(() => {
     const out: Drawable[] = [];
@@ -162,6 +166,8 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
     return out;
   }, [rows, results, palette]);
 
+  const waves = useMemo(() => wantsDegreeWaves(rows, results, deg), [rows, results, deg]);
+
   const onPointDragRef = useRef(onPointDrag);
   onPointDragRef.current = onPointDrag;
   // Each point keeps the sliders it had when this list was made. The graph holds on to the one it is dragging, so
@@ -176,7 +182,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
   );
 
   const sliders = useMemo(() => {
-    const out: { row: DocRow; name: string; value: number; color: string }[] = [];
+    const out: { row: DocRow; name: string; value: number; percent: boolean; color: string }[] = [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const r = results[i];
@@ -185,6 +191,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
           row,
           name: r.slider.name,
           value: r.slider.value,
+          percent: movesPercent(r.slider),
           color: atLeast(paletteCurve(palette, row.color), palette.dark ? '#25252b' : '#e9e9ed', 4.5),
         });
       }
@@ -208,6 +215,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
     if (!host) return;
     const g = new Graph(host, () => isPhoneRef.current);
     graphRef.current = g;
+    g.onFitOffer = setOfferFit;
     const media = window.matchMedia('print');
     const image = printImage.current;
     const capture = () => {
@@ -244,7 +252,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
       items: drawables,
       draggables,
       piTicks: !deg,
-      degreeWaves: deg,
+      degreeWaves: waves,
       asymptotes: true,
       activeRowId,
       hoverRowId,
@@ -252,7 +260,8 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
     if (drawables.length && g.distributionsNeedFit()) {
       g.fitAll(false);
     }
-  }, [drawables, draggables, deg, activeRowId, hoverRowId]);
+    g.playing = playingRowId !== null;
+  }, [drawables, draggables, deg, waves, activeRowId, hoverRowId, playingRowId]);
 
   useLayoutEffect(() => {
     graphRef.current?.refreshTheme();
@@ -260,7 +269,7 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
 
   const handleCopy = async () => {
     const ok = await graphRef.current?.copyImage();
-    onToast(ok ? 'Graph copied to clipboard' : 'Could not copy graph image');
+    onToast(ok ? 'Graph copied to clipboard' : 'Could not copy image. Try Download PNG instead.');
   };
 
   const handleDownload = async () => {
@@ -283,14 +292,22 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
     },
   }));
 
+  // White glass can't be seen on white paper, so in Light the plot stands on a cool grey. The grid is see-through ink, so it
+  // stays a shade of the ground wherever the air lights it.
+  const paper = !palette.dark && !palette.hc;
+  const lines = palette.hc ? [palette.grid, palette.gridMajor]
+    : palette.dark ? ['rgba(255, 255, 255, 0.045)', 'rgba(255, 255, 255, 0.1)'] : ['rgba(28, 36, 72, 0.05)', 'rgba(28, 36, 72, 0.11)'];
+  const [airNear, airFar] = airStrength(palette);
   return (
     <section
       className="print-graph absolute inset-0 overflow-hidden bg-[var(--graph-bg)]"
       aria-label="2D Graph"
       style={{
-        '--graph-bg': palette.graphBg,
-        '--graph-grid': palette.grid,
-        '--graph-grid-major': palette.gridMajor,
+        '--graph-bg': paper ? '#eef0f5' : palette.graphBg,
+        '--graph-grid': lines[0],
+        '--graph-grid-major': lines[1],
+        '--graph-air-1': airNear ? fade(palette.accent2, airNear) : '',
+        '--graph-air-2': airFar ? fade(analogousTint(palette.accent2, palette.dark), airFar) : '',
         '--graph-axis': palette.axis,
         '--graph-mark': palette.axis,
         '--graph-flat': palette.hc ? '1' : '0',
@@ -332,25 +349,36 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
 
       {!drawables.length && !covered && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center" style={{ left: offsetLeftPx, top: coverTopPx, bottom }}>
-          <div className="surface-glass rounded-xl px-4 py-3 text-center">
-            <div className="text-[13px] font-semibold">Plot a curve</div>
+          <div className="glass rounded-[var(--glass-radius)] px-4 py-3 text-center">
+            <div className="text-[13px] font-semibold">Nothing plotted yet</div>
             <div className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
-              Try <code className="font-mono text-[var(--foreground)]">y = sin(x)</code> or{' '}
+              Enter <code className="font-mono text-[var(--foreground)]">y = sin(x)</code> or{' '}
               <code className="font-mono text-[var(--foreground)]">x^2 + y^2 = 16</code>
             </div>
           </div>
         </div>
       )}
 
+      {offerFit && drawables.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 z-[3] grid place-items-center" style={{ left: offsetLeftPx, top: coverTopPx, bottom }}>
+          <div className="pointer-events-auto">
+            <GlassGroup>
+              <Button variant="ghost" size="sm" onClick={() => graphRef.current?.fitAll(true)}>Fit curves</Button>
+            </GlassGroup>
+          </div>
+        </div>
+      )}
+
       {showSliders && (
-        <div className="absolute bottom-4 left-4 z-10 w-[min(290px,calc(100%-32px))]">
-          <div className="surface-glass flex flex-col gap-1.5 rounded-xl px-3 py-2.5">
+        <div className="quick-sliders absolute bottom-4 left-4 z-10 w-[min(290px,calc(100%-32px))]">
+          <div className="glass flex flex-col gap-1.5 rounded-[var(--glass-radius)] px-3 py-2.5">
             {sliders.map((s) => (
               <QuickGraphSlider
                 key={s.row.id}
                 row={s.row}
                 name={s.name}
                 value={s.value}
+                percent={s.percent}
                 color={s.color}
                 playing={playingRowId === s.row.id}
                 onChange={(v) => onSliderChange(s.row.id, s.name, v)}
@@ -362,46 +390,46 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
       )}
 
       {covered ? null : !isPhone ? (
-        <div className="absolute right-4 bottom-4 z-10 flex items-center gap-1.5">
+        <LiquidCluster className="absolute right-4 bottom-4 z-10 flex items-center gap-1.5">
           {curves.length > 0 && <Menu aria-label="Graph curves" trigger={<Spline className="size-3.5" />} items={curves} />}
-          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
+          <GlassGroup>
             <Button variant="ghost" size="icon-sm" aria-label="Zoom out" title="Zoom out" onClick={() => graphRef.current?.zoomStep(1.4)}>
               <ZoomOut className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Zoom in" title="Zoom in" onClick={() => graphRef.current?.zoomStep(1 / 1.4)}>
               <ZoomIn className="size-3.5" />
             </Button>
-          </div>
-          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
+          </GlassGroup>
+          <GlassGroup>
             <Button variant="ghost" size="icon-sm" aria-label="Fit curves" title="Fit curves" onClick={() => graphRef.current?.fitAll(true)}>
               <Maximize2 className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Reset view" title="Reset view" onClick={() => graphRef.current?.reset(true)}>
               <RotateCcw className="size-3.5" />
             </Button>
-          </div>
-          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
+          </GlassGroup>
+          <GlassGroup>
             <Button variant="ghost" size="icon-sm" aria-label="Copy PNG" title="Copy PNG" disabled={!drawables.length} onClick={() => { void handleCopy(); }}>
               <Copy className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Download PNG" title="Download PNG" disabled={!drawables.length} onClick={() => { void handleDownload(); }}>
               <Download className="size-3.5" />
             </Button>
-          </div>
-        </div>
+          </GlassGroup>
+        </LiquidCluster>
       ) : (
         <div
           className="absolute right-2.5 z-10 transition-[bottom] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
           style={{ bottom: `calc(${coverBottomPx}px + 10px)` }}
         >
-          <div className="surface-glass inline-flex items-center gap-0.5 rounded-lg p-0.5">
+          <GlassGroup>
             <Button variant="ghost" size="icon-sm" aria-label="Fit curves" onClick={() => graphRef.current?.fitAll(true)}>
               <Maximize2 className="size-3.5" />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Reset view" onClick={() => graphRef.current?.reset(true)}>
               <RotateCcw className="size-3.5" />
             </Button>
-          </div>
+          </GlassGroup>
         </div>
       )}
     </section>

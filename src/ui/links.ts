@@ -1,9 +1,12 @@
-import { lettersOf } from '../engine/ast';
+import { isGraphVar, lettersOf, namesIn } from '../engine/ast';
 import { BUILTINS, CONSTANTS } from '../engine/builtins';
-import { lineDefines, lineName, type RowInput } from '../engine/document';
+import { lineDefines, lineName, parseLine, type RowInput, type RowResult } from '../engine/document';
 import { canonicalName, tokenize } from '../engine/lexer';
+import { isHeading } from '../engine/parser';
 import { anyCase } from '../engine/resolve';
+import { localNames } from './canvas';
 import { linesLabel } from './document';
+import { fitParams, isFitLine } from './ports';
 
 /**
  * A link (#q=…) adds lines to whatever sheet is open, and those lines are someone else's text. Enough of them to share
@@ -18,17 +21,17 @@ const MAX_LINK_LENGTH = 1_000_000;
 
 /** Expression links carry source lines. The receiver evaluates them with their current sheet's modes. */
 export function expressionLink(rows: readonly RowInput[], base = PUBLIC_APP_URL): { url: string } | { message: string } {
-  if (rows.some((row) => row.kind === 'table')) return { message: 'Expression links only include sheets without data tables' };
+  if (rows.some((row) => row.kind === 'table')) return { message: 'Links cannot include data tables. Use Export JSON instead.' };
   const lines = rows.flatMap((row) => row.kind === 'expr' && row.text.trim() ? [row.text] : []);
   if (!lines.length) return { message: 'Nothing on the sheet to link' };
   const { dropped, clashes } = linkLines(lines);
   if (dropped) return { message: 'Use a sheet export for more than 50 expressions or lines over 1,000 characters' };
-  if (clashes.length) return { message: `An expression link can't redefine ${orList([...new Set(clashes)])}` };
+  if (clashes.length) return { message: `A share link can hold one definition of each name. Remove the extra ${orList([...new Set(clashes)], 'and')}` };
   try {
     const hash = lines.map((line) => `q=${encodeURIComponent(line)}`).join('&');
     return { url: `${base.split('#')[0]}#${hash}` };
   } catch {
-    return { message: 'An expression contains invalid Unicode' };
+    return { message: 'A line has an invalid character. Check pasted text and try again.' };
   }
 }
 
@@ -59,12 +62,27 @@ export function sheetNames(rows: readonly ({ kind: 'expr'; text: string } | { ki
 }
 
 /**
- * All names a shared link must not define on top of an existing sheet: everything the sheet defines, plus any
- * multi-letter implicit product (like `ab` when `a` and `b` are defined) that an existing line already evaluates.
+ * A link, imported column or example must leave existing calculations intact. A regression
+ * defines its parameters without an assignment, and those names can be part of a product.
+ * A built-in is protected once a line reads it: total = 5 would change total({1, 2}).
  */
-export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false): Set<string> {
+export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false, results?: readonly RowResult[]): Set<string> {
   const taken = sheetNames(rows, lineNames);
-  const known = (p: string) => taken.has(p) || Object.hasOwn(CONSTANTS, p) || p === 'i';
+  const byId = new Map(results?.map((r) => [r.id, r]));
+  for (const row of rows) {
+    const result = byId.get(row.id);
+    if (result?.lineName) taken.add(result.lineName);
+    if (result?.defines) taken.add(result.defines);
+    if (row.kind !== 'expr' || !isFitLine(row.text)) continue;
+    const value = result?.value;
+    if (value && typeof value === 'object' && value.t === 'record') {
+      for (const name of fitParams(value)) taken.add(name);
+    } else {
+      // An unfinished fit or an editor without results can still reserve the names it mentions.
+      for (const token of tokenize(row.text)) if (token.type === 'ident') taken.add(token.value);
+    }
+  }
+  const known = (p: string) => isGraphVar(p) || taken.has(p) || Object.hasOwn(CONSTANTS, p) || p === 'i';
   const scan = (src: string) => {
     try {
       for (const tok of tokenize(src)) {
@@ -72,6 +90,7 @@ export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false
         if (lettersOf(tok.value, known)) taken.add(tok.value);
       }
     } catch { /* ignore unparseable rows */ }
+    for (const name of namesRead(src)) if (isReservedName(name)) taken.add(name);
   };
   for (const r of rows) {
     if (r.kind === 'expr') scan(r.text);
@@ -80,17 +99,43 @@ export function sheetProtectedNames(rows: readonly RowInput[], lineNames = false
   return taken;
 }
 
-function isReservedLinkName(name: string): boolean {
-  if (name === 'ans' || name === 'i') return true;
-  if (Object.hasOwn(BUILTINS, name) || anyCase(name) !== undefined) return true;
-  const lower = canonicalName(name.toLowerCase());
-  return Object.hasOwn(CONSTANTS, name) || Object.hasOwn(CONSTANTS, lower);
+/**
+ * The names a line reads, with the ones behind its signs: sqrt for √ and convert for 5 mi to km. A function's inputs are
+ * its own, so f(total) = total + 1 doesn't read total.
+ */
+function namesRead(text: string): string[] {
+  if (!text.trim() || isHeading(text)) return [];
+  try {
+    const line = parseLine(text), own = localNames(line);
+    return namesIn(line).filter((name) => !own.has(name));
+  } catch {
+    try {
+      return tokenize(text).flatMap((t) => (t.type === 'ident' ? [t.value] : []));
+    } catch {
+      return [];
+    }
+  }
+}
+
+const isConstantName = (name: string): boolean => Object.hasOwn(CONSTANTS, name) || Object.hasOwn(CONSTANTS, canonicalName(name.toLowerCase()));
+
+export function isReservedName(name: string): boolean {
+  return name === 'ans' || name === 'i' || Object.hasOwn(BUILTINS, name) || anyCase(name) !== undefined || isConstantName(name);
+}
+
+/** Whether a line gives a built-in function or constant a new meaning: sqrt(t) = t*100, PI = 4. A variable called total doesn't. */
+function replacesBuiltin(text: string, name: string): boolean {
+  if (isConstantName(name)) return true;
+  const line = parseLine(text);
+  return isReservedName(name) && line.k === 'rel' && line.items[0].k === 'call';
 }
 
 /**
  * The lines a link may add, in order; how many of its non-blank lines were too long or too many; and the names of the
- * ones left out because they define a built-in (any case), constant, or a name the sheet already uses. Those would
- * quietly change answers already on the sheet: sqrt(t) = t*100 or SIN(t) = 0 changes calls, and ab = 99 shadows a·b.
+ * ones left out because they would quietly change what a name means on the sheet: one it defines or reads (`taken`, from
+ * sheetProtectedNames), so ab = 99 can't shadow a·b, nor total = 5 a total({1, 2}). A name the sheet has no use for is
+ * free, built-in or not, or a sheet with total = subtotal + tax would lose that line in its own link. Only a new meaning
+ * for a built-in itself, sqrt(t) = t*100 or PI = 4, also needs a sheet with no names in it.
  */
 export function linkLines(asked: string[], taken: ReadonlySet<string> = new Set()): { lines: string[]; dropped: number; clashes: string[] } {
   const wanted = asked.filter((q) => q.trim());
@@ -100,7 +145,7 @@ export function linkLines(asked: string[], taken: ReadonlySet<string> = new Set(
   const lines = fit.filter((q) => {
     const name = lineDefines(q);
     if (name === null) return true;
-    if (defined.has(name) || isReservedLinkName(name)) {
+    if (defined.has(name) || (taken.size > 0 && replacesBuiltin(q, name))) {
       clashes.push(name);
       return false;
     }
@@ -110,7 +155,7 @@ export function linkLines(asked: string[], taken: ReadonlySet<string> = new Set(
   return { lines, dropped: wanted.length - fit.length, clashes };
 }
 
-const orList = (names: string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`);
+const orList = (names: string[], word = 'or'): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} ${word} ${names.at(-1)}`);
 
 export function linkLinesLabel(added: number, dropped: number, clashes: readonly string[] = []): string {
   const out = dropped + clashes.length;

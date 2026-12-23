@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { appearanceOf, appearancePatch, contrast, contrastingInk, interfaceStyle, motionOf, SWATCHES, themeOf, themeOfChoice } from '../src/ui/appearance';
+import { accentFill, appearanceOf, appearancePatch, contrast, contrastingInk, interfaceStyle, motionOf, SWATCHES, themeOf, themeOfChoice } from '../src/ui/appearance';
 import { paletteFor } from '../src/ui/palettes';
 import { ACCENT_SWATCHES, curveColor, blankWebDoc } from '../src/app/store';
 
@@ -92,5 +92,15 @@ describe('Appearance: the old theme preference read as Mode, Pure black and High
     }
     expect(contrastingInk('#007aff')).toBe('#000000');
     expect(contrastingInk('#586069')).toBe('#ffffff');
+  });
+
+  it('writes white on a button in any accent that nearly carries it, and black on the pale ones', () => {
+    for (const { light, dark } of ACCENT_SWATCHES) for (const accent of [light, dark]) {
+      const { fill, ink } = accentFill(accent);
+      expect(contrast(ink, fill)).toBeGreaterThanOrEqual(4.5);
+      if (ink === '#000000') expect(fill).toBe(accent);
+    }
+    expect(accentFill('#007aff').ink).toBe('#ffffff');
+    expect(accentFill('#30d158')).toEqual({ fill: '#30d158', ink: '#000000' });
   });
 });

@@ -14,7 +14,7 @@ import { namesIn } from '../engine/ast';
 import { superscript } from '../engine/lexer';
 import type { CanvasRow, Point, Rect, Size } from './canvas';
 import { CURVES } from './document';
-import { wholeAwareRange, type SliderRange } from './slider';
+import { movesPercent, wholeAwareRange, type SliderRange } from './slider';
 import { niceStep, tickValues } from './ticks';
 import { tagNumber } from './wiretags';
 import { fitParams, isFitLine, listNumbers, R2_PORT, STATS_MIN } from './ports';
@@ -179,7 +179,7 @@ function argRef(n: Node | undefined, shape: Shape, scope: FigureScope): ArgRef {
   if (n.k === 'id') {
     const k = scope.rows.findIndex((r, i) => scope.results[i]?.slider?.name === n.name && r.kind === 'expr');
     const r = scope.results[k], row = scope.rows[k];
-    if (r?.slider && row?.kind === 'expr') return { k: 'slider', id: row.id, name: n.name, range: wholeAwareRange(r.slider.value, row.slider) };
+    if (r?.slider && !movesPercent(r.slider) && row?.kind === 'expr') return { k: 'slider', id: row.id, name: n.name, range: wholeAwareRange(r.slider.value, row.slider) };
   }
   return { k: 'fixed' };
 }

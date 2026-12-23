@@ -12,11 +12,12 @@ npm run dev
 ## Checks
 
 ```sh
-npm run lint           # scripts/lint.mjs: error reading, timers/rAF/effects, layer imports, stray Markdown
+npm run lint           # scripts/lint.mjs: error reading, timers/rAF/effects, layer imports, shared glass, stray Markdown
 npm run typecheck      # tsc-rs
 npm test               # vitest (includes fast-check engine property tests)
 npm run build          # dist/index.html
 npm run e2e            # drives dist/index.html in Chrome
+npm run proof          # records a PR proof video into .shots/proof/ (see docs/pr-proof.md)
 npm run cli -- doctor  # reusable CLI for driving dist/index.html
 npm run fuzz:ui        # Bombadil property-based UI fuzzing against dist/index.html
 npm run verify         # runs lint, typecheck, test, build, and e2e in order

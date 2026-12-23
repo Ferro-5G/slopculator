@@ -49,7 +49,8 @@ export function settingsKey(s: Settings): string {
 
 const showsWorking = (s: Settings): boolean => s.working ?? SETTINGS.working.fallback;
 
-const percentOf = (s: Settings): boolean => s.percentOf ?? SETTINGS.percentOf.fallback;
+/** Whether 80 + 15% adds 15% of 80. */
+export const percentOf = (s: Settings): boolean => s.percentOf ?? SETTINGS.percentOf.fallback;
 
 export const percentOperand = (n: Node, s: Settings): Node | null =>
   percentOf(s) && n.k === 'post' && n.op === '%' ? n.a : null;

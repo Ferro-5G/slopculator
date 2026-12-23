@@ -295,3 +295,20 @@ describe('left-handed pad mirroring', () => {
     expect(left.flat().map((k) => k.label).sort()).toEqual(right.flat().map((k) => k.label).sort());
   });
 });
+
+describe('a key pressed with part of the line selected', () => {
+  const wrap = async (text: string, selected: string, raw = '√(¦)') => {
+    const { planInsert } = await import('../src/ui/lineedit');
+    const start = text.indexOf(selected);
+    return planInsert(raw, text, start, start + selected.length).text;
+  };
+  it('keeps a number with thousands commas one number inside the brackets', async () => {
+    expect(await wrap('1,200', '1,200')).toBe('√(1200)');
+    expect(await wrap('a = 1,200 + 5', '1,200 + 5', 'max(¦)')).toBe('a = max(1200 + 5)');
+    expect(await wrap('x + 1', 'x + 1')).toBe('√(x + 1)');
+  });
+  it('leaves a comma that already separates, and half a number, as they are', async () => {
+    expect(await wrap('max(1,200)', '1,200', '(¦)')).toBe('max((1,200))');
+    expect(await wrap('1,200,300', '200,300', '(¦)')).toBe('1,(200,300)');
+  });
+});

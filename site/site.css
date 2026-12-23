@@ -15,10 +15,14 @@
   --accent-hover: #326be6;
   --on-accent: #fff;
   --link: #8aadff;
-  --sans: 'Schibsted Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --mono: 'Geist Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --live: #7da4ff;
+  --curve: #5b8cff;
+  --grid: rgb(255 255 255 / 0.07);
+  --wire: #4a4d58;
+  --sans: 'Schibsted Grotesk', 'Schibsted Grotesk Fallback', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'Geist Mono', 'Geist Mono Fallback', ui-monospace, 'Cascadia Mono', Consolas, monospace;
   --gutter: 20px;
-  --page: 1080px;
+  --page: 1160px;
   --nav-height: 56px;
 }
 
@@ -38,6 +42,10 @@
     --accent: #2056cd;
     --accent-hover: #1947ae;
     --link: #174db6;
+    --live: #1b56d0;
+    --curve: #2056cd;
+    --grid: rgb(0 0 0 / 0.07);
+    --wire: #a3a7b3;
   }
 }
 
@@ -97,7 +105,7 @@ code {
 .wrap {
   max-width: var(--page);
   margin: 0 auto;
-  padding: 0 var(--gutter);
+  padding-inline: var(--gutter);
 }
 
 /* Header */
@@ -212,24 +220,40 @@ code {
   font-size: 13.5px;
 }
 
-/* Main */
-.hero {
-  padding: 44px 0 64px;
+/* Landing page */
+main > section + section {
+  padding-block: 96px;
+  position: relative;
+}
+
+main > section + section::before {
+  content: '';
+  position: absolute;
+  inset: 0 var(--gutter) auto;
+  border-top: 1px solid var(--rule);
+}
+
+main > .hero {
+  padding-block: 72px 96px;
 }
 
 .intro {
-  max-width: 42rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  align-items: end;
+  gap: 32px 56px;
 }
 
 .hero h1 {
-  margin: 0 0 10px;
-  font: 600 clamp(28px, 3.6vw, 38px)/1.1 var(--sans);
-  letter-spacing: -0.03em;
+  margin: 0;
+  font: 600 clamp(35px, 5.1vw, 60px)/1.04 var(--sans);
+  letter-spacing: -0.04em;
+  text-wrap: balance;
 }
 
 .lead {
-  margin: 0 0 20px;
-  font-size: 16px;
+  margin: 0 0 22px;
+  font-size: 17px;
   line-height: 1.55;
   color: var(--ink-2);
 }
@@ -240,60 +264,431 @@ code {
   gap: 8px;
 }
 
+.copy h2 {
+  margin: 0 0 14px;
+  font: 600 clamp(28px, 3.4vw, 40px)/1.08 var(--sans);
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.copy p {
+  max-width: 34rem;
+  margin: 0;
+  font-size: 17px;
+  color: var(--ink-2);
+}
+
+main section p a,
+main dd a {
+  color: var(--link);
+  text-underline-offset: 3px;
+}
+
+#exact-title {
+  letter-spacing: -0.015em;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 48px 72px;
+}
+
+/* The working example. Its rows have set heights because the wires are drawn to them. */
+.demo {
+  display: grid;
+  grid-template-columns: 430px minmax(0, 1fr);
+  margin-top: 48px;
+  border: 1px solid var(--rule-2);
+  border-radius: 16px;
+  overflow: hidden;
+  font: 400 14.5px/1.4 var(--mono);
+}
+
+.sheet {
+  --step: 22px;
+  position: relative;
+  background: var(--surface);
+  border-right: 1px solid var(--rule);
+  padding: 10px 0;
+}
+
+.wires {
+  position: absolute;
+  top: 10px;
+  left: 0;
+  width: calc(var(--step) * 4);
+  height: 352px;
+  fill: none;
+  stroke: var(--wire);
+  stroke-width: 1.5;
+}
+
+.wires path,
+.plot path {
+  vector-effect: non-scaling-stroke;
+}
+
+.line {
+  --level: 1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  height: 56px;
+  padding: 0 20px 0 calc(var(--step) * var(--level) + 18px);
+}
+
+.l1 { --level: 2; }
+.l2 { --level: 3; }
+.l3 { --level: 4; }
+
+/* The dot a line's wires leave from and arrive at. */
+.line::before {
+  content: '';
+  position: absolute;
+  top: 28px;
+  left: calc(var(--step) * var(--level));
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--wire);
+  border-radius: 50%;
+  background: var(--surface);
+  transform: translate(-50%, -50%);
+}
+
+.line b,
+.line output {
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.line span {
+  color: var(--ink-2);
+}
+
+.l3 output {
+  font-size: 18px;
+}
+
+.number {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: start;
+  gap: 0;
+  height: 92px;
+  padding-top: 18px;
+}
+
+.number label {
+  color: var(--ink-2);
+}
+
+.number::before {
+  top: 30px;
+  border-color: var(--curve);
+  background: var(--curve);
+}
+
+.number input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.number input:active {
+  cursor: grabbing;
+}
+
+.number input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+
+.number input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--curve) var(--fill), var(--wire) var(--fill));
+}
+
+.number input::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--curve) var(--fill), var(--wire) var(--fill));
+}
+
+.number input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -9px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16), 0 2px 6px rgb(0 0 0 / 0.28);
+}
+
+.number input::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16), 0 2px 6px rgb(0 0 0 / 0.28);
+}
+
+/* The ring goes round the thumb, since a box round the whole track would cut through it at either end. */
+.number input:focus-visible {
+  outline: none;
+}
+
+.number input:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--link);
+  outline-offset: 3px;
+}
+
+.number input:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--link);
+  outline-offset: 3px;
+}
+
+.graph {
+  position: relative;
+  min-height: 330px;
+  font-size: 13px;
+}
+
+.plot {
+  position: absolute;
+  inset: 88px 24px 40px 56px;
+}
+
+.plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+}
+
+.grid { stroke: var(--grid); }
+.axes { stroke: var(--wire); }
+
+.guides {
+  stroke: var(--ink-3);
+  stroke-dasharray: 3 4;
+}
+
+.curve {
+  stroke: var(--curve);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
+.point {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--bg);
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 1.5px var(--ink);
+  transform: translate(-50%, -50%);
+}
+
+.tick {
+  position: absolute;
+  color: var(--ink-3);
+}
+
+.tick.y {
+  right: calc(100% + 10px);
+  transform: translateY(-50%);
+}
+
+.tick.x {
+  top: calc(100% + 8px);
+  transform: translateX(-50%);
+}
+
+.legend {
+  position: absolute;
+  top: 22px;
+  left: 22px;
+  display: grid;
+  gap: 4px;
+  color: var(--ink-2);
+}
+
+.legend span::before {
+  content: '';
+  display: inline-block;
+  vertical-align: 0.28em;
+  width: 14px;
+  height: 2.5px;
+  margin-right: 10px;
+  border-radius: 2px;
+  background: var(--curve);
+}
+
+.legend .key-point::before {
+  width: 8px;
+  height: 8px;
+  margin-inline: 3px 13px;
+  vertical-align: 0.06em;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.legend i {
+  font-style: normal;
+}
+
+.demo-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 24px;
+  margin: 16px 0 0;
+  color: var(--ink-2);
+}
+
+/* Exact answers beside floating point's */
+.compare {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 15px/1.4 var(--mono);
+}
+
+.compare th,
+.compare td {
+  padding: 15px 16px 15px 0;
+  border-bottom: 1px solid var(--rule);
+  font-weight: 400;
+  text-align: left;
+}
+
+.compare thead th {
+  padding-top: 6px;
+  font: 500 13.5px/1.4 var(--sans);
+  color: var(--ink-3);
+}
+
+.compare tbody th {
+  color: var(--ink-2);
+}
+
+.compare td:last-child {
+  padding-right: 0;
+  color: var(--ink-3);
+}
+
+.compare tbody tr:last-child > *,
+.facts div:last-child {
+  border-bottom: 0;
+}
+
+.digits {
+  grid-column: 1 / -1;
+}
+
+.digits p {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.digits code {
+  margin-right: 8px;
+  color: var(--ink);
+}
+
+.digits .number-wall {
+  margin-top: 12px;
+  font: 400 clamp(15px, 2.55vw, 28px)/1.35 var(--mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 /* Real app screenshot */
 .shots {
   display: block;
-  margin-top: 32px;
+  margin-top: 40px;
 }
 
 .shot {
   width: 100%;
-  border-radius: 10px;
+  border-radius: 14px;
   border: 1px solid var(--rule-2);
   background: var(--surface);
 }
 
-/* Footer */
-.redline {
-  padding: 28px 0;
-  border-top: 1px solid var(--rule);
+.examples {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 72px;
+  margin: 40px 0 0;
 }
 
-.redline .wrap {
+.examples div {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   justify-content: space-between;
-  gap: 14px 28px;
+  gap: 2px 20px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--rule);
+  font: 400 14.5px/1.5 var(--mono);
 }
 
-.redline-copy {
-  max-width: 42rem;
-}
-
-.redline h2 {
-  margin: 0 0 6px;
-  font-size: 16px;
-}
-
-.redline p {
-  margin: 0;
-  font-size: 14.5px;
+.examples dt {
   color: var(--ink-2);
 }
 
-.redline-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.examples dd {
+  margin: 0;
 }
 
-.redline-actions p {
-  font-size: 13.5px;
-  color: var(--ink-3);
+.examples .says {
+  font-family: var(--sans);
 }
 
+.more {
+  margin: 24px 0 0;
+  color: var(--ink-2);
+}
+
+.facts {
+  margin: 0;
+}
+
+.facts div {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: 2px 24px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.facts div:first-child {
+  padding-top: 6px;
+}
+
+.facts dt {
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+/* Footer */
 footer {
   border-top: 1px solid var(--rule);
   padding: 24px 0 32px;
@@ -324,6 +719,16 @@ footer a {
   footer a:hover {
     color: var(--ink);
   }
+}
+
+footer .redline {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.redline a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* /privacy */
@@ -373,6 +778,19 @@ footer a {
   }
 }
 
+@media (max-width: 960px) {
+  .intro,
+  .demo,
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sheet {
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+}
+
 @media (max-width: 720px) {
   :root {
     --gutter: 16px;
@@ -387,8 +805,86 @@ footer a {
     margin-right: auto;
   }
 
-  .hero {
-    padding: 28px 0 48px;
+  main > section + section {
+    padding-block: 60px;
+  }
+
+  main > .hero {
+    padding-block: 32px 60px;
+  }
+
+  .hero h1 {
+    margin-bottom: -14px;
+  }
+
+  .demo {
+    margin-top: 32px;
+    font-size: 14px;
+  }
+
+  .sheet {
+    --step: 14px;
+  }
+
+  .line {
+    padding-left: calc(var(--step) * var(--level) + 14px);
+    padding-right: 14px;
+  }
+
+  .l3 output {
+    font-size: inherit;
+  }
+
+  .plot {
+    inset: 84px 18px 40px 50px;
+  }
+
+  .legend {
+    top: 20px;
+    left: 14px;
+  }
+
+  .split {
+    gap: 32px;
+  }
+
+  .examples {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .facts div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Each row becomes the expression over its two answers. */
+  .compare tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+    border-bottom: 1px solid var(--rule);
+    padding: 12px 0;
+  }
+
+  .compare tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .compare tr > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .compare tr > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .compare thead th:first-child {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .compare td:last-child {
+    font-size: 13px;
   }
 
   .doc {
@@ -405,5 +901,15 @@ footer a {
 @media (max-width: 360px) {
   .cta .btn {
     padding-inline: 12px;
+  }
+}
+
+/* The longest line and its answer no longer fit side by side. */
+@media (max-width: 374px) {
+  .line:not(.number) {
+    flex-direction: column;
+    align-items: start;
+    justify-content: center;
+    gap: 0;
   }
 }

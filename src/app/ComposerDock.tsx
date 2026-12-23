@@ -4,6 +4,8 @@ import type { RowResult } from '../engine/document';
 import type { DisplayOpts } from '../engine/format';
 import { applyCompletion, completions as findCompletions, SUGGESTION_CELL_WIDTH, USAGE, type Candidate } from '../ui/complete';
 import { composerAnswer, composerError, composerState } from '../ui/composerline';
+import { enterStep } from '../ui/lineedit';
+import { spreadsheetPaste } from '../ui/tableData';
 import { contrastingInk } from '../ui/appearance';
 import { tabColorFor, type Palette } from '../ui/palettes';
 import { AC, capTone, CARET_DELAY_MS, CARET_REPEAT_MS, CLEAR_ARM_MS, CLEAR_MS, PAD_TOP, padRows, type Key } from '../ui/keypad';
@@ -72,6 +74,7 @@ interface ComposerDockProps {
   onToggleKeypad: () => void;
   onClearAll: () => void;
   onAddTable: () => void;
+  onPasteTable: (text: string) => void;
   onEditPrev: () => void;
 }
 
@@ -96,6 +99,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     onToggleKeypad,
     onClearAll,
     onAddTable,
+    onPasteTable,
     onEditPrev,
   },
   ref,
@@ -205,8 +209,19 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     insertTemplate: insertAtCaret,
   }));
 
+  /** Enter goes to the next empty cell of a matrix, and commits a line that has none. */
+  const enter = () => {
+    const el = inputRef.current;
+    const at = el?.selectionStart ?? text.length;
+    const { cell } = enterStep(text, at, el?.selectionEnd ?? at, undefined);
+    if (cell === null) { onCommit(); return; }
+    setCaret(cell);
+    el?.focus();
+    el?.setSelectionRange(cell, cell);
+  };
+
   const handleKeyPress = (k: Key) => {
-    if (k.action === 'enter') { onCommit(); return; }
+    if (k.action === 'enter') { enter(); return; }
     if (k.action === 'clearall') { onClearAll(); return; }
     if (k.action === 'clear') { onTextChange(''); setCaret(0); return; }
     if (k.action === 'table') { onAddTable(); return; }
@@ -407,7 +422,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
               />
             </div>
           )}
-          <div className="scroll-area flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-1">
+          <div className="scroll-area flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain pr-1">
             {selectedTab.pages.map((page) => (
               <div key={page.name}>
                 <div className="mb-1.5 text-[12px] font-medium text-[var(--muted-foreground)]">{page.name}</div>
@@ -447,13 +462,13 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
       ref={inputRef}
       className={embedded
         ? 'ph-input'
-        : 'h-9 min-w-0 flex-1 bg-transparent px-2 font-mono text-[14px] text-[var(--foreground)] placeholder:font-sans placeholder:text-[var(--muted-foreground)] rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]'}
+        : 'h-9 min-w-0 flex-1 bg-transparent px-2 font-mono text-[14px] text-[var(--foreground)] placeholder:font-sans placeholder:text-[var(--muted-foreground)] rounded-lg outline-none'}
       type="text"
       // A phone types with the app's keys: its own keyboard would cover them, so it stays down until ABC.
       inputMode={touchKeys && !abc ? 'none' : 'text'}
       enterKeyHint="enter"
       value={text}
-      placeholder={placeholder || (embedded ? 'Type math…' : 'Type math, sliders, or curves…')}
+      placeholder={placeholder || (embedded ? 'Add a line…' : 'Type a line, like a = 3')}
       spellCheck={false}
       autoComplete="off"
       autoCapitalize="off"
@@ -466,6 +481,13 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
       aria-controls={completions.length ? suggestionsId : undefined}
       aria-activedescendant={completions.length ? `${suggestionsId}-${activeCompIdx}` : undefined}
       aria-keyshortcuts="Enter Escape ArrowUp"
+      onPaste={(e) => {
+        if (text || inserting || editingId) return;
+        const data = e.clipboardData.getData('text/plain');
+        if (!spreadsheetPaste(data)) return;
+        e.preventDefault();
+        onPasteTable(data);
+      }}
       onBlur={() => {
         // The phone's keyboard was put away from its own Done key: the app's keys take over again.
         if (abc && !switchingKeyboard.current) {
@@ -497,7 +519,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
           onEditPrev();
           return;
         }
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onCommit(); return; }
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enter(); return; }
       }}
     />
   );
@@ -512,8 +534,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   const inkPlacedRef = useRef(false);
   const inkPrevLeftRef = useRef(0);
   const prevStateRef = useRef(cState);
-  const prevAnswerRef = useRef(liveAnswer);
-  const driftAngleRef = useRef(110);
+  const answeredRef = useRef(false);
 
   const shakeComposer = () => {
     const el = composerWrapRef.current;
@@ -533,43 +554,29 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 
   const handlePhoneCommit = () => {
     if (!text.trim() && !canCancel) shakeComposer();
-    onCommit();
+    enter();
   };
 
-  // Aurora ignition trace (idle -> active), specular rim sheen on ok/new answer, and one-shot conic drift on changes.
+  // The rim brightens for a moment when a line first shows its answer, and its color drifts as what is typed changes.
   useLayoutEffect(() => {
-    if (!embedded) return;
     const wasState = prevStateRef.current;
-    const wasAnswer = prevAnswerRef.current;
     prevStateRef.current = cState;
-    prevAnswerRef.current = liveAnswer;
     const rim = rimRef.current;
     const sheen = sheenRef.current;
+    if (wasState !== 'idle' && cState === 'idle') {
+      // The box has just shrunk. Its old glass would hang out below it, so that part is cut off until the new glass is placed.
+      const box = rim?.closest('[data-wide]')?.querySelector(':scope > .glass'), glass = box?.querySelector(':scope > [data-lg-canvas]');
+      const cut = glass && box?.animate?.([{ clipPath: 'inset(-60px -60px -1px)' }, { clipPath: 'inset(-60px -60px -1px)' }], 240);
+      if (glass && cut) new MutationObserver((_, placed) => { cut.cancel(); placed.disconnect(); }).observe(glass, { attributeFilter: ['style'] });
+    }
+    const answered = answeredRef.current;
+    answeredRef.current = cState !== 'idle' && (answered || liveAnswer !== null);
     if (!rim || !motionFull()) return;
-    if (cState !== 'idle') {
-      driftAngleRef.current += 360;
-      rim.style.setProperty('--ph-aurora-angle', `${driftAngleRef.current}deg`);
+    if (cState !== 'idle') rim.toggleAttribute('data-turned');
+    if (!answered && answeredRef.current && sheen && typeof sheen.animate === 'function') {
+      sheen.animate([{ opacity: 0 }, { opacity: 0.6, offset: 0.35 }, { opacity: 0 }], { duration: 640, easing: 'ease-in-out' });
     }
-    const ignited = wasState === 'idle' && cState !== 'idle';
-    if (ignited && typeof rim.animate === 'function') {
-      rim.animate(
-        [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)' }],
-        { duration: 420, easing: 'cubic-bezier(.22, 1, .36, 1)' },
-      );
-    }
-    const workedOut = (wasState !== 'ok' && cState === 'ok') || (cState === 'ok' && liveAnswer !== null && liveAnswer !== wasAnswer);
-    if ((ignited || workedOut) && sheen && typeof sheen.animate === 'function') {
-      sheen.animate(
-        [
-          { backgroundPosition: '130% 0%', opacity: 0 },
-          { backgroundPosition: '90% 0%', opacity: 0.95, offset: 0.18 },
-          { backgroundPosition: '-10% 0%', opacity: 0.85, offset: 0.8 },
-          { backgroundPosition: '-35% 0%', opacity: 0 },
-        ],
-        { duration: ignited ? 480 : 700, easing: 'cubic-bezier(.22, 1, .36, 1)' },
-      );
-    }
-  }, [embedded, cState, liveAnswer, padTab]);
+  }, [cState, liveAnswer, padTab]);
 
   // Liquid-stretch gliding tab pill: leading edge snaps faster (260ms) than trailing edge (360ms), matching iOS DeckBar.
   const placeTabInk = (instant: boolean) => {
@@ -644,6 +651,15 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   const suggestions = completions.length > 0 && (
     <Suggestions id={suggestionsId} items={completions} active={activeCompIdx} phone={embedded} accept={acceptCompletion} />
   );
+  // The composer's glass leaves out the bloom, rim and sheen: they light its edge, and it would bend them across its middle.
+  const aurora = (
+    <div className="ph-aurora" aria-hidden="true">
+      <span className="ph-aurora-bloom" data-lg-ignore="" />
+      <span className="ph-aurora-fill" />
+      <span className="ph-aurora-rim" data-lg-ignore="" ref={rimRef} />
+      <span className="ph-aurora-sheen" data-lg-ignore="" ref={sheenRef} />
+    </div>
+  );
   const phoneDock = embedded && (
     <div>
       <div className="relative">
@@ -651,13 +667,8 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 
         {/* One line, typeset as it is typed. The field lies over it unseen, so the phone's own editing still works. */}
         <div className="ph-composer-wrap" ref={composerWrapRef} data-state={cState}>
-          <div className="ph-aurora" aria-hidden="true">
-            <span className="ph-aurora-bloom" />
-            <span className="ph-aurora-fill" />
-            <span className="ph-aurora-rim" ref={rimRef} />
-            <span className="ph-aurora-sheen" ref={sheenRef} />
-          </div>
-          <div className="ph-composer" data-lit={text.trim() || editingId ? '' : undefined} data-state={cState}>
+          {aurora}
+          <div className="glass ph-composer" data-lit={text.trim() || editingId ? '' : undefined} data-state={cState}>
             <div className="ph-line" data-tail={caret >= text.length - 4 ? '' : undefined}>
               <span className="ph-line-track">
                 {text ? (
@@ -665,7 +676,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
                 ) : (
                   <>
                     <span className="composer-caret" />
-                    <span className="ph-placeholder">{placeholder || 'Type math…'}</span>
+                    <span className="ph-placeholder">{placeholder || 'Add a line…'}</span>
                   </>
                 )}
               </span>
@@ -682,6 +693,8 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
             <button
               type="button"
               className="ph-enter"
+              // A sheet or menu over it would glow with its color, as a stray light in the glass.
+              data-lg-ignore=""
               aria-label={commitLabel}
               onMouseDown={(e) => e.preventDefault()}
               onPointerDown={(e) => pulseKey(e.currentTarget, 'enter')}
@@ -695,7 +708,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
 
       <div className="ph-tray" data-abc={abc ? '' : undefined}>
       <div className="ph-tabs" ref={tabsRef}>
-        <span className="ph-tab-ink" ref={inkRef} aria-hidden="true" />
+        <span className="ph-tab-ink" ref={inkRef} data-lg-ignore="" aria-hidden="true" />
         <div role="radiogroup" aria-label="Keypad category" className="ph-tabstrip" onScroll={() => placeTabInk(true)} onKeyDown={handleChoiceKeys}>
           {tabItems.map((tab, i) => {
             const tint = i > 0 && phonePalette ? tabColorFor(phonePalette, i - 1) : undefined;
@@ -853,7 +866,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
           variant="primary"
           size="md"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={onCommit}
+          onClick={enter}
           className={cn(embedded && 'pointer-coarse:h-11 pointer-coarse:rounded-[10px] pointer-coarse:px-4 pointer-coarse:text-[15px] pointer-coarse:font-semibold')}
         >
           <CornerDownLeft className="size-3.5" />
@@ -868,17 +881,14 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   if (phoneDock) return phoneDock;
 
   return (
-    <div className={cn(embedded ? 'relative' : 'pointer-events-auto relative mx-auto w-full max-w-[720px]')}>
+    <div className="pointer-events-auto relative mx-auto w-full max-w-[720px]">
       {suggestions}
 
-      <div
-        className={cn(
-          embedded
-            ? 'flex flex-col gap-2 px-2.5 pt-2.5 pb-2'
-            : 'surface-glass flex flex-col gap-2 rounded-2xl px-3 py-2.5',
-        )}
-      >
-        {body}
+      <div className="ph-composer-wrap" data-wide="" data-state={cState}>
+        {aurora}
+        <div className="glass relative z-1 flex flex-col gap-2 rounded-[22px] px-3 py-2.5">
+          {body}
+        </div>
       </div>
     </div>
   );
@@ -955,7 +965,7 @@ function Suggestions({ id, items, active, phone, accept }: {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => accept(i)}
             style={{ minWidth: `min(100%, ${SUGGESTION_CELL_WIDTH}px)` }}
-            className={cn('composer-option', phone && 'ph-glass ph-word', phone && i === active && 'ph-act-main')}
+            className={cn('composer-option glass', phone && 'ph-glass ph-word', phone && i === active && 'ph-act-main')}
           >
             <span className="font-mono font-semibold">{name}</span>
             {usage && <span className="composer-usage">{usage}</span>}

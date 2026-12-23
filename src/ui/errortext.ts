@@ -1,7 +1,8 @@
 // The engine's own message stays the record: show it as the title or accessibility text, and keep matching on it.
 
 import { readError, varErrorText, type ErrorForm } from '../engine/errors';
-import { lineDefines } from '../engine/document';
+import { lineDefines, type RowResult } from '../engine/document';
+import { timesRewrite } from '../engine/rewrites';
 import { unitKind, unitPhrase } from '../engine/units';
 import { CLOSERS, OPENERS, TYPED_CLOSERS, TYPED_OPENERS } from './brackets';
 import { escapeRegExp } from './text';
@@ -42,12 +43,12 @@ export function friendlyError(message: string): string {
       const t = form.token;
       if (CLOSERS.includes(t)) return `Something's missing before ${t}`;
       if (t !== ',' && !OPENERS.includes(t) && !/^[\p{L}\p{N}_.]/u.test(t)) return `${t} needs something before it`;
-      return message;
+      return t === ',' ? 'Remove the comma, or wrap a list in { }' : `Check the syntax near ${t}`;
     }
     case 'endsEarly':
       return UNFINISHED_HINT;
     case 'emptyParens':
-      return 'Empty ( )';
+      return 'Put a value inside ( )';
     default:
       return notDefinedText(form) ?? message;
   }
@@ -85,6 +86,10 @@ export function unitFix(text: string, isUnit: (name: string) => boolean): LineFi
   return line === null ? null : { label: `Use ${line}`, title: `Units go in convert(): ${line}`, text: line };
 }
 
+/**
+ * 1,200 300 groups its digits two ways, so the engine won't guess (commaGroups reads 1,200): this offers the one number
+ * 1200300. Not for 0,500, which only a decimal comma writes.
+ */
 export function thousandsFix(text: string, error: string): LineFix | null {
   if (!isStrayComma(error)) return null;
   let depth = 0;
@@ -94,10 +99,10 @@ export function thousandsFix(text: string, error: string): LineFix | null {
     if (TYPED_OPENERS.includes(c)) depth++;
     else if (TYPED_CLOSERS.includes(c)) depth--;
     else if (depth === 0 && /\d/.test(c) && !/[\w.]/.test(text[i - 1] ?? '')) {
-      const m = /^\d{1,3}(?:,\d{3})+(?![\d,])/.exec(text.slice(i));
+      const m = /^[1-9]\d{0,2}(?:,\d{3})+(?: \d{3})+(?![\d,])/.exec(text.slice(i));
       if (m) {
-        const plain = m[0].replace(/,/g, '');
-        return { label: `Use ${plain}`, title: `Commas don't group digits: ${m[0]} is ${plain}`, text: text.slice(0, i) + plain + text.slice(i + m[0].length) };
+        const plain = m[0].replace(/[, ]/g, '');
+        return { label: `Use ${plain}`, title: `Enter ${m[0]} as one number: ${plain}`, text: text.slice(0, i) + plain + text.slice(i + m[0].length) };
       }
       while (/\d/.test(text[i + 1] ?? '')) i++;
     }
@@ -189,9 +194,13 @@ export function errorFixes(text: string, error: string, isUnit: (name: string) =
   if (thousands) return [thousands];
   const same = sameKindFix(text);
   if (same && unknownName(error)) return [same];
+  const ans = ansFix(text, error);
+  // area = 5 x 3: a name can't hold a graph, and the x was a times sign. / 5 x 3 goes on from the last answer first, and
+  // the line that makes has a note about its x.
+  const times = ans ? null : timesRewrite(text);
+  if (times) return [useLine(times.text, `x is a variable. To multiply: ${times.text.trim()}`)];
   const pct = percentileFix(text, error);
   if (pct) out.push(pct);
-  const ans = ansFix(text, error);
   if (ans) out.push(ans);
   const unit = mixedUnitKinds(text) ? null : unitFix(text, isUnit);
   if (unit) out.push(unit);
@@ -207,9 +216,20 @@ export function errorFixes(text: string, error: string, isUnit: (name: string) =
   return out;
 }
 
+const useLine = (text: string, title: string): LineFix => ({ label: `Use ${text.trim().replace(/\s*\*\s*/g, ' × ')}`, title, text });
+
+/**
+ * Every one-press fix a line offers: its error's, or the other reading of a line that works (bill * (1 + tip) for
+ * bill + tip), whose note says why.
+ */
+export function lineFixes(text: string, result: Pick<RowResult, 'error' | 'rewrite'> | undefined, isUnit: (name: string) => boolean): LineFix[] {
+  if (result?.error) return errorFixes(text, result.error, isUnit);
+  return result?.rewrite === undefined ? [] : [useLine(result.rewrite, `Rewrite this line as ${result.rewrite.trim()}`)];
+}
+
 export function lineErrorText(text: string, error: string, isUnit: (name: string) => boolean, other?: (name: string) => string | null): string {
   const thousands = thousandsFix(text, error);
-  if (thousands) return `Commas don't group digits. Remove them to enter one number.`;
+  if (thousands) return 'This number has both commas and spaces between its digits. Use one or the other.';
   return unitMessage(text, error, isUnit, other) ?? friendlyError(error);
 }
 

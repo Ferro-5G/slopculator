@@ -1,4 +1,5 @@
 import { lineName, type RowInput, type RowResult } from '../engine/document';
+import { withoutThousands } from '../engine/lexer';
 import { isEmptyLine } from './document';
 
 export type CombineOp = '+' | '-' | '*' | '/';
@@ -69,7 +70,11 @@ export function planCombine(lines: CombineLine[], op: CombineOp, targetId?: stri
     }
     if (line.defines) parts.push(line.defines);
     else if (line.lineName) parts.push(line.lineName);
-    else parts.push(SIMPLE.test(text) ? text : `(${text})`);
+    else {
+      // Inside brackets 1,250 is the point (1, 250).
+      const plain = withoutThousands(text);
+      parts.push(SIMPLE.test(plain) ? plain : `(${plain})`);
+    }
   }
   const notes: string[] = [];
   if (empty.length) notes.push(`Left out empty ${lineList(empty)}`);

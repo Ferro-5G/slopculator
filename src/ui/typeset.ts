@@ -1,8 +1,9 @@
 import { isGraphVar, lettersOf } from '../engine/ast';
 import { BUILTINS, CONSTANTS, readsAsValue } from '../engine/builtins';
 import type { RowInput, RowResult } from '../engine/document';
-import { isHeading, parse, type Node } from '../engine/parser';
+import { isHeading, isMixed, parse, type Mixed, type Node } from '../engine/parser';
 import { unitPhrase } from '../engine/units';
+import { phraseNumbers, typedAt } from './scrub';
 
 export type MathRole =
   /** 2, 0.0825 */
@@ -23,7 +24,8 @@ export type MathRole =
   | 'text';
 
 export type MathBox =
-  | { t: 'run'; s: string; role: MathRole }
+  /** `at` is where a number that can be dragged sits in the line, when TypesetOptions.numbers asks. */
+  | { t: 'run'; s: string; role: MathRole; at?: number }
   | { t: 'sup'; base: MathBox[]; exp: MathBox[] }
   | { t: 'sub'; base: MathBox[]; sub: MathBox[] }
   | { t: 'frac'; num: MathBox[]; den: MathBox[] }
@@ -46,6 +48,8 @@ export interface TypesetOptions {
    * stays the width of its figure. Unset, every item shows.
    */
   listMax?: number;
+  /** Mark the numbers that can be dragged (scrub.ts) with their place in the line. */
+  numbers?: boolean;
 }
 
 /** A block's line shows a list longer than BLOCK_LIST_MAX as its first BLOCK_LIST_HEAD items and "…". */
@@ -106,6 +110,8 @@ function prec(n: Node): P {
     case 'rel':
       return P.Rel;
     case 'bin':
+      // 2 1/4 is one number to a sum or a product, and needs brackets for a power.
+      if (isMixed(n)) return P.Unary;
       if (n.op === '+' || n.op === '-') return P.Add;
       if (n.op === '^') return P.Pow;
       return P.Mul;
@@ -182,12 +188,16 @@ function idBoxes(name: string): MathBox[] {
   return [run(name, [...name].length === 1 ? 'var' : 'name')];
 }
 
-function numBoxes(n: Extract<Node, { k: 'num' }>): MathBox[] {
+function numBoxes(n: Extract<Node, { k: 'num' }>, line?: string): MathBox[] {
   const s = n.s ?? String(n.v);
   const sci = /^([\d.]+)[eE]([+-]?\d+)$/.exec(s);
   if (sci) return [run(sci[1], 'num'), run('×', 'op'), { t: 'sup', base: [run('10', 'num')], exp: [run(sci[2].replace('-', MINUS).replace('+', ''), 'num')] }];
+  if (line !== undefined && n.pos !== undefined && typedAt(line, n.pos, s) !== null) return [{ t: 'run', s, role: 'num', at: n.pos }];
   return [run(s, 'num')];
 }
+
+/** Whether a part ends in a mixed number, so a plain / after it would run on from the fraction: 2 1/4/5. */
+const endsWithMixed = (n: Node): boolean => isMixed(n) || (n.k === 'un' && endsWithMixed(n.a)) || (n.k === 'bin' && n.op === '*' && endsWithMixed(n.b));
 
 function isLetter(n: Node): boolean {
   return n.k === 'id' && (Object.hasOwn(CONST, n.name) || /^\p{L}(_[\p{L}\p{N}]+|\d+)?$/u.test(n.name));
@@ -238,10 +248,12 @@ class Setter {
     /** A function definition's own inputs: in f(t) = kt, t counts as defined. */
     private locals: ReadonlySet<string> = new Set(),
     private listMax = Infinity,
+    /** The line, when its numbers are to be marked with their places in it. */
+    private line?: string,
   ) {}
 
   private sub(stack: boolean, fractionDepth: number): Setter {
-    return new Setter(stack, fractionDepth, this.fit, this.names, this.locals, this.listMax);
+    return new Setter(stack, fractionDepth, this.fit, this.names, this.locals, this.listMax, this.line);
   }
 
   /** A list's items, its first few and "…" when it's longer than listMax. */
@@ -282,7 +294,7 @@ class Setter {
   private layout(n: Node): MathBox[] {
     switch (n.k) {
       case 'num':
-        return numBoxes(n);
+        return numBoxes(n, this.line);
       case 'str':
         return [run(`"${n.s}"`, 'text')];
       case 'id': {
@@ -294,13 +306,13 @@ class Setter {
       case 'un':
         return [run(MINUS, 'sign'), ...this.at(n.a, P.Unary)];
       case 'post':
-        return [...this.at(n.a, P.Post), run(n.op, 'text')];
+        return [...(isMixed(n.a) && n.op !== '!' ? this.node(n.a) : this.at(n.a, P.Post)), run(n.op, 'text')];
       case 'abs':
         return [fence('|', '|', this.node(n.a))];
       case 'rel': {
         const head = n.items[0];
         if (n.ops.length === 1 && n.ops[0] === '=' && head.k === 'call' && !head.base && head.args.every((a) => a.k === 'id')) {
-          const inner = new Setter(this.stack, this.fractionDepth, this.fit, this.names, new Set([...this.locals, ...head.args.map((a) => (a as { name: string }).name)]));
+          const inner = new Setter(this.stack, this.fractionDepth, this.fit, this.names, new Set([...this.locals, ...head.args.map((a) => (a as { name: string }).name)]), undefined, this.line);
           return [...inner.node(head), run('=', 'op'), ...inner.node(n.items[1])];
         }
         const out = [...this.node(head)];
@@ -387,7 +399,14 @@ class Setter {
     }
   }
 
+  /** 2¼: the whole number against its fraction, or 2 1/4 with a space where the fraction is on the line. */
+  private mixed(n: Mixed): MathBox[] {
+    const fraction = this.bin(n.b);
+    return [...numBoxes(n.a, this.line), ...(fraction[0].t === 'frac' ? [] : [run(' ', 'text')]), ...fraction];
+  }
+
   private bin(n: Extract<Node, { k: 'bin' }>): MathBox[] {
+    if (isMixed(n)) return this.mixed(n);
     switch (n.op) {
       case '+':
         return [...this.at(n.a, P.Add), run('+', 'op'), ...this.at(n.b, P.Mul)];
@@ -399,7 +418,7 @@ class Setter {
       case '^': {
         if (n.a.k === 'call' && n.a.args.length === 1 && /^(sin|cos|tan|csc|sec|cot)h?$/.test(n.a.name) && n.b.k === 'num') {
           const [head, args] = this.call(n.a);
-          return [{ t: 'sup', base: [head], exp: numBoxes(n.b) }, args];
+          return [{ t: 'sup', base: [head], exp: numBoxes(n.b, this.line) }, args];
         }
         // The exponent never stacks: a fraction up there is too small to read.
         const exp = this.sub(false, 0).node(n.b);
@@ -411,7 +430,7 @@ class Setter {
           const num = inner.node(n.a), den = inner.node(n.b);
           if (fractionWidth(num) <= STACK_MAX && fractionWidth(den) <= STACK_MAX) return [{ t: 'frac', num, den }];
         }
-        return [...this.at(n.a, P.Mul), run('/', 'text'), ...this.at(n.b, P.Unary)];
+        return [...this.at(n.a, endsWithMixed(n.a) ? P.Atom : P.Mul), run('/', 'text'), ...this.at(n.b, isMixed(n.b) ? P.Atom : P.Unary)];
       }
       case '*': {
         const a = this.at(n.a, P.Mul);
@@ -447,17 +466,31 @@ function nesting(list: MathBox[]): number {
 /** Chrome's layout crashed the tab at about 300 nested roots, which a link can supply; past this the line stays text. */
 const NESTING_MAX = 100;
 
+/** 5 ft 11 in to cm stays as it was typed, with its amounts marked for dragging. */
+function phraseBoxes(text: string): MathBox[] {
+  const out: MathBox[] = [];
+  let from = 0;
+  for (const { at, typed } of phraseNumbers(text)) {
+    if (at > from) out.push(run(text.slice(from, at), 'text'));
+    out.push({ t: 'run', s: typed, role: 'num', at });
+    from = at + typed.length;
+  }
+  return [...out, run(text.slice(from), 'text')];
+}
+
 export function typeset(src: string, opts: TypesetOptions = {}): MathBox[] | null {
   const text = src.trim();
   if (!text || isHeading(text)) return null;
-  if (unitPhrase(text)) return [run(text, 'text')];
+  if (unitPhrase(text)) return opts.numbers ? phraseBoxes(text) : [run(text, 'text')];
   let tree: Node;
   try {
     tree = parse(text);
   } catch {
     return null;
   }
-  const boxes = new Setter(opts.stack ?? true, 0, tree.k === 'rel' && tree.ops.includes('~'), opts.names, new Set(), opts.listMax ?? Infinity).node(tree);
+  // A LaTeX line is read from a rewrite of itself, so its numbers aren't where they were typed.
+  const line = opts.numbers && !text.includes('\\') ? text : undefined;
+  const boxes = new Setter(opts.stack ?? true, 0, tree.k === 'rel' && tree.ops.includes('~'), opts.names, new Set(), opts.listMax ?? Infinity, line).node(tree);
   return nesting(boxes) > NESTING_MAX ? null : boxes;
 }
 

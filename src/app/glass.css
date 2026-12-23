@@ -1,0 +1,330 @@
+/*
+ * Liquid Glass, the app's one surface material. Everything that floats wears one of the classes here, and this is the
+ * only stylesheet that may blur what is behind an element (scripts/lint.mjs checks).
+ *
+ *   .glass         cards, the composer, and the header's and graph's controls
+ *   .glass-thick   what covers other controls and has to be read over anything: menus, dialogs, toasts
+ *   .glass-inset   a group inside a thick panel. It tints the glass it sits in and never blurs a second time
+ *   .glass-bend    added to a .glass control: its rim bends what is behind it, where the browser can (glass/glass-bend.tsx)
+ *
+ * The phone's screen (.ph) sets the same variables from the shared palette, so its glass is the phone app's.
+ */
+/* The tint laid over a glass pane by the WebGL renderer. Controls override this with --glass-control-tint or accent. */
+:root {
+  color-scheme: light;
+  --glass-tint: transparent;
+  --glass-control-tint: rgb(255 255 255 / 22%);
+  --glass-bar-tint: rgb(250 251 255 / 78%);
+  --glass-thick-tint: rgb(255 255 255 / 24%);
+  /* What a pane wears until the renderer has drawn it, and wherever it can't: the look in glass/material.ts, in CSS. */
+  --glass-blur: 24px;
+  --glass-saturation: 1.3;
+  --glass-radius: 18px;
+  --glass-panel-radius: 26px;
+  --glass-fill: rgb(255 255 255 / 58%);
+  --glass-fill-hover: rgb(255 255 255 / 70%);
+  --glass-fill-thick: rgb(252 252 255 / 76%);
+  /* What a menu wears while it moves. It's the shade its glass has at rest, and nearly solid: the glass arrives a few frames
+     behind, and would show through as a second, smaller menu. */
+  --glass-fill-moving: rgb(251 252 255 / 97%);
+  --glass-edge: transparent;
+  --glass-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 70%),
+    0 8px 28px rgb(20 24 50 / 9%);
+  --glass-shadow-thick:
+    inset 0 1px 0 rgb(255 255 255 / 80%),
+    0 20px 56px rgb(20 24 50 / 18%);
+  --glass-inset-fill: rgb(255 255 255 / 42%);
+  /* The moving pill of a switch. Opaque: the lens is lit in this colour and can't read through it. */
+  --glass-pill: #ffffff;
+  --glass-track: rgb(125 130 152 / 14%);
+  --glass-scrim: rgb(18 22 38 / 24%);
+  /* When the theme changes, the library forces the old theme's black or white on a label until it next measures the glass. */
+  --lg-label-light: var(--foreground);
+  --lg-label-dark: var(--foreground);
+}
+
+:root.dark {
+  color-scheme: dark;
+  --glass-tint: transparent;
+  --glass-control-tint: rgb(38 42 56 / 24%);
+  --glass-bar-tint: rgb(38 42 56 / 78%);
+  --glass-thick-tint: rgb(18 20 28 / 24%);
+  --glass-saturation: 1.7;
+  --glass-fill: rgb(44 46 56 / 44%);
+  --glass-fill-hover: rgb(56 58 70 / 54%);
+  --glass-fill-thick: rgb(34 35 44 / 76%);
+  --glass-fill-moving: rgb(19 20 24 / 97%);
+  --glass-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 10px 32px rgb(0 0 0 / 34%);
+  --glass-shadow-thick:
+    inset 0 1px 0 rgb(255 255 255 / 12%),
+    0 24px 64px rgb(0 0 0 / 50%);
+  --glass-inset-fill: rgb(255 255 255 / 6%);
+  --glass-pill: #4a4a54;
+  --glass-track: rgb(120 124 142 / 22%);
+  --glass-scrim: rgb(0 0 0 / 50%);
+}
+
+:root.dark[data-oled='true'] {
+  --glass-tint: rgb(16 18 24 / 16%);
+  --glass-control-tint: rgb(28 30 40 / 28%);
+  --glass-thick-tint: rgb(12 13 18 / 30%);
+}
+
+.glass,
+.glass-thick {
+  border: 1px solid var(--glass-edge);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+}
+
+.glass-thick {
+  --glass-tint: var(--glass-thick-tint);
+  background: var(--glass-fill-thick);
+  box-shadow: var(--glass-shadow-thick);
+  backdrop-filter: blur(30px) saturate(var(--glass-saturation));
+}
+
+:where(button.glass, .composer-option.glass) { --glass-tint: var(--glass-control-tint); }
+/* A line's actions lie over other lines, and their text mustn't show through. */
+:where(.row-actions.glass, .ph-actions.glass) { --glass-tint: var(--glass-bar-tint); }
+
+.glass-inset {
+  border: 1px solid var(--control-edge);
+  background: var(--glass-inset-fill);
+}
+
+/* A switch is a track cut into the glass, with the pill riding in it. */
+.glass[role='radiogroup'] { --glass-tint: var(--glass-track); background: var(--glass-track); }
+
+.row-card.glass { transition: background-color 140ms ease, border-color 140ms ease; }
+.row-card.glass[data-lg-stale] { transition: none; }
+.row-card.glass[data-error] { border-color: color-mix(in srgb, var(--destructive) 55%, transparent); }
+.row-card.glass[data-selected] {
+  border-color: var(--accent);
+  box-shadow: var(--glass-shadow), 0 0 0 1px var(--accent), 0 0 22px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+@media (hover: hover) {
+  .row-card.glass:hover, button.glass:not(.ph-glass):hover { --glass-fill: var(--glass-fill-hover); }
+}
+
+/*
+ * The renderer (glass/scene.ts) has drawn the pane: its fill, rim, blur and shadow are on a canvas behind the content,
+ * and what is painted here would cover or double them. What a pane says about its own state stays.
+ */
+/* An unplaced canvas (e.g. on a hidden hover pill before its first frame) would default to 300x150 and inflate scrollWidth. */
+[data-lg-canvas] { width: 0; height: 0; }
+/* Glass in the last theme's colors (glass/handover.ts). At 0 the browser would stop showing the renderer's frames to it. */
+[data-lg-stale] > [data-lg-canvas], [data-lg-canvas]:has(+ [data-lg-stale]) { opacity: .001 !important; }
+:is(.glass, .glass-thick):is([data-lg-entered], [data-lg-group][data-lg-entered] *) {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+/* The input bar grows on the first key, a frame or two before its glass does. This fill keeps the new part from being bare, and
+   the glass covers it once it's there. */
+.ph-composer-wrap[data-wide] > .glass[data-lg-entered] { background: var(--glass-fill-thick); }
+:root[data-oled='true'] .ph-composer-wrap[data-wide] > .glass[data-lg-entered] { background: var(--glass-fill-moving); }
+.row-card.glass[data-lg-entered][data-error] { border-color: color-mix(in srgb, var(--destructive) 55%, transparent); }
+.row-card.glass[data-lg-entered][data-selected] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 22px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+/* A line's menu grows from the pointer. The button menus have the library's own motion. */
+.dropdown-glass:not([data-lg-menu-popup]) { transition: opacity 120ms ease-out, scale 160ms cubic-bezier(.2, .8, .2, 1); }
+.dropdown-glass:not([data-lg-menu-popup]):is([data-starting-style], [data-ending-style]) { opacity: 0; scale: 0.94; }
+
+.dialog-backdrop { background: var(--glass-scrim); }
+
+.dialog-glass,
+.dropdown-glass {
+  --overlay-control-border: rgb(0 0 0 / 48%);
+  --destructive: #b91c1c;
+}
+:root.dark :is(.dialog-glass, .dropdown-glass) {
+  --overlay-control-border: rgb(255 255 255 / 46%);
+  --destructive: #f87171;
+}
+.dialog-glass :is(.dialog-field, [role='switch'][aria-checked='false']) {
+  border-color: var(--overlay-control-border);
+}
+.dialog-glass [data-lg-switch][aria-checked='false'] {
+  border: 1px solid var(--overlay-control-border);
+}
+.dialog-glass :is(button, a):focus-visible,
+.dialog-glass [role='option'][aria-selected='true'],
+.dropdown-glass :is([data-highlighted], [data-lg-menu-active]) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Liquid Glass interactive controls (sliders, switches, toolbars, inline segmented switches). */
+/* Tailwind Preflight resets margin/padding/border-radius with higher specificity than the library's :where() rules. */
+[data-lg-segmented] {
+  padding: var(--lg-segmented-padding, 2px);
+}
+[data-lg-slider] {
+  min-width: 0;
+  width: 100%;
+  touch-action: none;
+  --lg-slider-height: 28px;
+  --lg-slider-track-height: 6px;
+  --lg-slider-thumb-width: 28px;
+  --lg-slider-thumb-height: 18px;
+  --lg-slider-track: var(--track);
+  --lg-focus-ring: 2px solid var(--ring);
+}
+[data-lg-slider-track] {
+  margin-block: auto;
+}
+[data-lg-slider-thumb] {
+  margin-block: auto;
+  margin-inline-start: calc(-1 * var(--_lg-half));
+}
+.quick-sliders [data-lg-slider] {
+  --lg-slider-height: 24px;
+  --lg-slider-thumb-width: 24px;
+  --lg-slider-thumb-height: 16px;
+}
+@media (pointer: coarse) {
+  [data-lg-slider] {
+    --lg-slider-height: 44px;
+    --lg-slider-thumb-width: 34px;
+    --lg-slider-thumb-height: 22px;
+  }
+}
+[data-lg-switch] {
+  border-radius: 999px;
+  --lg-switch-width: 44px;
+  --lg-switch-height: 24px;
+  --lg-switch-thumb-width: 26px;
+  --lg-switch-off: color-mix(in srgb, var(--foreground) 16%, transparent);
+  --lg-focus-ring: 2px solid var(--ring);
+}
+[data-lg-toolbar] {
+  --lg-toolbar-padding: 2px;
+  --lg-toolbar-gap: 2px;
+}
+[data-lg-button] {
+  --lg-button-padding: 0px;
+  --lg-button-height: 0px;
+  --lg-focus-ring: 2px solid var(--ring);
+}
+[data-lg-button]:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
+[data-lg-menu-popup] {
+  --lg-menu-width: 256px;
+  --lg-menu-padding: 6px;
+  --lg-menu-radius: 22px;
+  --lg-menu-row: 34px;
+  --lg-menu-row-radius: 12px;
+  --lg-menu-font: 500 13px/18px var(--font-sans);
+  --lg-menu-destructive: var(--destructive);
+  --lg-focus-ring: 2px solid var(--ring);
+  color: var(--foreground);
+}
+/*
+ * A menu grows out of its button, so its popup can't wear the CSS look while it waits for the renderer: that is the full
+ * size from the start, and flashed as an empty slab. The clip inside is cut to the menu's shape as it grows, and a busy
+ * graphics card brings the glass a few frames later than that shape. So the clip has a fill until the menu rests, or its
+ * words would run out past the glass. A closing menu, which is inert, needs none: its words draw in ahead of the glass.
+ */
+[data-lg-menu-popup]:not([data-lg-entered], [data-lg-fallback]) {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+/* The glass's corners settle a little after the clip's, so the fill waits for them before it goes. */
+[data-lg-menu-popup]:not([inert]) > [data-lg-menu-clip] { transition: background-color 160ms ease 160ms; }
+[data-lg-menu-popup]:not([data-lg-entered], [data-lg-fallback]) > [data-lg-menu-clip],
+[data-lg-menu-popup]:not([inert]) > [data-lg-menu-clip][style*='inset('] {
+  background: var(--glass-fill-moving);
+  transition: none;
+}
+/* The words fade first as a menu closes. The glass goes with them, or an empty panel would shrink away on its own. */
+[data-lg-menu-popup][inert] { opacity: 0; transition: opacity 120ms ease; }
+[data-lg-menu-content] {
+  padding: var(--lg-menu-padding, 6px);
+  /* The library brings the words into focus as the menu grows. The browser builds an effect for each step of that blur, and
+     froze for up to half a second on it. */
+  filter: none !important;
+}
+[data-lg-menu-item] {
+  gap: 10px;
+  padding: 5px 12px;
+}
+[data-lg-menu-item][data-lg-has-check] {
+  padding-inline-start: 34px;
+}
+[data-lg-menu-icon] {
+  width: 16px;
+  height: 16px;
+  opacity: 0.78;
+}
+[data-lg-menu-detail] {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+[data-lg-menu-separator] {
+  margin: 5px 10px;
+}
+@media (pointer: coarse) {
+  [data-lg-menu-popup] {
+    --lg-menu-row: 44px;
+    --lg-menu-font: 500 15px/20px var(--font-sans);
+  }
+}
+.seg-inline:not([data-lg-entered]) {
+  background: var(--glass-track);
+  border-radius: 999px;
+}
+.seg-inline [data-lg-segment] {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  padding-inline: 10px;
+  min-height: 26px;
+}
+@media (pointer: coarse) {
+  .seg-inline [data-lg-segment] {
+    min-height: 34px;
+    padding-inline: 12px;
+    font-size: 13px;
+  }
+}
+
+/* ---------- Solid: High Contrast, a system that asks for less transparency, and a browser that can't blur ---------- */
+/* These swap the fills and not the backgrounds, so hover, a selected switch and the phone's accent buttons still win. */
+:root[data-contrast='true'] :is(.glass, .glass-thick, .glass-inset) {
+  --glass-fill: var(--surface);
+  --glass-fill-hover: var(--surface);
+  --glass-fill-thick: var(--popover);
+  --glass-inset-fill: var(--surface);
+  --glass-track: var(--well-solid);
+  border-color: var(--border);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+:root[data-contrast='true'] :is(.dialog-glass, .dropdown-glass) { border-color: var(--overlay-control-border); }
+:root[data-contrast='true'] .row-card.glass[data-selected] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+@media (prefers-reduced-transparency: reduce) {
+  :root :is(.glass, .glass-thick) {
+    --glass-fill: var(--surface);
+    --glass-fill-hover: var(--surface);
+    --glass-fill-thick: var(--popover);
+    --glass-track: var(--well-solid);
+    backdrop-filter: none;
+  }
+}
+@supports not (backdrop-filter: blur(1px)) {
+  :root :is(.glass, .glass-thick) {
+    --glass-fill: var(--surface);
+    --glass-fill-hover: var(--surface);
+    --glass-fill-thick: var(--popover);
+    --glass-track: var(--well-solid);
+  }
+}

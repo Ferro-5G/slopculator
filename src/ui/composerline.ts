@@ -5,6 +5,7 @@
 import { figureKind } from './figures';
 import { isGraphVar, lettersOf } from '../engine/ast';
 import { BUILTINS, CONSTANTS } from '../engine/builtins';
+import { commaGroups } from '../engine/lexer';
 import type { RowResult } from '../engine/document';
 import { formatValue, type DisplayOpts } from '../engine/format';
 import { isDist } from '../engine/values';
@@ -26,15 +27,17 @@ const isWordChar = (c: string) => /[\p{L}\p{N}_]/u.test(c);
 /**
  * The line as the composer sets it while it's typed, a run at a time: numbers upright, one-letter names italic (a
  * word the engine reads as letters, kx with k defined, is letters), functions and longer names upright, × for *, − for
- * a minus, operators spaced, and what follows ^ raised. Spaces in the source set nothing; every other character
- * belongs to exactly one run, so the caret's place maps to a place between runs (or inside one, which the caller
- * splits).
+ * a minus, operators spaced, and what follows ^ raised. Spaces in the source set nothing, except between two numbers,
+ * where 2 1/4 without its space would read as 21/4; every other character belongs to exactly one run, so the caret's
+ * place maps to a place between runs (or inside one, which the caller splits).
  */
 export function composerRuns(text: string, names: SheetNames = NO_NAMES): InlineRun[] {
   const out: InlineRun[] = [];
   const known = (c: string) => isGraphVar(c) || names.vars.has(c) || c in CONSTANTS;
   let raise = 0; // 1: the next atom is an exponent. Inside a raised group, the depth of its brackets plus one.
   let depth = 0;
+  // After `with a = 1`, a comma goes on to the next name.
+  let separates = false;
   const push = (r: InlineRun) => {
     const raised = raise > 0 && (raise > 1 || r.role !== 'op');
     out.push(raised ? { ...r, raised: true } : r);
@@ -51,6 +54,10 @@ export function composerRuns(text: string, names: SheetNames = NO_NAMES): Inline
     if (/[0-9.]/.test(c)) {
       let j = i + 1;
       while (j < text.length && /[0-9.]/.test(text[j])) j++;
+      // 3,400 is one number, where a comma has nothing to separate.
+      if (depth === 0 && !separates && /^\d{1,3}$/.test(text.slice(i, j))) j = commaGroups(text, i, j);
+      const next = /^[ \t]+(?=\d)/.exec(text.slice(j));
+      if (next) j += next[0].length;
       push({ from: i, to: j, s: text.slice(i, j), role: 'num' });
       i = j;
       atomDone();
@@ -60,6 +67,7 @@ export function composerRuns(text: string, names: SheetNames = NO_NAMES): Inline
       let j = i + 1;
       while (j < text.length && isWordChar(text[j])) j++;
       const word = text.slice(i, j);
+      if (word === 'with' || word === 'where') separates = true;
       let k = j;
       while (k < text.length && text[k] === ' ') k++;
       const call = text[k] === '(';
@@ -178,7 +186,7 @@ export function composerAnswer(text: string, r: RowResult | undefined, display: 
   if (r.truth !== undefined) return r.truth ? 'true' : 'false';
   const v = r.value;
   // A bare number is its own answer; = 12 under 12 says nothing.
-  if (v === undefined || isDist(v) || assignsLiteral(text) || /^\s*[\d.]+\s*$/.test(text)) return null;
+  if (v === undefined || isDist(v) || assignsLiteral(text) || /^\s*[\d.,]+\s*$/.test(text)) return null;
   return formatValue(v, display, r.prob, r.precise);
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { cleanSettings, evaluateDocument, type RowInput } from '../src/engine/document';
 import { sheetWires, wireKey, type CanvasRow } from '../src/ui/canvas';
 import {
-  DELTA_LINGER_MS, dragOver, endDrag, formatDelta, lineUnit, shownTags, startDrag, summarizeList, tagNumber, wireDelta, wireState,
+  DELTA_LINGER_MS, dragOver, endDrag, formatDelta, lineDeltas, lineNumbers, lineUnit, shownTags, startDrag, summarizeList, tagNumber, wireDelta, wireState,
   wireTag, wireTags,
 } from '../src/ui/wiretags';
 
@@ -30,6 +30,22 @@ describe('tagNumber', () => {
     expect(tagNumber(0)).toBe('0');
     expect(tagNumber(Infinity)).toBe('∞');
     expect(tagNumber(NaN)).toBe('undefined');
+  });
+});
+
+describe('lineDeltas', () => {
+  const rows0 = lines('price = 20', 'price * 3', 'x + 1', '1/0', '5 + 5', 'yes = "no');
+  const s0 = sheet(rows0);
+  it('says how far each answer moved, and nothing for a slider, a still line, a graph or an error', () => {
+    const start = lineNumbers(s0.rows, s0.results);
+    expect([...start.keys()]).toEqual(['r1', 'r2', 'r5']);
+    const s1 = sheet(set(rows0, 'r1', 'price = 25'));
+    expect([...lineDeltas(start, s1.rows, s1.results)]).toEqual([['r2', '+25.0%']]);
+    expect(lineDeltas(start, s0.rows, s0.results).size).toBe(0);
+  });
+  it('skips a line that had no number to begin with', () => {
+    const broken = sheet(set(rows0, 'r2', 'price *'));
+    expect(lineDeltas(lineNumbers(broken.rows, broken.results), s0.rows, s0.results).size).toBe(0);
   });
 });
 

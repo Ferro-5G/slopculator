@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { LINK_LINE_LENGTH_MAX, LINK_LINES_MAX, linkLines, linkLinesLabel, readLinkQueries, sheetNames } from '../src/ui/links';
-import type { RowInput } from '../src/engine/document';
+import { expressionLink, LINK_LINE_LENGTH_MAX, LINK_LINES_MAX, linkLines, linkLinesLabel, readLinkQueries, sheetNames, sheetProtectedNames } from '../src/ui/links';
+import { cleanSettings, evaluateDocument, type RowInput } from '../src/engine/document';
 
 describe('lines a link adds', () => {
   it('keeps every short line in order and skips blank ones', () => {
@@ -55,4 +55,48 @@ it('keeps legacy space encoding and Unicode math beside unknown and truncated pa
   const math = 'π × √(4) − ½ + 2';
   expect(readLinkQueries(`#version=20&q=2+%2B+2&future=%ZZ&%71=${encodeURIComponent(math)}&q=%E2%88&q=%`))
     .toEqual({ lines: ['2 + 2', math], malformed: 2, oversized: false });
+});
+
+describe("a sheet's own share link", () => {
+  const rowsOf = (texts: string[]): RowInput[] => texts.map((text, i) => ({ id: `r${i}`, kind: 'expr', text }));
+  const answers = (rows: RowInput[]) => evaluateDocument(rows, cleanSettings({ deg: true })).map((r) => ({ value: r.value, error: r.error, graph: r.graph.map((g) => g.type) }));
+  /** What opening the sheet's link adds to another sheet, as App.tsx does it. */
+  const opened = (texts: string[], onto: string[] = []) => {
+    const link = expressionLink(rowsOf(texts));
+    if ('message' in link) throw new Error(link.message);
+    return linkLines(readLinkQueries(new URL(link.url).hash)!.lines, sheetProtectedNames(rowsOf(onto)));
+  };
+
+  it.each(['total', 'mean', 'median', 'max', 'min', 'range', 'mode', 'area', 'slope', 'round', 'sum', 'count', 'length', 'log', 'power', 'tau', 'phi'])('keeps a variable named %s', (name) => {
+    const texts = ['subtotal = 40', 'tax = 2.5', `${name} = subtotal + tax`, `${name} * 2`];
+    const before = answers(rowsOf(texts));
+    expect(before.map((r) => r.value)).toEqual([40, 2.5, 42.5, 85]);
+    const got = opened(texts);
+    expect(got).toEqual({ lines: texts, dropped: 0, clashes: [] });
+    expect(answers(rowsOf(got.lines))).toEqual(before);
+  });
+  it('keeps a redefined function, a mixed number, a comma and a conversion', () => {
+    const texts = ['sqrt(t) = t*100', 'sqrt(4)', 'income = 3,400', 'income * 2 1/4', '5 ft 11 in to cm', 'y = income x'];
+    const got = opened(texts);
+    expect(got.lines).toEqual(texts);
+    expect(answers(rowsOf(got.lines))).toEqual(answers(rowsOf(texts)));
+  });
+  it('adds total to a sheet with lines of its own, unless they read or define it', () => {
+    const texts = ['total = 40 + 2', 'total / 2'];
+    expect(opened(texts, ['a = 3', 'a + 1']).lines).toEqual(texts);
+    // total = 42 would turn total({1, 2}) from 3 into a list.
+    expect(opened(texts, ['total({1, 2})']).clashes).toEqual(['total']);
+    expect(opened(texts, ['total = 5']).clashes).toEqual(['total']);
+  });
+  it("doesn't take a function's own input for a built-in the sheet reads", () => {
+    const texts = ['total = 40 + 2', 'total / 2'];
+    expect(opened(texts, ['f(total) = total + 1', 'f(3)'])).toEqual({ lines: texts, dropped: 0, clashes: [] });
+    expect(opened(texts, ['f(t) = total({t, 1})']).clashes).toEqual(['total']);
+    expect(opened(['mean = 5'], ['f(total) = total + mean({1, total})']).clashes).toEqual(['mean']);
+  });
+  it('protects the functions behind signs and words, and a line that is still being typed', () => {
+    for (const [name, line] of [['sqrt', '√16'], ['convert', '5 mi to km'], ['mean', 'mean({1, 2'], ['log', 'log2(8)'], ['sum', '∑_{n=1}^{3} n']])
+      expect(opened([`${name} = 5`], [line]).clashes, line).toEqual([name]);
+    expect(opened(['mean = 5'], ['# mean of the week']).clashes).toEqual([]);
+  });
 });

@@ -27,6 +27,14 @@ describe('composerRuns', () => {
     expect(shown('sin(rate)')).toBe('sin:fn (:text rate:name ):text');
     expect(shown('sqrt(4) + pi')).toBe('√:fn (:text 4:num ):text +:op π:name');
   });
+  it('keeps the space inside a mixed number, and a number with thousands commas in one piece', () => {
+    expect(shown('2 1/4')).toBe('2 :num 1:num /:text 4:num');
+    expect(shown('a = 3,400')).toBe('a:var =:op 3,400:num');
+    expect(shown('max(3,400)')).toBe('max:fn (:text 3:num ,:punct 400:num ):text');
+    // The engine reads neither of these as one number.
+    expect(shown('1.5,200')).toBe('1.5:num ,:punct 200:num');
+    expect(shown('a with a = 1,200')).toContain('1:num ,:punct 200:num');
+  });
   it('keeps every character in one run, so the caret maps anywhere', () => {
     const text = 'normalcdf(-1, 1)*2';
     const runs = composerRuns(text);
@@ -54,6 +62,8 @@ describe('the composer state and answer', () => {
     expect(composerAnswer('r = 4', result('r = 4')[0], display)).toBeNull();
     expect(composerAnswer('2 < 3', result('2 < 3')[0], display)).toBe('true');
     expect(composerAnswer('12', result('12')[0], display)).toBeNull();
+    expect(composerAnswer('3,400', result('3,400')[0], display)).toBeNull();
+    expect(composerAnswer('2 1/4', result('2 1/4')[0], display)).toBe('2.25');
   });
   it('a figure line shows the number it works out, or nothing where its block draws a table’s worth', () => {
     const last = (lines: string[]) => result(...lines).at(-1);

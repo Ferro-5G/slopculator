@@ -5,7 +5,8 @@ import { Lru } from './memo';
 
 export type Node =
   /** s is the literal as typed, so exact math can read 9007199254740993 or 0.1 without the double's rounding. */
-  | { k: 'num'; v: number; s?: string }
+  /** `pos` is where it was typed, for a number the source spells out. */
+  | { k: 'num'; v: number; s?: string; pos?: number }
   | { k: 'str'; s: string }
   | { k: 'id'; name: string; pos: number }
   | { k: 'un'; op: '-'; a: Node }
@@ -48,6 +49,8 @@ export const isHeading = (line: string): boolean => line.trimStart().startsWith(
 /** Whether a product's last factor is a percent, so `of` can follow it: 10%, 2 × 10%, −10%. */
 const endsInPercent = (n: Node): boolean =>
   (n.k === 'post' && n.op === '%') || (n.k === 'un' && endsInPercent(n.a)) || (n.k === 'bin' && n.op === '*' && endsInPercent(n.b));
+
+const literal = (t: Token): Node => ({ k: 'num', v: t.num!, s: t.value, pos: t.pos });
 
 class Parser {
   private i = 0;
@@ -516,7 +519,7 @@ class Parser {
 
   private readPrimary(): Node {
     const t = this.next();
-    if (t.type === 'num') return { k: 'num', v: t.num!, s: t.value };
+    if (t.type === 'num') return t.mixed ? this.readMixed(t) : literal(t);
     if (t.type === 'str') return { k: 'str', s: t.value };
     if (t.type === 'ident') {
       const logBase = /^log_(.+)$/.exec(t.value);
@@ -644,6 +647,15 @@ class Parser {
     throw new CalcError(unexpectedText(t.value), t.pos);
   }
 
+  /** 2 1/4, from after its whole part: the sum 2 + 1/4, so exact math has it as 9/4, marked as the one number it is. */
+  private readMixed(whole: Token): Node {
+    const top = this.next();
+    this.i++;
+    const n: Node = { k: 'bin', op: '+', a: literal(whole), b: { k: 'bin', op: '/', a: literal(top), b: literal(this.next()) } };
+    mixed.add(n);
+    return n;
+  }
+
   /** What √ or ∛ covers: a bracket group, or one term with its postfixes, after any minus signs (∛-8 is −2). */
   private rootArg(): Node {
     if (this.isOp('-')) {
@@ -738,6 +750,11 @@ const grouped = new WeakSet<Node>();
  * carry them. A regression asks, because (mx1)^2 squares the whole product and mx1^2 only x1.
  */
 export const inParens = (n: Node): boolean => grouped.has(n);
+
+const mixed = new WeakSet<Node>();
+/** A mixed number, 2 1/4 or 1½: a whole number plus a fraction, typed as one number. */
+export type Mixed = Extract<Node, { k: 'bin' }> & { a: Extract<Node, { k: 'num' }>; b: Extract<Node, { k: 'bin' }> };
+export const isMixed = (n: Node): n is Mixed => mixed.has(n);
 
 const parsed = new Lru<string, Node | CalcError>(2000);
 

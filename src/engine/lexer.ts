@@ -10,6 +10,12 @@ export interface Token {
   pos: number;
   /** On a [: nothing but the bracket separates it from what came before, as in L[2]. */
   glued?: boolean;
+  /** On the whole part of a mixed number, 2 1/4: the next three tokens are its fraction. */
+  mixed?: boolean;
+  /** On a number typed with thousands commas, 3,400. Its value has none. */
+  commas?: boolean;
+  /** On the bracket a one-character fraction like ½ opens. */
+  vulgar?: boolean;
 }
 
 const NAME_ALIASES: Record<string, string> = {
@@ -62,6 +68,7 @@ const VULGAR: Record<string, [number, number]> = {
   '½': [1, 2], '⅓': [1, 3], '⅔': [2, 3], '¼': [1, 4], '¾': [3, 4], '⅕': [1, 5], '⅖': [2, 5], '⅗': [3, 5], '⅘': [4, 5],
   '⅙': [1, 6], '⅚': [5, 6], '⅐': [1, 7], '⅛': [1, 8], '⅜': [3, 8], '⅝': [5, 8], '⅞': [7, 8], '⅑': [1, 9], '⅒': [1, 10],
 };
+export const VULGAR_FRACTIONS = Object.keys(VULGAR).join('');
 
 /**
  * Functions that take one input without brackets: "sin 30" is sin(30), and so is "sin30". The parser reads the bare
@@ -80,11 +87,28 @@ const SUBSCRIPT_DIGITS = '₀₁₂₃₄₅₆₇₈₉';
 
 /** Spaces that group digits: 1 000 000, also with the no-break and thin spaces that copied numbers carry. */
 const GROUP_SPACES = new Set([' ', '\u00a0', '\u2009', '\u202f']);
+/** Everything that groups digits, for a character class. */
+export const GROUPING = `,${[...GROUP_SPACES].join('')}`;
+const GROUPING_MARKS = new RegExp(`[${GROUPING}]`, 'g');
+/** A typed number without what groups its digits: 1,250 is 1250. */
+export const ungrouped = (number: string): string => number.replace(GROUPING_MARKS, '');
 
 /** The end of a run of space-separated three-digit groups starting at i (i itself when there's none). */
 function digitGroups(src: string, i: number): number {
   while (GROUP_SPACES.has(src[i]) && /^\d{3}(?!\d)/.test(src.slice(i + 1, i + 5))) i += 4;
   return i;
+}
+
+/**
+ * The end of the thousands commas after the one to three digits from start to i (i itself when there are none). 0,500
+ * is left alone, since only a decimal comma writes that, and so are a mix of separators like 1,200 300 and a number
+ * right after a comma, which is part of a run already refused.
+ */
+export function commaGroups(src: string, start: number, i: number): number {
+  if (src[i] !== ',' || src[start] === '0' || src[start - 1] === ',' || continuesName(src, start - 1)) return i;
+  let j = i;
+  while (src[j] === ',' && /^\d{3}(?!\d)/.test(src.slice(j + 1, j + 5))) j += 4;
+  return (src[j] === ',' && isDigit(src.charCodeAt(j + 1))) || digitGroups(src, j) > j ? i : j;
 }
 
 const MULTI_OPS = ['<=', '>=', '**', '==', '->', '..', ':=', '<>', '=<', '=>'];
@@ -174,6 +198,9 @@ export function tokenize(src: string): Token[] {
   let i = 0;
   const n = src.length;
   let braces: Map<number, number> | undefined;
+  // A comma separates inside any bracket, and between the names after with, so it groups digits only outside them.
+  let depth = 0;
+  let separates = false;
   while (i < n) {
     const c = src.charCodeAt(i);
     // $ is money's sign or LaTeX's wrapper, and neither changes the math: $5 + $3, $x^2$.
@@ -213,12 +240,9 @@ export function tokenize(src: string): Token[] {
       }
       if (ch in VULGAR) {
         const [top, bottom] = VULGAR[ch];
-        // 1½ is one and a half: a whole number right against the fraction adds to it.
-        const whole = out[out.length - 1];
-        const mixed = whole?.type === 'num' && /^\d+$/.test(whole.value) && src[i - 1] !== ' ' ? out.pop()! : null;
         const op = (value: string): Token => ({ type: 'op', value, pos: i });
         const numTok = (v: number): Token => ({ type: 'num', value: String(v), num: v, pos: i });
-        out.push(op('('), ...(mixed ? [mixed, op('+')] : []), numTok(top), op('/'), numTok(bottom), op(')'));
+        out.push({ ...op('('), vulgar: true }, numTok(top), op('/'), numTok(bottom), op(')'));
         i++;
         continue;
       }
@@ -295,8 +319,12 @@ export function tokenize(src: string): Token[] {
         i++;
       }
       // 1 000 000 is a million: a space before each group of exactly three digits groups them. 12 3 still multiplies.
+      // 1,000,000 is one too, wherever a comma has nothing to separate.
+      let commas = false;
       if (!dot && i - start <= 3) {
-        const grouped = digitGroups(src, i);
+        const byComma = depth === 0 && !separates ? commaGroups(src, start, i) : i;
+        commas = byComma > i;
+        const grouped = commas ? byComma : digitGroups(src, i);
         if (grouped > i) {
           i = grouped;
           if (src.charCodeAt(i) === 46) {
@@ -316,7 +344,7 @@ export function tokenize(src: string): Token[] {
           if (group[0].length < 3) break;
         }
       }
-      let s = src.slice(start, i).replace(/[ \u00a0\u2009\u202f]/g, '');
+      let s = ungrouped(src.slice(start, i));
       if (s === '.') throw new CalcError('A lone "." is not a number', start);
       const e = src.charCodeAt(i);
       // 3ᴇ5 is how a TI prints 3 × 10⁵.
@@ -332,7 +360,7 @@ export function tokenize(src: string): Token[] {
           i = j;
         }
       }
-      out.push({ type: 'num', value: s, num: Number(s), pos: start });
+      out.push({ type: 'num', value: s, num: Number(s), pos: start, ...(commas && { commas }) });
       // 5C2 and 5P2, as calculators print them: nCr and nPr between two whole numbers.
       const cp = src[i];
       if ((cp === 'C' || cp === 'P') && /^\d+$/.test(s) && isDigit(src.charCodeAt(i + 1))) {
@@ -418,6 +446,7 @@ export function tokenize(src: string): Token[] {
         }
       }
       if (name) out.push({ type: 'ident', value: canonicalName(name), pos: start });
+      if (name === 'with' || name === 'where') separates = true;
       if (bound) out.push({ type: 'op', value: '_', pos: i - 1 });
       continue;
     }
@@ -437,6 +466,8 @@ export function tokenize(src: string): Token[] {
       const tok: Token = { type: 'op', value: ch, pos: i };
       if (ch === '[' && i > 0 && !isSpace(src, i - 1, src.charCodeAt(i - 1))) tok.glued = true;
       out.push(tok);
+      if ('([{⟨'.includes(ch)) depth++;
+      else if (')]}⟩'.includes(ch)) depth--;
       i++;
       continue;
     }
@@ -447,7 +478,94 @@ export function tokenize(src: string): Token[] {
   }
   out.push({ type: 'eof', value: '', pos: n });
   groupExponents(out);
+  return mixedNumbers(src, out);
+}
+
+/** The text with the commas out of its numbers: 3,400 + 1 is 3400 + 1. For putting a line inside a bracket, where a comma separates. */
+export function withoutThousands(text: string): string {
+  if (!/\d,\d{3}/.test(text)) return text;
+  const src = lexedText(text);
+  const toks = tokenize(src);
+  let out = '';
+  let from = 0;
+  toks.forEach((t, k) => {
+    if (!t.commas) return;
+    const end = toks[k + 1].pos;
+    out += src.slice(from, t.pos) + src.slice(t.pos, end).replaceAll(',', '');
+    from = end;
+  });
+  return from ? out + src.slice(from) : text;
+}
+
+/**
+ * Finds the mixed numbers, 2 1/4: a whole number, a space, then a fraction of two whole numbers typed together. Marks
+ * each one's whole part, so the parser reads the four tokens as the one number 2 + 1/4. 1½ and 1 ½ are the same.
+ *
+ * Only where nothing else has a claim on either end, so the rest stays the product it always was:
+ * - 3 1 1/2, 2^3 1/2, √2 1/4 and x2 1/4, where the whole part belongs to what is before it.
+ * - 2 1/4^2, 2 1/4x and 2 3/4/5, where the 4 belongs to what is after it.
+ */
+function mixedNumbers(src: string, toks: Token[]): Token[] {
+  if (!toks.some((t, k) => t.type === 'num' && (toks[k + 1].type === 'num' || toks[k + 1].vulgar))) return toks;
+  const out: Token[] = [];
+  let bars = 0;
+  for (let k = 0; k < toks.length; k++) {
+    const whole = toks[k], next = toks[k + 1];
+    if (whole.type === 'op' && whole.value === '|') bars++;
+    if (whole.type !== 'num' || !(next.type === 'num' || next.vulgar) || !startsMixed(src, toks, k, bars % 2 === 1)) {
+      out.push(whole);
+      continue;
+    }
+    out.push({ ...whole, mixed: true });
+    // The two brackets that ½ carries go: the fraction is part of the number.
+    if (next.vulgar) {
+      out.push(...toks.slice(k + 2, k + 5));
+      k += 5;
+    }
+  }
   return out;
+}
+
+/** Whether the number at token k and the fraction after it are one number. `inBars`: an open | is waiting for its close. */
+function startsMixed(src: string, toks: Token[], k: number, inBars: boolean): boolean {
+  const whole = toks[k], next = toks[k + 1];
+  const gap = src.slice(whole.pos, next.pos);
+  // 1½, with no space, is one and a half whatever is around it.
+  if (next.vulgar && !/\s$/.test(gap)) return /^\d+$/.test(whole.value);
+  if (!/^\d+(?:[ ,\u00a0\u2009\u202f]\d{3})*\s+$/.test(gap)) return false;
+  const end = next.vulgar ? next.pos + 1 : fractionEnd(src, toks, k + 1);
+  return end > 0 && startsNumber(src, toks, k) && endsNumber(toks[k + (next.vulgar ? 6 : 4)], end, inBars);
+}
+
+/** Where the fraction 1/4 at token k ends, or -1 when it isn't two whole numbers either side of a slash with no spaces. */
+function fractionEnd(src: string, toks: Token[], k: number): number {
+  const slash = toks[k + 1], below = toks[k + 2];
+  if (slash.type !== 'op' || slash.value !== '/' || src[slash.pos] === '÷' || below.type !== 'num') return -1;
+  if (!/^\d+$/.test(src.slice(toks[k].pos, slash.pos)) || below.pos !== slash.pos + 1) return -1;
+  const digits = /^\d+/.exec(src.slice(below.pos, below.pos + below.value.length + 1))?.[0];
+  return digits === below.value ? below.pos + digits.length : -1;
+}
+
+/** Whether the number at token k stands apart from what is before it. */
+function startsNumber(src: string, toks: Token[], k: number): boolean {
+  const before = toks[k - 1];
+  if (!before) return true;
+  const at = toks[k].pos;
+  if (before.type === 'num' || (before.type === 'ident' && (before.value === 'nCr' || before.value === 'nPr' || before.value === 'choose'))) return false;
+  if (/[\p{L}\p{N}_.)\]}⟩/⁄∕]/u.test(src[at - 1] ?? '')) return false;
+  if (before.type !== 'op') return true;
+  const power = before.value === '-' && toks[k - 2]?.type === 'op' ? toks[k - 2] : before;
+  return !['^', '_', '√', '∛'].includes(power.value);
+}
+
+/** Whether a fraction that ends at `end` stands apart from the token after it. */
+function endsNumber(after: Token, end: number, inBars: boolean): boolean {
+  if (after.type === 'num' || after.vulgar) return false;
+  if (after.type === 'op' && (after.value === '^' || after.value === '!')) return false;
+  if (after.pos > end) return true;
+  // The | right after it closes |2 1/4|, or opens the |x| in 2 1/4|x|.
+  if (after.value === '|') return inBars;
+  return after.type === 'eof' || (after.type === 'op' && !'([{⟨√∛/._\''.includes(after.value));
 }
 
 /** 2^{10} is 2^(10): braces right after ^ group the exponent, as LaTeX writes it. One pass, whatever the nesting. */

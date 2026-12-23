@@ -224,6 +224,12 @@ describe('pin mutations', () => {
     }
   });
 
+  it('keeps 1,250 one number inside a call, and a mixed number one input', () => {
+    const rows = lines('max(1, 2)', 'a = 2 1/4', '3 * 2 1/4');
+    expect(apply(rows, setPinValue(rows, evaluate(rows), settings, { rowId: 'r1', pinIndex: 0, value: '1,250' }))[0]).toMatchObject({ text: 'max(1250, 2)' });
+    expect(inspect(rows, 1)?.templateId).toBe('number');
+    expect(inspect(rows, 2)?.inputs.map((pin) => pin.text)).toEqual(['3', '2 1/4']);
+  });
   it('inserts a converted unit phrase using the same normalization as the document', () => {
     const rows = lines('0 + 0');
     const result = setPinValue(rows, evaluate(rows), settings, { rowId: 'r1', pinIndex: 1, value: '5 mi to km' });

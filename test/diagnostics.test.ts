@@ -23,6 +23,23 @@ describe('lineWarnings', () => {
     expect(first('2*-3^2')?.fix).toBe('2*(-3)^2');
     expect(first('(-3)^2')).toBeUndefined();
   });
+  it('takes the thousands commas out of a fix, since (-1,200) is a point, and still marks the typed text', () => {
+    const w = first('5 + -1,200^2');
+    expect(marked('5 + -1,200^2', w)).toBe('-1,200');
+    expect(w.fix).toBe('5 + (-1200)^2');
+    expect(value(w.fix!)).toBe(1440005);
+  });
+  it('has nothing to say about a mixed number or a conversion', () => {
+    for (const text of ['2 1/4', '1 3/4 + 2 1/2', '2 1/4 a', '1½ + ¼', '2 ½', '1/2 cup to mL', '5 m/s to km/h']) expect(lineWarnings(text, { deg: true }), text).toEqual([]);
+    expect(first('2 1/4a')?.message).toContain('multiplies');
+    expect(first('3 1 1/2')?.fix).toBe('3 * 1 * 1/2');
+  });
+  it('never offers to split a mixed number that something multiplies', () => {
+    for (const text of ['3 2½', '2 1½', '4 1½']) expect(first(text), text).toBeUndefined();
+    expect(value('3 2½')).toBe(7.5);
+    const w = first('2 3 1½');
+    expect(value(w.fix!)).toBe(value('2 3 1½'));
+  });
   it('flags a fraction whose bottom may run on', () => {
     const w = first('1/2(4)');
     expect(w.fix).toBe('1/2*(4)');
@@ -172,7 +189,7 @@ describe('errorSpan', () => {
     expect(at('2*normcdf(1)').part).toBe('normcdf');
   });
   it('points at an empty line reference', () => {
-    expect(errorSpan('B + 1', 'Line B is empty')).toEqual({ start: 0, end: 1 });
+    expect(errorSpan('B + 1', 'Line B is empty. Enter a value on line B')).toEqual({ start: 0, end: 1 });
   });
   it('points at a stray character', () => {
     expect(at('1 , 2').part).toBe(',');

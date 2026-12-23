@@ -44,7 +44,7 @@ function tree(text: string): Node | null {
 }
 
 /** A function definition's inputs are its own: f(x) = x² doesn't use another line's x. */
-function localNames(n: Node): Set<string> {
+export function localNames(n: Node): Set<string> {
   if (n.k === 'rel' && n.ops?.[0] === '=' && n.items[0]?.k === 'call') return new Set(n.items[0].args.flatMap((a) => (a.k === 'id' ? [a.name] : [])));
   return new Set();
 }
@@ -740,7 +740,10 @@ export function updatePreviewRows<T extends RowInput>(rows: readonly T[], draftI
  */
 export const composerShowsSlider = (editingBlock: boolean): boolean => !editingBlock;
 
-/** The first run's example: a slider wired to a curve, wired to the graph. Its rows carry `example: true`. */
+/**
+ * The first run's example: a slider wired to a curve, wired to the graph. Its rows carry `example: true`. The web app
+ * opens on an everyday sheet instead (WELCOME in src/ui/starters.ts).
+ */
 export const EXAMPLE_LINES: readonly { text: string; slider?: { min: number; max: number; step: number } }[] = [
   { text: 'k = 45', slider: { min: 0, max: 90, step: 1 } },
   { text: 'y = 2sin(kx)' },
@@ -752,6 +755,39 @@ export const CLEAR_EXAMPLE = 'Clear example';
 export const WELCOME_EXAMPLE = { title: 'Welcome example' } as const;
 export const EXAMPLE_CLEARED = 'Example cleared';
 export const isExampleRow = (r: { example?: boolean }): boolean => r.example === true;
+
+/** The lines that the person's own tables read, in a cell or a column's formula. The canvas draws no wires into a table. */
+function tableReads(rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], opts: { lineNames?: boolean }): Set<string> {
+  const out = new Set<string>();
+  if (!rows.some((r) => r.kind === 'table')) return out;
+  const definer = sheetDefiners(rows, results, opts);
+  let lastAnswer: string | undefined;
+  rows.forEach((row, k) => {
+    if (row.kind !== 'table') {
+      if (!results[k]?.error && results[k]?.value !== undefined) lastAnswer = row.id;
+      return;
+    }
+    if (isExampleRow(row)) return;
+    for (const text of row.columns.flatMap((c) => [c.header, ...c.cells])) {
+      const n = tree(text);
+      for (const name of n ? namesRead(n, (m) => definer.has(m)) : []) {
+        const id = name === 'ans' ? lastAnswer : definer.get(name);
+        if (id !== undefined) out.add(id);
+      }
+    }
+  });
+  return out;
+}
+
+/** The sheet without its example. Lines of it that the person's own lines read, directly or through another, stay as theirs. */
+export function withoutExample<T extends CanvasRow>(rows: readonly T[], results: readonly (RowResult | undefined)[], opts: { lineNames?: boolean } = {}): T[] {
+  const wires = sheetWires(rows, results, opts);
+  const kept = new Set(rows.filter((r) => !isExampleRow(r)).map((r) => r.id));
+  for (const id of tableReads(rows, results, opts)) kept.add(id);
+  // A Set also visits what is added on the way, so this follows each wire back to where it starts.
+  for (const id of kept) for (const w of wires) if (w.to === id) kept.add(w.from);
+  return rows.filter((r) => kept.has(r.id)).map((r) => (isExampleRow(r) ? { ...r, example: undefined } : r));
+}
 
 /** What the composer says before anything is typed on a sheet with no lines of the person's own: the one blank-state cue. */
 export const FIRST_PLACEHOLDER = '12 × 7, or r = 4';

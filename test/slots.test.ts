@@ -1,9 +1,11 @@
 // The grey argument hints and the caret's steps through a call's inputs and a matrix's cells.
 import { describe, it, expect } from 'vitest';
-import { enterStep } from '../src/ui/lineedit';
+import { enterStep, lineToEnter } from '../src/ui/lineedit';
 import { backspaceEdit, matrixAddRow, matrixCell, matrixNextEmpty, matrixPrevCell, matrixRowStep, slotForEnd, slots, slotStep, stripSignature, unfilled, wantsMatrix } from '../src/ui/slots';
 import { USAGE } from '../src/ui/complete';
 import { BUILTINS } from '../src/engine/builtins';
+import { cleanSettings, evaluateDocument } from '../src/engine/document';
+import { readError } from '../src/engine/errors';
 
 describe('grey slots', () => {
   const info = (n: string) => ({ usage: USAGE.get(n), min: BUILTINS[n]?.min });
@@ -190,5 +192,28 @@ describe('moving through a matrix', () => {
     expect(enterStep('2+*3', 4, 4, star)).toEqual({ cell: null, fix: null });
   });
 
-
+  /** What Enter commits for `typed` under these lines, and what it comes to. */
+  const enterUnder = (above: string[], typed: string) => {
+    const { text, result } = lineToEnter(typed, (line) => evaluateDocument([...above, line].map((s, k) => ({ id: String(k), kind: 'expr', text: s })), cleanSettings({})).at(-1));
+    return [text, result?.error ? readError(result.error).k : result?.value];
+  };
+  it.each([
+    ['/ 4', 'ans/ 4', 3],
+    ['/ 5 * 3', 'ans/ 5 * 3', 7.2],
+    ['÷4', 'ans÷4', 3],
+    ['*2', 'ans*2', 24],
+    ['× 2 + 1', 'ans× 2 + 1', 25],
+    ['^2', 'ans^2', 144],
+  ])('goes on from the last answer when a line starts with %s', (typed, text, value) => {
+    expect(enterUnder(['total = 12'], typed)).toEqual([text, value]);
+  });
+  it('leaves a line that starts with a sign as it is', () => {
+    for (const [typed, value] of [['-4', -4], ['- 4', -4], ['−4', -4], ['+4', 4], ['-2^2', -4]] as const) expect(enterUnder(['12'], typed)).toEqual([typed, value]);
+  });
+  it('goes on only when there is an answer above, and says what is wrong with the line it makes', () => {
+    expect(enterUnder([], '/ 4')).toEqual(['/ 4', 'unexpected']);
+    expect(enterUnder(['y = 2x'], '/ 4')).toEqual(['/ 4', 'unexpected']);
+    expect(enterUnder(['12'], '/ 0')).toEqual(['ans/ 0', 'divZero']);
+    expect(enterUnder(['12'], '2 + * 3')).toEqual(['2 + * 3', 'unexpected']);
+  });
 });

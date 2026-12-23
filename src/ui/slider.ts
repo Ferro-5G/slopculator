@@ -1,4 +1,5 @@
-import type { SliderRange } from '../engine/document';
+import type { RowInput, RowResult, SliderRange } from '../engine/document';
+import { parse, type Node } from '../engine/parser';
 
 export type { SliderRange };
 
@@ -18,9 +19,10 @@ function reaches(value: number, min: number, step: number): boolean {
 }
 
 /**
- * A whole number steps by 1 from 0 to a clean number at least twice it. Any other value runs either side of zero, with
- * a step fine enough to land on it. Past the safe integers a step of 1 means nothing, and ±far can be wider than a
- * double can say, so those run from 0 by about a hundredth of the value.
+ * A positive value runs from 0 to a clean number at least twice it: a price, a rate or a count has nothing to do below
+ * zero. A whole number steps by 1, and any other value by a step fine enough to land on it. A negative whole number
+ * mirrors that, and any other negative value runs either side of zero. Past the safe integers a step of 1 means nothing,
+ * and ±far can be wider than a double can say, so those run from 0 by about a hundredth of the value.
  */
 export function wholeAwareRange(value: number, custom?: SliderRange | null): SliderRange {
   if (custom) return custom;
@@ -33,12 +35,47 @@ export function wholeAwareRange(value: number, custom?: SliderRange | null): Sli
   const stepAt = (e: number) => Math.max(Number.MIN_VALUE, Number(`1e${e}`));
   const magnitude = Math.abs(value);
   const exp = Math.floor(Math.log10(magnitude)) - 2;
+  const min = value > 0 ? 0 : -far;
   // At this scale a step that reaches the value cannot move the thumb across a range several units wide.
-  if (magnitude < 1e-12) return { min: -10 * magnitude, max: 10 * magnitude, step: stepAt(exp) };
+  if (magnitude < 1e-12) return { min: value > 0 ? 0 : -10 * magnitude, max: 10 * magnitude, step: stepAt(exp) };
   if (Math.abs(value) > Number.MAX_SAFE_INTEGER) return value > 0 ? { min: 0, max: far, step: stepAt(exp) } : { min: -far, max: 0, step: stepAt(exp) };
   const lowest = Math.min(exp, -1);
-  for (let e = lowest; e >= lowest - 4; e--) if (reaches(value, -far, stepAt(e))) return { min: -far, max: far, step: stepAt(e) };
-  return { min: -far, max: far, step: stepAt(lowest) };
+  for (let e = lowest; e >= lowest - 4; e--) if (reaches(value, min, stepAt(e))) return { min, max: far, step: stepAt(e) };
+  return { min, max: far, step: stepAt(lowest) };
+}
+
+/** The number typed before the % in a line like `r = 6.5%`, or null for any other line. */
+function typedPercent(text: string): number | null {
+  if (!text.includes('%')) return null;
+  let line: Node;
+  try { line = parse(text); } catch { return null; }
+  if (line.k !== 'rel' || line.items.length !== 2 || line.ops[0] !== '=' || line.items[0].k !== 'id') return null;
+  const typed = line.items[1];
+  const body = typed.k === 'un' ? typed.a : typed;
+  if (body.k !== 'post' || body.op !== '%' || body.a.k !== 'num') return null;
+  return typed.k === 'un' ? -body.a.v : body.a.v;
+}
+
+/**
+ * Results with a slider on every line that sets a name to a percent. It moves the number as typed, so `r = 6.5%` runs
+ * from 0 to 20 and stays a percent (sliderLine). The line's value is a hundredth of the slider's.
+ */
+export function withPercentSliders(rows: readonly RowInput[], results: RowResult[]): RowResult[] {
+  return results.map((result, k) => {
+    const row = rows[k];
+    if (row?.kind !== 'expr' || result.error || result.slider || !result.defines) return result;
+    const value = typedPercent(row.text);
+    return value === null ? result : { ...result, slider: { name: result.defines, value, percent: true } };
+  });
+}
+
+/** Whether a slider moves a percent. A figure or a point that writes the value itself leaves those lines alone. */
+export const movesPercent = (slider: RowResult['slider']): boolean => !!slider?.percent;
+
+/** The line a slider writes over `was`, rounded so a drag leaves no float noise behind. A percent stays one. */
+export function sliderLine(was: string, name: string, value: number, digits: number): string {
+  const rounded = Number(value.toPrecision(digits));
+  return `${name} = ${Object.is(rounded, -0) ? 0 : rounded}${typedPercent(was) === null ? '' : '%'}`;
 }
 
 export type SliderDirection = -1 | 1;
@@ -56,6 +93,29 @@ function decimalParts(value: number): { digits: bigint; exponent: number } {
   const [mantissa, exponent = '0'] = String(value).split('e');
   const places = mantissa.split('.')[1]?.length ?? 0;
   return { digits: BigInt(mantissa.replace('.', '')), exponent: Number(exponent) - places };
+}
+
+/**
+ * Whether counting a step's decimal places is enough to land on this range's stops, as slider controls do. It isn't for a
+ * step written with an exponent (1e-7), or for a range that starts finer than its step (0.25 by 1).
+ */
+export function plainSteps({ min, step }: SliderRange): boolean {
+  return !/e/i.test(`${min}${step}`) && decimalParts(min).exponent >= Math.min(0, decimalParts(step).exponent);
+}
+
+/** Where a key takes a slider, or null for a key it doesn't use. Page Up, Page Down and Shift take ten steps. */
+export function sliderKey(key: string, shift: boolean, value: number, range: SliderRange): number | null {
+  const by = range.step > 0 ? range.step : (range.max - range.min) / 100;
+  const steps = shift ? 10 : 1;
+  switch (key) {
+    case 'ArrowRight': case 'ArrowUp': return sliderStop(value + steps * by, range);
+    case 'ArrowLeft': case 'ArrowDown': return sliderStop(value - steps * by, range);
+    case 'PageUp': return sliderStop(value + 10 * by, range);
+    case 'PageDown': return sliderStop(value - 10 * by, range);
+    case 'Home': return range.min;
+    case 'End': return range.max;
+    default: return null;
+  }
 }
 
 export function sliderStop(position: number, { min, max, step }: SliderRange): number {

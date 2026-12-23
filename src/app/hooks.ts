@@ -72,6 +72,8 @@ export interface Autosave {
   pending: () => boolean;
   /** Saves a waiting change now. */
   flush: () => void;
+  /** Something else has been saved over this. It's saved again when the page closes, so a reload brings it back. */
+  owe: () => void;
 }
 
 /**
@@ -83,35 +85,35 @@ export function useAutosave<T>(value: T, save: (value: T) => void, delayMs: numb
   const saver = useRef(save);
   saver.current = save;
   const timer = useRef<number | null>(null);
+  const owed = useRef(false);
 
-  const flush = useCallback(() => {
-    if (timer.current === null) return;
-    window.clearTimeout(timer.current);
+  const run = useCallback(() => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
+    owed.current = false;
     saver.current(latest.current);
   }, []);
+  const flush = useCallback(() => { if (timer.current !== null) run(); }, [run]);
 
   useEffect(() => {
     latest.current = value;
     if (timer.current !== null) window.clearTimeout(timer.current);
     // A slider drag or Play changes the sheet every frame. Writing each frame to storage would stall the drag and send
     // every other open tab a storage event per frame, so the write waits for the changes to pause.
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
-      saver.current(latest.current);
-    }, delayMs);
-  }, [value, delayMs]);
+    timer.current = window.setTimeout(run, delayMs);
+  }, [value, delayMs, run]);
 
   useEffect(() => {
     const onHidden = () => { if (document.visibilityState === 'hidden') flush(); };
-    window.addEventListener('pagehide', flush);
+    const onClose = () => { if (timer.current !== null || owed.current) run(); };
+    window.addEventListener('pagehide', onClose);
     document.addEventListener('visibilitychange', onHidden);
     return () => {
-      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('pagehide', onClose);
       document.removeEventListener('visibilitychange', onHidden);
       flush();
     };
-  }, [flush]);
+  }, [flush, run]);
 
-  return useRef<Autosave>({ pending: () => timer.current !== null, flush }).current;
+  return useRef<Autosave>({ pending: () => timer.current !== null, flush, owe: () => { owed.current = true; } }).current;
 }

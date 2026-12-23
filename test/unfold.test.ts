@@ -40,6 +40,10 @@ describe('unfoldSteps', () => {
     expect(at('0.1.0')).toMatchObject({ parent: '0.1', reads: ['0.1.0.0', '0.1.0.1'] });
     expect(u.failure).toBeNull();
   });
+  it('takes a mixed number as one number, not a step', () => {
+    expect(brief(unfold('(1 3/4 + 2 1/2) * 2'))).toEqual([['0', '1 3/4 + 2 1/2', '4.25']]);
+    expect(canUnfold('2 1/4 * 1.5')).toBe(false);
+  });
   it('reads the mockup\'s own spelling, / 2a, as a division by 2a', () => {
     const u = unfold('a = 1', 'b = -3', 'c = 2', 'r = (−b + √(b² − 4ac)) / 2a');
     expect(brief(u).at(-1)).toEqual(['1', '2a', '2']);
