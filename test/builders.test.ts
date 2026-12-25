@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dataListSummary, evaluateBuilderPreview, fieldUnit, FORM_BUILDERS, modeDefaults } from '../src/ui/builders';
+import { dataListSummary, evaluateBuilderPreview, parseListItems } from '../src/ui/builders';
 
 const S = { deg: false, complex: false, sample: false };
 const D = { places: null, exact: false, percent: false };
@@ -26,18 +26,24 @@ describe('a builder preview', () => {
   });
 });
 
-describe('builder fields', () => {
-  const superheat = FORM_BUILDERS.hvac.modes.find((m) => m.id === 'superheat')!;
-  const subcool = FORM_BUILDERS.hvac.modes.find((m) => m.id === 'subcool')!;
-
-  it('start each mode from its own defaults, though two modes share a field id', () => {
-    expect(modeDefaults(superheat).p).toBe('118');
-    expect(modeDefaults(subcool).p).toBe('340');
+describe('parseListItems thin-space grouping', () => {
+  it('keeps grouped integers and decimals intact while splitting malformed groups', () => {
+    expect(parseListItems('1\u2009234 5\u202f678.901\u20092 -12\u00a0345e3')).toEqual([
+      '1\u2009234',
+      '5\u202f678.901\u20092',
+      '-12\u00a0345e3',
+    ]);
+    expect(parseListItems('1234\u2009567')).toEqual(['1234', '567']);
+    expect(parseListItems('1\u200923')).toEqual(['1', '23']);
+    expect(parseListItems('1.2345\u2009678')).toEqual(['1.2345', '678']);
+    expect(parseListItems('.123\u200945')).toEqual(['.123\u200945']);
   });
 
-  it('show their SI units while the SI switch is on', () => {
-    const p = superheat.fields.find((f) => f.id === 'p')!;
-    expect(fieldUnit(p, { si: 'false' })).toBe('psig');
-    expect(fieldUnit(p, { si: 'true' })).toBe('kPa');
+  it('handles 5,000 thin-space grouped items cleanly', () => {
+    const raw = Array.from({ length: 5000 }, (_, i) => `${(i % 999) + 1}\u2009234`).join(' ');
+    const items = parseListItems(raw);
+    expect(items).toHaveLength(5000);
+    expect(items[0]).toBe('1\u2009234');
+    expect(items[4999]).toBe('5\u2009234');
   });
 });

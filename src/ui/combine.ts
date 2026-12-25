@@ -1,5 +1,6 @@
 import { lineName, type RowInput, type RowResult } from '../engine/document';
-import { withoutThousands } from '../engine/lexer';
+import { valueExpression } from '../engine/format';
+import { tokenize, withoutThousands } from '../engine/lexer';
 import { isEmptyLine } from './document';
 
 export type CombineOp = '+' | '-' | '*' | '/';
@@ -16,6 +17,7 @@ export interface CombineLine {
   kind: 'expr' | 'table';
   text: string;
   value?: unknown;
+  precise?: RowResult['precise'];
   error?: string;
   defines?: string;
   lineName?: string;
@@ -32,7 +34,7 @@ export function combineTarget<R extends RowInput>(rows: readonly R[], activeId: 
 export function combineLines(rows: readonly RowInput[], results: readonly RowResult[], letters: boolean | undefined): CombineLine[] {
   return rows.map((row, index) => {
     const r = results[index];
-    return { id: row.id, index, kind: row.kind, text: row.kind === 'expr' ? row.text : '', value: r?.value, error: r?.error, defines: r?.defines, lineName: r?.lineName, label: letters ? lineName(index) : undefined, heading: r?.heading };
+    return { id: row.id, index, kind: row.kind, text: row.kind === 'expr' ? row.text : '', value: r?.value, precise: r?.precise, error: r?.error, defines: r?.defines, lineName: r?.lineName, label: letters ? lineName(index) : undefined, heading: r?.heading };
   });
 }
 
@@ -47,6 +49,14 @@ export interface CombinePlan {
 }
 
 const SIMPLE = /^(?:\d+\.?\d*|\.\d+|[A-Za-z_]\w*)$/;
+
+function usesAns(text: string): boolean {
+  try {
+    return tokenize(text).some((t) => t.type === 'ident' && t.value === 'ans');
+  } catch {
+    return /\bans\b/.test(text);
+  }
+}
 
 function lineList(labels: string[]): string {
   return `${labels.length === 1 ? 'line' : 'lines'} ${labels.join(', ')}`;
@@ -73,7 +83,9 @@ export function planCombine(lines: CombineLine[], op: CombineOp, targetId?: stri
     else {
       // Inside brackets 1,250 is the point (1, 250).
       const plain = withoutThousands(text);
-      parts.push(SIMPLE.test(plain) ? plain : `(${plain})`);
+      // On the combined line at the bottom, `ans` would read the previous line instead of this line's predecessor.
+      const part = usesAns(plain) ? (valueExpression(line.value, line.precise) ?? String(line.value)) : plain;
+      parts.push(SIMPLE.test(part) ? part : `(${part})`);
     }
   }
   const notes: string[] = [];

@@ -5,13 +5,24 @@
 //   npm run build && node scripts/e2e.mjs
 //   E2E_MATCH=slider node scripts/e2e.mjs    only the checks whose name includes "slider"
 //   E2E_SHARD=1/2 node scripts/e2e.mjs       half the checks; 2/2 is the other half
+//   E2E_WORKERS=4 node scripts/e2e.mjs       concurrent browser contexts (defaults to min(floor(cpus/2), 6))
 //   BROWSER=msedge node scripts/e2e.mjs      on a machine without Chrome
+//   BROWSER_ANGLE=swiftshader node scripts/e2e.mjs   software WebGL when the graphics driver has hung
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { appUrl as fileUrl, exposeKeys, launchBrowser } from './lib/app.mjs';
+import { takeTurn } from './lib/turn.mjs';
 
 mkdirSync('.shots', { recursive: true });
-const browser = await launchBrowser();
+const queued = [];
+const defaultWorkers = Math.max(1, Math.min(Math.floor(availableParallelism() / 2), 6));
+const requestedWorkers = Number(process.env.E2E_WORKERS);
+const workers = Number.isInteger(requestedWorkers) && requestedWorkers >= 1 ? requestedWorkers : defaultWorkers;
+/** E2E_SHARD: this copy takes one check in every `shards`. */
+const [shard, shards] = (process.env.E2E_SHARD ?? '1/1').split('/').map(Number);
+// Another checkout's suite may be running on this machine.
+await takeTurn('the browser checks', { shard });
 const results = [];
 const errors = [];
 // Served from a web origin, so storage and the clipboard behave as they do on the hosted copy.
@@ -123,14 +134,17 @@ const told = (page, text, { exact = false } = {}) => page.waitForFunction(([want
   throw new Error(`no message "${text}", only ${JSON.stringify(await page.evaluate(() => window.messages))}`, { cause: e });
 });
 
-/** E2E_SHARD: this copy takes one check in every `shards`. */
-const [shard, shards] = (process.env.E2E_SHARD ?? '1/1').split('/').map(Number);
 let turn = 0;
 
 /** @param opts.phone a 390 × 844 touch screen. @param opts.firstRun leaves the profile fresh, so the example shows. */
-async function check(name, fn, { phone = false, viewport = phone ? PHONE : DESKTOP, firstRun = false, hash = '', platform, open = openApp, allowWarning } = {}) {
+async function check(name, fn, opts = {}) {
   if (process.env.E2E_MATCH && !name.includes(process.env.E2E_MATCH)) return;
   if (turn++ % shards !== shard - 1) return;
+  queued.push({ name, fn, opts });
+}
+
+async function runCheck(browser, { name, fn, opts }) {
+  const { phone = false, viewport = phone ? PHONE : DESKTOP, firstRun = false, hash = '', platform, open = openApp, allowWarning } = opts;
   const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, colorScheme: 'dark' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   if (firstRun) await context.addInitScript(() => sessionStorage.setItem('e2e-first-run', '1'));
@@ -140,22 +154,30 @@ async function check(name, fn, { phone = false, viewport = phone ? PHONE : DESKT
   await keepMessages(context);
   await context.route((url) => url.origin === new URL(appUrl).origin && url.pathname === '/', (route) => route.fulfill({ contentType: 'text/html', body: appHtml }));
   const page = await context.newPage();
-  page.on('pageerror', (e) => problem('pageerror', name, e.message));
+  const checkErrors = [];
+  const localProblem = (kind, detail) => {
+    diagnostics[kind]++;
+    checkErrors.push(`${name}: ${kind}: ${detail}`);
+  };
+  page.on('pageerror', (e) => localProblem('pageerror', e.message));
   page.on('console', (m) => {
-    if (m.type() === 'error' || (m.type() === 'warning' && !allowWarning?.test(m.text()))) problem(m.type(), name, m.text());
+    if (m.type() === 'error' || (m.type() === 'warning' && !allowWarning?.test(m.text()))) localProblem(m.type(), m.text());
   });
-  page.on('requestfailed', (r) => problem('requestfailed', name, `${r.failure()?.errorText} ${r.url()}`));
+  page.on('requestfailed', (r) => localProblem('requestfailed', `${r.failure()?.errorText} ${r.url()}`));
+  let resultLine;
   try {
     await open(page, hash);
     await fn(page, context);
     expect(await page.locator('[data-app-crashed]').count() === 0, 'the page fell back to its crash screen');
-    results.push(`PASS  ${name}`);
+    resultLine = `PASS  ${name}`;
   } catch (e) {
-    results.push(`FAIL  ${name}: ${e.message.split('\n')[0]}`);
+    resultLine = `FAIL  ${name}: ${e.message.split('\n')[0]}`;
     if (process.env.E2E_MATCH) process.stderr.write(`${e.stack}\n`);
     await page.screenshot({ path: `.shots/e2e-fail-${name.replace(/\W+/g, '-')}.png` }).catch(() => {});
+  } finally {
+    await context.close();
   }
-  await context.close();
+  return { resultLine, checkErrors };
 }
 
 for (const phone of [false, true]) {
@@ -707,7 +729,7 @@ for (const phone of [false, true]) {
     const button = (name) => dialog.getByRole('button', { name, exact: true });
     await dialog.getByText('z = (x^2 - y^2) / a', { exact: true }).waitFor();
     await page.waitForFunction(() => window.has3dContext !== undefined);
-    if (await page.evaluate(() => window.has3dContext)) await dialog.locator('[data-plot-renderer="three"]').waitFor();
+    if (await page.evaluate(() => window.has3dContext)) await dialog.locator('[data-plot-renderer="webgl2"]').waitFor();
     expect(await contentFits(dialog), 'the plot and controls fit the dialog');
     await capture(page, phone ? '3d-phone' : '3d-desktop');
     const axis = () => plot.getByText('x', { exact: true }).getAttribute('style');
@@ -751,7 +773,7 @@ for (const phone of [false, true]) {
     expect(await plot.locator('canvas[data-mesh]').count() === 0, 'a curve alone does not open a WebGL context');
     if (!phone && await page.evaluate(() => window.has3dContext)) {
       await button('Saddle').click();
-      const gpu = dialog.locator('[data-plot-renderer="three"] canvas[data-mesh]');
+      const gpu = dialog.locator('[data-plot-renderer="webgl2"] canvas[data-mesh]');
       const lost = await gpu.evaluate((canvas) => {
         const extension = canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
         extension?.loseContext();
@@ -777,6 +799,142 @@ for (const phone of [false, true]) {
     expect(breaks.some((part) => part.text.endsWith('π)') || part.text.endsWith('3)')) && breaks.every((part) => part.lines === 1), 'no term of the helix breaks in two');
   }, { phone });
 }
+
+await check('3D Graph: WebGL2 parity, edge cases, theme switch and 10x context cleanup', async (page) => {
+  await page.evaluate(() => {
+    window.__gl3d = { created: 0, lost: 0 };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      const ctx = origGetContext.call(this, type, ...args);
+      if (type === 'webgl2' && ctx && !ctx.__tracked3d) {
+        ctx.__tracked3d = true;
+        window.__gl3d.created++;
+        const origExt = ctx.getExtension.bind(ctx);
+        ctx.getExtension = function (name) {
+          const ext = origExt(name);
+          if (name === 'WEBGL_lose_context' && ext && !ext.__tracked3d) {
+            ext.__tracked3d = true;
+            const origLose = ext.loseContext.bind(ext);
+            ext.loseContext = function () {
+              window.__gl3d.lost++;
+              return origLose();
+            };
+          }
+          return ext;
+        };
+      }
+      return ctx;
+    };
+  });
+
+  // 1. Visual parity between WebGL2 and Canvas 2D software fallback on crossing surfaces + occluded/visible curve + vector + point.
+  const sources = ['z = (x^2 - y^2) / 5', 'z = (x + y) / 3', 'r(t) = (2cos(2t), 2sin(2t), t - pi)', '[3, -2, 4]', '(2, 3, 4)', 'z = sqrt(x - 100)'];
+  await page.evaluate((rows) => window.slopculator.setLines(rows), sources);
+  await lineCount(page, sources.length);
+  await sheetAction(page, '3D Graph…');
+  const dialog = page.getByRole('dialog', { name: '3D Graph' });
+  const plot = dialog.locator('[data-plot-renderer]');
+  const button = (name) => dialog.getByRole('button', { name, exact: true });
+  await button('Line 1').waitFor();
+  for (const n of [2, 3, 4, 5]) await button('Line ' + n).click();
+
+  const renderer = await plot.getAttribute('data-plot-renderer');
+  if (renderer === 'webgl2') {
+    const colors = await dialog.locator('[aria-pressed=true]').evaluateAll((items) =>
+      items.map((item) => getComputedStyle(item.firstElementChild).backgroundColor));
+    const readPixels = async () => plot.evaluate((el, inks) => {
+      const mesh = el.querySelector('canvas[data-mesh]:not([hidden])');
+      const src = mesh || el.querySelector('canvas');
+      const w = src.width, h = src.height;
+      const tmp = document.createElement('canvas');
+      tmp.width = w; tmp.height = h;
+      const tctx = tmp.getContext('2d', { willReadFrequently: true });
+      tctx.drawImage(src, 0, 0);
+      const data = tctx.getImageData(0, 0, w, h).data;
+      let count = 0, sumX = 0, sumY = 0;
+      const found = inks.map(() => false);
+      const parsed = inks.map((ink) => ink.match(/\d+/g).map(Number));
+      // Downsample a 48x48 color grid to compare WebGL2 vs Canvas 2D visual output directly.
+      const grid = [];
+      for (let gy = 0; gy < 48; gy++) {
+        const y = Math.floor(((gy + 0.5) * h) / 48);
+        for (let gx = 0; gx < 48; gx++) {
+          const x = Math.floor(((gx + 0.5) * w) / 48);
+          const i = (y * w + x) * 4;
+          grid.push(data[i], data[i + 1], data[i + 2], data[i + 3]);
+        }
+      }
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const a = data[i + 3];
+          if (a < 200) continue;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          if (Math.max(r, g, b) - Math.min(r, g, b) > 25) {
+            count++;
+            sumX += x;
+            sumY += y;
+          }
+          for (let k = 0; k < parsed.length; k++) {
+            if (found[k]) continue;
+            const [pr, pg, pb] = parsed[k];
+            if (Math.abs(r - pr) <= 10 && Math.abs(g - pg) <= 10 && Math.abs(b - pb) <= 10 && a === 255) found[k] = true;
+          }
+        }
+      }
+      return { w, h, count, cx: count ? sumX / count / w : 0, cy: count ? sumY / count / h : 0, found, grid };
+    }, colors.slice(2));
+
+    const glStats = await readPixels();
+    // Lose WebGL2 context to compare the exact same scene and camera on the Canvas 2D software renderer.
+    await plot.locator('canvas[data-mesh]').evaluate((c) => c.getContext('webgl2').getExtension('WEBGL_lose_context')?.loseContext());
+    await dialog.locator('[data-plot-renderer="canvas"]').waitFor();
+    const swStats = await readPixels();
+
+    expect(glStats.count > 2000 && swStats.count > 2000, 'both WebGL2 and Canvas 2D render substantial geometry');
+    expect(Math.abs(glStats.cx - swStats.cx) < 0.03 && Math.abs(glStats.cy - swStats.cy) < 0.03,
+      `WebGL2 centroid (${glStats.cx.toFixed(3)},${glStats.cy.toFixed(3)}) matches Canvas 2D (${swStats.cx.toFixed(3)},${swStats.cy.toFixed(3)})`);
+    const ratio = glStats.count / swStats.count;
+    expect(ratio > 0.8 && ratio < 1.25, `WebGL2 and Canvas 2D surface coverage agree (ratio=${ratio.toFixed(2)})`);
+    // Compare color agreement across sampled pixels where WebGL2 drew opaque surface/path pixels.
+    let opaque = 0, close = 0;
+    for (let i = 0; i < glStats.grid.length; i += 4) {
+      if (glStats.grid[i + 3] < 240) continue;
+      opaque++;
+      const dr = Math.abs(glStats.grid[i] - swStats.grid[i]);
+      const dg = Math.abs(glStats.grid[i + 1] - swStats.grid[i + 1]);
+      const db = Math.abs(glStats.grid[i + 2] - swStats.grid[i + 2]);
+      if (dr + dg + db < 90 && swStats.grid[i + 3] > 200) close++;
+    }
+    const agreement = opaque ? close / opaque : 0;
+    expect(opaque > 50 && agreement > 0.8, `WebGL2 and Canvas 2D pixel parity agreement ${(agreement * 100).toFixed(1)}% (${close}/${opaque})`);
+    expect(glStats.found.every(Boolean) && swStats.found.every(Boolean),
+      `curve, vector and point colors appear on both renderers (gl=${glStats.found.join(',')}, sw=${swStats.found.join(',')})`);
+  }
+
+  // 2. All-NaN surface + empty scene + viewport resize + Light/Dark theme switch while open.
+  await button('Line 6').click();
+  for (const n of [1, 2, 3, 4, 5]) await button('Line ' + n).click();
+  await dialog.getByText('No real values in this range. Open Ranges to widen it.', { exact: true }).waitFor();
+  await button('Line 6').click();
+  await dialog.getByText('Choose a plot', { exact: true }).waitFor();
+  await button('Line 1').click();
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.evaluate(() => {
+    document.documentElement.classList.toggle('dark');
+  });
+  await button('Close').click();
+
+  // 3. 10 open/close cycles release every WebGL2 context (0 leaked).
+  await page.evaluate(() => { window.__gl3d = { created: 0, lost: 0 }; });
+  for (let i = 0; i < 10; i++) {
+    await sheetAction(page, '3D Graph…');
+    await dialog.locator('[data-plot-renderer]').waitFor();
+    await button('Close').click();
+  }
+  const counts = await page.evaluate(() => window.__gl3d);
+  expect(counts.created === counts.lost, `all ${counts.created} WebGL2 contexts released on close (lost=${counts.lost})`);
+});
 
 await check('light: the selected side of a header switch stands out from its track', async (page) => {
   await enter(page, 'y = x');
@@ -1065,10 +1223,13 @@ for (const { name, phone = false, viewport, open } of comparisonViews) {
     const colors = await dialog.locator('[aria-pressed=true]').evaluateAll((items) =>
       items.map((item) => getComputedStyle(item.firstElementChild).backgroundColor));
     expect(new Set(colors).size === 5, 'every plot has its own legend color');
-    // Read real path pixels above the mesh, including the software canvas when WebGL is unavailable.
+    // Read real path pixels above the mesh, including WebGL2 and the software canvas when WebGL is unavailable.
     const painted = await plot.locator(`${PLOT}:visible`).last().evaluate((canvas, inks) => {
-      const ctx = canvas.getContext('2d');
+      const tmp = document.createElement('canvas');
+      tmp.width = canvas.width; tmp.height = canvas.height;
+      const ctx = tmp.getContext('2d', { willReadFrequently: true });
       if (!ctx) return false;
+      ctx.drawImage(canvas, 0, 0);
       const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
       return inks.every((ink) => {
         const [r, g, b] = ink.match(/\d+/g).map(Number);
@@ -4955,9 +5116,13 @@ await check('Glass size: a graph whose last drawing changed its size is copied a
     };
     return [el.width, el.height];
   });
+  const capped = ([w, h]) => {
+    const s = Math.min(1, 480 / Math.max(w, h));
+    return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
+  };
   for (const size of [[300, 150], full]) {
     await page.evaluate((to) => window.resizeGraph(...to), size);
-    await page.waitForFunction((to) => String(window.copied) === String([...to, ...to]), size, { timeout: 5000 });
+    await page.waitForFunction((exp) => String(window.copied) === String(exp), [...size, ...capped(size)], { timeout: 5000 });
   }
 }, { open: async (page) => {
   await page.addInitScript(() => {
@@ -5045,9 +5210,29 @@ await check('Pass 18: standalone offline cold load keeps named sheets and expres
   await page.getByRole('dialog', { name: 'Sheets & Examples' }).getByRole('button', { name: 'Rename Offline test' }).waitFor();
 });
 
-console.log(results.join('\n'));
+const browser = await launchBrowser();
+try {
+  const perCheck = new Array(queued.length);
+  let next = 0;
+  const workerCount = Math.min(workers, queued.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (next < queued.length) {
+      const idx = next++;
+      const item = await runCheck(browser, queued[idx]);
+      perCheck[idx] = item;
+      // Printed as each check ends, so a run that is cut short still says what it got through.
+      console.log(item.resultLine);
+    }
+  }));
+  for (const item of perCheck) {
+    results.push(item.resultLine);
+    errors.push(...item.checkErrors);
+  }
+} finally {
+  await browser.close();
+}
+
 console.log(`${results.filter((r) => r.startsWith('PASS')).length} passed, ${results.filter((r) => r.startsWith('FAIL')).length} failed`);
 console.log(`Diagnostics: ${diagnostics.error} console errors, ${diagnostics.warning} console warnings, ${diagnostics.pageerror} page errors, ${diagnostics.requestfailed} failed requests`);
 if (errors.length) console.log(errors.join('\n'));
-await browser.close();
 process.exitCode = results.some((r) => r.startsWith('FAIL')) || errors.length ? 1 : 0;

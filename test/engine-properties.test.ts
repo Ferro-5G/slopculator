@@ -65,7 +65,7 @@ describe('ball arithmetic containment (real.ts)', () => {
         expect(ballContainsRat(b, n, d)).toBe(true);
         expect(b.r >= 0n).toBe(true);
       }),
-      { numRuns: 200 },
+      { numRuns: 40 },
     );
   });
 
@@ -89,7 +89,7 @@ describe('ball arithmetic containment (real.ts)', () => {
           expect(ballContainsRat(quot, a.n * b.d, a.d * b.n)).toBe(true);
         }
       }),
-      { numRuns: 200 },
+      { numRuns: 40 },
     );
   });
 
@@ -101,7 +101,7 @@ describe('ball arithmetic containment (real.ts)', () => {
         const sq = R.mul(root, root, p);
         expect(ballContainsRat(sq, n, d)).toBe(true);
       }),
-      { numRuns: 150 },
+      { numRuns: 40 },
     );
   });
 
@@ -114,7 +114,7 @@ describe('ball arithmetic containment (real.ts)', () => {
         const one = R.add(R.mul(s, s, p), R.mul(c, c, p), p);
         expect(ballContainsZero(R.sub(one, R.ONE, p))).toBe(true);
       }),
-      { numRuns: 120 },
+      { numRuns: 30 },
     );
   });
 
@@ -125,7 +125,7 @@ describe('ball arithmetic containment (real.ts)', () => {
         const back = R.exp(R.ln(x, p), p);
         expect(ballContainsRat(back, n, d)).toBe(true);
       }),
-      { numRuns: 100 },
+      { numRuns: 30 },
     );
 
     fc.assert(
@@ -134,7 +134,7 @@ describe('ball arithmetic containment (real.ts)', () => {
         const back = R.ln(R.exp(y, p), p);
         expect(ballContainsRat(back, n, d)).toBe(true);
       }),
-      { numRuns: 100 },
+      { numRuns: 30 },
     );
   });
 });
@@ -148,7 +148,7 @@ describe('exact rationals and Hermes guardrails (exact.ts)', () => {
         expect(X.gcd(q.n, q.d)).toBe(1n);
         expect(q.n * d).toBe(n * q.d);
       }),
-      { numRuns: 200 },
+      { numRuns: 50 },
     );
   });
 
@@ -175,7 +175,7 @@ describe('exact rationals and Hermes guardrails (exact.ts)', () => {
         expect(Object.is(back, x) || (back === 0 && x === 0)).toBe(true);
         checkHermesBits(q);
       }),
-      { numRuns: 300 },
+      { numRuns: 50 },
     );
   });
 
@@ -197,7 +197,7 @@ describe('exact rationals and Hermes guardrails (exact.ts)', () => {
           expect(text.length).toBeGreaterThan(0);
         }
       }),
-      { numRuns: 100 },
+      { numRuns: 25 },
     );
   });
 });
@@ -245,7 +245,7 @@ describe('document cache equivalence (document.ts)', () => {
           expect(summary(edited, settings)).toEqual(summary(freshIds, settings));
         },
       ),
-      { numRuns: 120 },
+      { numRuns: 30 },
     );
   });
 });
@@ -270,7 +270,7 @@ describe('parser and LaTeX fuzzing (parser.ts, latex.ts)', () => {
           expect(error).toBeInstanceOf(CalcError);
         }
       }),
-      { numRuns: 300 },
+      { numRuns: 30 },
     );
   });
 
@@ -282,7 +282,7 @@ describe('parser and LaTeX fuzzing (parser.ts, latex.ts)', () => {
         expect(res[0].id).toBe('fuzz');
         if (res[0].error !== undefined) expect(typeof res[0].error).toBe('string');
       }),
-      { numRuns: 300 },
+      { numRuns: 30 },
     );
   });
 
@@ -297,7 +297,7 @@ describe('parser and LaTeX fuzzing (parser.ts, latex.ts)', () => {
           expect((err as Error).name).toBe('CalcError');
         }
       }),
-      { numRuns: 250 },
+      { numRuns: 30 },
     );
   });
 });

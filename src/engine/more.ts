@@ -3,11 +3,11 @@ import type { Builtin, Def } from './builtin-types';
 import type { Env } from './evaluator';
 import {
   type Value, num, nums, list, point, matrix, record, complex, text, typeName, mapNum, tidy, pos, prob, whole,
-  matRank, matInverse, matMulTidy, dotProduct, finiteLinear, arith, ratioProduct,
+  matRank, matInverse, dotProduct, finiteLinear, arith, ratioProduct,
 } from './values';
 import {
   erf, erfc, gamma, lgamma, betaFn, tPdf, tBetween, invT, chi2Pdf, chi2Between, fPdf, fBetween,
-  poissonPdf, poissonCdf, polyRoots, isWhole, hypotOf, maxOf, centeredData, unscaleProduct, rangeStep, scaledProductSum, timesPowerOfTwo,
+  poissonPdf, poissonCdf, polyRoots, isWhole, hypotOf, centeredData, unscaleProduct, rangeStep, scaledProductSum, timesPowerOfTwo,
   scaledDifference,
 } from './numeric';
 import { unitConverter } from './units';
@@ -284,30 +284,79 @@ export function registerMore(def: Def): void {
       const [xs, ys] = pairs(a, 'quadreg', 3);
       // Fit in t = (x − m)/w, centered and scaled, then expand back to x. Raw x like 2020…2023 make x⁴ sums whose
       // matrix looks singular.
-      const x = centeredData(xs), y = centeredData(ys);
-      const w = maxOf(x.centered.map(Math.abs)) || 1;
-      const ts = x.centered.map((v) => v / w);
-      const zs = ys.map((v) => v / y.scale);
-      const S = (p: number) => ts.reduce((s, t) => s + t ** p, 0);
-      const A = [[S(4), S(3), S(2)], [S(3), S(2), S(1)], [S(2), S(1), xs.length]];
+      const n = xs.length;
+      let largestX = 0, largestY = 0;
+      for (let k = 0; k < n; k++) {
+        const xv = xs[k], yv = ys[k];
+        if (!Number.isFinite(xv) || !Number.isFinite(yv)) fail('Statistics need finite data');
+        const ax = Math.abs(xv), ay = Math.abs(yv);
+        if (ax > largestX) largestX = ax;
+        if (ay > largestY) largestY = ay;
+      }
+      const sx = 2 ** Math.min(1023, Math.floor(Math.log2(largestX || 1)));
+      const sy = 2 ** Math.min(1023, Math.floor(Math.log2(largestY || 1)));
+      const firstX = xs[0] / sx, firstY = ys[0] / sy;
+      let sumX = 0, sumY = 0;
+      for (let k = 0; k < n; k++) {
+        sumX += xs[k] / sx - firstX;
+        sumY += ys[k] / sy - firstY;
+      }
+      const offX = sumX / n, offY = sumY / n;
+      const meanX = firstX + offX;
+      let w = 0;
+      for (let k = 0; k < n; k++) {
+        const d = Math.abs(xs[k] / sx - firstX - offX);
+        if (d > w) w = d;
+      }
+      if (w === 0) w = 1;
+      const invW = 1 / w;
+      let s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+      let t0 = 0, t1 = 0, t2 = 0;
+      for (let k = 0; k < n; k++) {
+        const t = (xs[k] / sx - firstX - offX) * invW;
+        const tSq = t * t;
+        const z = ys[k] / sy;
+        s1 += t;
+        s2 += tSq;
+        s3 += tSq * t;
+        s4 += tSq * tSq;
+        t0 += z;
+        t1 += t * z;
+        t2 += tSq * z;
+      }
+      const A = [[s4, s3, s2], [s3, s2, s1], [s2, s1, n]];
       const inv = matInverse(A);
       if (!inv) fail('quadreg needs at least 3 different x values');
-      const solve = (zs: number[]): number[] => {
-        const T = (p: number) => ts.reduce((s, t, k) => s + t ** p * zs[k], 0);
-        return matMulTidy(inv, [[T(2)], [T(1)], [T(0)]]).map((r) => r[0]);
-      };
+      const [i0, i1, i2] = inv;
+      let ta = i0[0] * t2 + i0[1] * t1 + i0[2] * t0;
+      let tb = i1[0] * t2 + i1[1] * t1 + i1[2] * t0;
+      let tc = i2[0] * t2 + i2[1] * t1 + i2[2] * t0;
       // One round of refinement on the residuals takes back most of what the normal equations lose.
-      let [ta, tb, tc] = solve(zs);
-      const [da, db, dc] = solve(zs.map((y, k) => y - (ta * ts[k] * ts[k] + tb * ts[k] + tc)));
-      ta += da; tb += db; tc += dc;
-      const m = x.mean / w;
-      const qa = (ta / w / x.scale) / w * (y.scale / x.scale);
-      const qb = ((tb - 2 * ta * m) / w) * (y.scale / x.scale);
-      const qc = ((ta * m - tb) * m + tc) * y.scale;
+      let r0 = 0, r1 = 0, r2 = 0;
+      for (let k = 0; k < n; k++) {
+        const t = (xs[k] / sx - firstX - offX) * invW;
+        const r = ys[k] / sy - ((ta * t + tb) * t + tc);
+        r0 += r;
+        r1 += t * r;
+        r2 += t * t * r;
+      }
+      ta += i0[0] * r2 + i0[1] * r1 + i0[2] * r0;
+      tb += i1[0] * r2 + i1[1] * r1 + i1[2] * r0;
+      tc += i2[0] * r2 + i2[1] * r1 + i2[2] * r0;
+      const m = meanX * invW;
+      const qa = (ta * invW / sx) * invW * (sy / sx);
+      const qb = ((tb - 2 * ta * m) * invW) * (sy / sx);
+      const qc = ((ta * m - tb) * m + tc) * sy;
       let ssr = 0, sst = 0;
-      ts.forEach((t, k) => { ssr += (zs[k] - (ta * t * t + tb * t + tc)) ** 2; sst += y.centered[k] ** 2; });
+      for (let k = 0; k < n; k++) {
+        const t = (xs[k] / sx - firstX - offX) * invW;
+        const dr = ys[k] / sy - ((ta * t + tb) * t + tc);
+        const dy = ys[k] / sy - firstY - offY;
+        ssr += dr * dr;
+        sst += dy * dy;
+      }
       // Solving the normal equations squares the conditioning, so noise here is far above an ulp of y.
-      const by = 1e3 * maxOf(ys.map(Math.abs)), bx = Math.max(1e-300, maxOf(xs.map(Math.abs)));
+      const by = 1e3 * largestY, bx = Math.max(1e-300, largestX);
       return fitRecord('Quadratic regression y = ax² + bx + c', [['a', qa, by / (bx * bx)], ['b', qb, by / bx], ['c', qc, by]], null, sst === 0 ? null : 1 - ssr / sst);
     },
   });
@@ -492,18 +541,32 @@ export function registerMore(def: Def): void {
       return t;
     }, 'totient'),
   });
+  const divRem = (x: number, b: number): [number, number] => {
+    if (!Number.isFinite(x) || !Number.isFinite(b)) return [Math.trunc(x / b), x % b];
+    const r = x % b;
+    const q = Math.trunc((x - r) / b);
+    const ab = Math.abs(b);
+    // In floats, 6 % 0.2 or 0.3 % 0.1 leaves a remainder just shy of |b| when the decimal divides evenly.
+    if (r !== 0 && ab - Math.abs(r) <= 4 * Number.EPSILON * Math.max(Math.abs(x), ab)) {
+      return [q + Math.sign(x) * Math.sign(b), 0];
+    }
+    const tr = tidy(r, Math.abs(x));
+    if (tr === 0) return [q, 0];
+    if (Math.abs(tr) === ab) return [q + Math.sign(x) * Math.sign(b), 0];
+    return [q, tr];
+  };
   def('quot', {
     min: 2, max: 2, usage: 'quot(a, b): a ÷ b with the remainder dropped (rounds toward 0)', fn: (a) => {
       const b = num(a[1], 'Divisor');
       if (b === 0) fail('quot by zero');
-      return mapNum(a[0], (x) => tidy((x - (x % b)) / b), 'quot');
+      return mapNum(a[0], (x) => divRem(x, b)[0], 'quot');
     },
   });
   def('rem', {
     min: 2, max: 2, usage: 'rem(a, b): remainder with the sign of a (mod uses the sign of b)', fn: (a) => {
       const b = num(a[1], 'Divisor');
       if (b === 0) fail('rem by zero');
-      return mapNum(a[0], (x) => tidy(x % b, Math.abs(x)), 'rem');
+      return mapNum(a[0], (x) => divRem(x, b)[1], 'rem');
     },
   });
 
@@ -716,10 +779,27 @@ export function registerMore(def: Def): void {
         const isName = n.k === 'id' && (locals.includes(n.name) || env.hasVar(n.name));
         if (n.k !== 'str' && !isName) fail('Units go in quotes, like convert(5, "mi", "km")');
       }
-      const [x, from, to] = args.map((n) => compile(n, locals));
+      const x = compile(args[0], locals);
+      if (args[1].k === 'str' && args[2].k === 'str') {
+        const fromStr = args[1].s, toStr = args[2].s;
+        let conv: ((v: number) => number) | undefined;
+        return (s) => {
+          conv ??= unitConverter(fromStr, toStr);
+          return mapNum(x(s), conv, 'convert');
+        };
+      }
+      const from = compile(args[1], locals), to = compile(args[2], locals);
+      let lastFrom: string | undefined, lastTo: string | undefined;
+      let lastConv: ((v: number) => number) | undefined;
       return (s) => {
-        const conv = unitConverter(textArg(from(s), 'The "from" unit'), textArg(to(s), 'The "to" unit'));
-        return mapNum(x(s), conv, 'convert');
+        const f = textArg(from(s), 'The "from" unit');
+        const t = textArg(to(s), 'The "to" unit');
+        if (!lastConv || f !== lastFrom || t !== lastTo) {
+          lastConv = unitConverter(f, t);
+          lastFrom = f;
+          lastTo = t;
+        }
+        return mapNum(x(s), lastConv, 'convert');
       };
     },
   });
@@ -758,7 +838,13 @@ export function registerMore(def: Def): void {
         const real = [given[block][block], ...pair.filter((x) => typeof x === 'number')].sort((p, q) => p - q);
         return list([...real, ...pair.filter((x) => typeof x !== 'number')]);
       }
-      const [[p, q, r], [s, t, u], [v, w, x]] = given;
+      const [[p0, q, r], [s, t0, u], [v, w, x0]] = given;
+      // When the diagonal entries cluster around a nonzero mean, shift by trace/3 before forming the
+      // characteristic polynomial so close eigenvalues like 1 ± 1.414e-5 aren't lost to cancellation.
+      const meanDiag = p0 / 3 + t0 / 3 + x0 / 3;
+      const diagMax = Math.max(Math.abs(p0), Math.abs(t0), Math.abs(x0));
+      const shift = diagMax > 0 && Math.max(Math.abs(p0 - meanDiag), Math.abs(t0 - meanDiag), Math.abs(x0 - meanDiag)) < 0.5 * diagMax ? meanDiag : 0;
+      const p = p0 - shift, t = t0 - shift, x = x0 - shift;
       // Keep an exponent for each characteristic coefficient. Scaling every entry by the largest first can
       // erase an entire cycle, such as the 1e-200 in the cycle 1e200 × 1e200 × 1e-200.
       const coefficients = [
@@ -774,11 +860,11 @@ export function registerMore(def: Def): void {
         return c;
       });
       const zs = polyRoots([1, ...coeffs]);
-      const restore = (part: number) => tidy(finiteLinear(timesPowerOfTwo(tidy(part), scale), 'An eigenvalue component'));
-      const real = zs.filter((z) => z[1] === 0).map((z) => restore(z[0])).sort((p, q) => p - q);
+      const restore = (part: number, add = 0) => tidy(finiteLinear(timesPowerOfTwo(tidy(part), scale) + add, 'An eigenvalue component'));
+      const real = zs.filter((z) => z[1] === 0).map((z) => restore(z[0], shift)).sort((p, q) => p - q);
       const cx = zs.filter((z) => z[1] !== 0).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
       if (cx.length && !env.settings.complex) fail('This matrix has complex eigenvalues. Turn on Complex mode to see them');
-      return list([...real, ...cx.map((z) => complex(restore(z[0]), restore(z[1])))]);
+      return list([...real, ...cx.map((z) => complex(restore(z[0], shift), restore(z[1])))]);
     },
   });
   def('augment', {

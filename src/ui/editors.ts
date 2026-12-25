@@ -1,4 +1,16 @@
+import { withoutThousands } from '../engine/lexer';
 export { sheetNames as definedNames } from './links';
+
+/** Strips thousands commas from a builder cell so 1,200 stays one entry inside comma-separated lists/vectors/matrices. */
+function cleanCell(raw: string, fallback = ''): string {
+  const s = raw.trim();
+  if (!s) return fallback;
+  try {
+    return withoutThousands(s);
+  } catch {
+    return s;
+  }
+}
 
 export interface EditorSize { min: number; max: number; start: number }
 
@@ -70,9 +82,9 @@ export const SHAPE_PRESETS: readonly { label: string; points: readonly [string, 
 export function polygonPreviewPoints(cells: readonly (readonly string[])[], count: number): { x: number; y: number }[] {
   const out: { x: number; y: number }[] = [];
   for (let r = 0; r < count; r++) {
-    const x = Number((cells[r]?.[0] ?? '').trim());
-    const y = Number((cells[r]?.[1] ?? '').trim());
-    if ((cells[r]?.[0] ?? '').trim() !== '' && (cells[r]?.[1] ?? '').trim() !== '' && Number.isFinite(x) && Number.isFinite(y)) {
+    const sx = cleanCell(cells[r]?.[0] ?? ''), sy = cleanCell(cells[r]?.[1] ?? '');
+    const x = Number(sx), y = Number(sy);
+    if (sx !== '' && sy !== '' && Number.isFinite(x) && Number.isFinite(y)) {
       out.push({ x, y });
     }
   }
@@ -84,7 +96,7 @@ export function vectorMagnitude(cells: readonly (readonly string[])[], count: nu
   let sum = 0;
   let any = false;
   for (let r = 0; r < count; r++) {
-    const raw = (cells[r]?.[0] ?? '').trim();
+    const raw = cleanCell(cells[r]?.[0] ?? '');
     if (!raw) continue;
     const n = Number(raw);
     if (!Number.isFinite(n)) return null;
@@ -111,7 +123,7 @@ const MATRIX_EDITOR: MatrixEditor = {
   placeholder: '0',
   cellLabel: (r, c) => `Row ${r + 1}, column ${c + 1}`,
   sizeText: (rows, cols) => `${rows} × ${cols}`,
-  line: (name, cells, rows, cols) => named(name, `[${cells.slice(0, rows).map((r) => `[${r.slice(0, cols).map((c) => c.trim() || '0').join(', ')}]`).join(', ')}]`),
+  line: (name, cells, rows, cols) => named(name, `[${cells.slice(0, rows).map((r) => `[${r.slice(0, cols).map((c) => cleanCell(c, '0')).join(', ')}]`).join(', ')}]`),
 };
 
 const SHAPE_EDITOR: ListEditor = {
@@ -146,7 +158,7 @@ const SHAPE_EDITOR: ListEditor = {
     }
     return out;
   },
-  line: (name, cells, count) => named(name, `polygon(${cells.slice(0, count).map(([x, y]) => [x.trim(), y.trim()]).filter(([x, y]) => x && y).map(([x, y]) => `(${x}, ${y})`).join(', ')})`),
+  line: (name, cells, count) => named(name, `polygon(${cells.slice(0, count).map(([x, y]) => [cleanCell(x), cleanCell(y)]).filter(([x, y]) => x && y).map(([x, y]) => `(${x}, ${y})`).join(', ')})`),
 };
 
 const VECTOR_EDITOR: ListEditor = {
@@ -168,7 +180,7 @@ const VECTOR_EDITOR: ListEditor = {
   cellLabel: (r) => `Component ${r + 1}`,
   sizeText: (count) => (count <= 3 ? `${count}D vector` : `${count} components`),
   problems: (cells, count) => (cells.slice(0, count).every(([v]) => !v.trim()) ? [{ r: 0, c: 0, message: 'Fill in at least one component.' }] : []),
-  line: (name, cells, count) => named(name, `⟨${cells.slice(0, count).map(([v]) => v.trim() || '0').join(', ')}⟩`),
+  line: (name, cells, count) => named(name, `⟨${cells.slice(0, count).map(([v]) => cleanCell(v, '0')).join(', ')}⟩`),
 };
 
 export const EDITORS = { matrix: MATRIX_EDITOR, shape: SHAPE_EDITOR, vector: VECTOR_EDITOR };

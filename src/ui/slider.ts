@@ -61,20 +61,25 @@ function typedPercent(text: string): number | null {
  * from 0 to 20 and stays a percent (sliderLine). The line's value is a hundredth of the slider's.
  */
 export function withPercentSliders(rows: readonly RowInput[], results: RowResult[]): RowResult[] {
-  return results.map((result, k) => {
+  let out: RowResult[] | null = null;
+  for (let k = 0; k < results.length; k++) {
+    const result = results[k];
     const row = rows[k];
-    if (row?.kind !== 'expr' || result.error || result.slider || !result.defines) return result;
+    if (row?.kind !== 'expr' || result.error || result.slider || !result.defines) continue;
     const value = typedPercent(row.text);
-    return value === null ? result : { ...result, slider: { name: result.defines, value, percent: true } };
-  });
+    if (value === null) continue;
+    out ??= results.slice();
+    out[k] = { ...result, slider: { name: result.defines, value, percent: true } };
+  }
+  return out ?? results;
 }
 
 /** Whether a slider moves a percent. A figure or a point that writes the value itself leaves those lines alone. */
 export const movesPercent = (slider: RowResult['slider']): boolean => !!slider?.percent;
 
-/** The line a slider writes over `was`, rounded so a drag leaves no float noise behind. A percent stays one. */
-export function sliderLine(was: string, name: string, value: number, digits: number): string {
-  const rounded = Number(value.toPrecision(digits));
+/** The line a slider writes over `was`, optionally rounded to `digits`. A percent stays one. */
+export function sliderLine(was: string, name: string, value: number, digits?: number): string {
+  const rounded = digits === undefined ? value : Number(value.toPrecision(digits));
   return `${name} = ${Object.is(rounded, -0) ? 0 : rounded}${typedPercent(was) === null ? '' : '%'}`;
 }
 

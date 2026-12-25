@@ -1,4 +1,5 @@
 import type { GraphItem, RowResult } from '../engine/document';
+import { withQuietSampling } from '../engine/errors';
 import { children, isGraphVar, lettersOf } from '../engine/ast';
 import { BUILTINS, CONSTANTS } from '../engine/builtins';
 import { canonicalName } from '../engine/lexer';
@@ -372,7 +373,8 @@ export function distNeedsFit(items: readonly GraphItem[], v: PlotView): boolean 
   return items.filter(isDistribution).some((it) => {
     const mean = it.type === 'binom' ? it.n * it.p : it.mu;
     const sd = it.type === 'binom' ? Math.sqrt(it.n * it.p * (1 - it.p)) || 1 : it.sigma;
-    const lo = mean - 3 * sd, hi = mean + 3 * sd;
+    const lo = it.type === 'binom' ? Math.max(-0.5, mean - 3 * sd) : mean - 3 * sd;
+    const hi = it.type === 'binom' ? Math.min(it.n + 0.5, mean + 3 * sd) : mean + 3 * sd;
     const peak = it.type === 'binom' ? binomPeakAtMean(it, mean) : normPdf(0) / it.sigma;
     const overlap = Math.max(0, Math.min(hi, v.xmax) - Math.max(lo, v.xmin)) / (hi - lo);
     return overlap < 0.9 || v.xmax - v.xmin > 12 * (hi - lo) || peak > v.ymax || peak < 0.25 * v.ymax || v.ymin > 0;
@@ -445,9 +447,18 @@ export function draggablePoints(rows: readonly DocRow[], results: readonly (RowR
 
 /** What a drag of the point to (x, y) writes: each value on its own slider's stops. */
 export function draggedLines(p: DraggablePoint, x: number, y: number): { line: ExprLine; text: string }[] {
+  const decimals = (n: number): number => {
+    const s = String(n);
+    const e = /e-(\d+)$/i.exec(s);
+    const dot = s.indexOf('.');
+    const frac = dot >= 0 ? s.slice(dot + 1).replace(/e.*$/i, '').length : 0;
+    return frac + (e ? Number(e[1]) : 0);
+  };
   const on = (v: number, line: ExprLine, value: number) => {
-    const step = wholeAwareRange(value, line.slider).step;
-    return Number((Math.round(v / step) * step).toPrecision(10));
+    const range = wholeAwareRange(value, line.slider);
+    const snapped = range.min + Math.round((v - range.min) / range.step) * range.step;
+    const dec = Math.min(12, Math.max(decimals(range.min), decimals(range.step)));
+    return Number(snapped.toFixed(dec));
   };
   return [
     { line: p.xLine, text: `${p.labels[0]} = ${on(x, p.xLine, p.x)}` },
@@ -469,10 +480,260 @@ export function contourCrossings(a: number, b: number, c: number, d: number): [n
   return pts;
 }
 
-// Not followed by another letter, except x: sin(x), sin x, sinx and sin2x all call sine, and sinh does not.
-const TRIG_CALL = /\b(a?(sin|cos|tan|csc|sec|cot)|arc(sin|cos|tan))(?![a-wyzA-Z])/;
+export interface ImplicitScratch {
+  vals: Float64Array;
+  seen: Uint8Array;
+  xs: Float64Array;
+  ys: Float64Array;
+  segs: Float32Array;
+  rects: Float32Array;
+}
+
+export function createImplicitScratch(): ImplicitScratch {
+  return {
+    vals: new Float64Array(0),
+    seen: new Uint8Array(0),
+    xs: new Float64Array(0),
+    ys: new Float64Array(0),
+    segs: new Float32Array(2048),
+    rects: new Float32Array(2048),
+  };
+}
+
+/**
+ * Adaptive 2-level coarse-to-fine marching squares (4x4 -> 2x2 -> 1x1 fine cells) with center-value and
+ * curvature refinement triggers on both coarse levels. When `ineq` is supplied, also builds coalesced
+ * (x, y, w, h) fill rects from the same evaluated scalar grid.
+ */
+export function solveImplicitGrid(
+  f: (x: number, y: number) => number,
+  view: PlotView,
+  w: number,
+  h: number,
+  baseCell: number,
+  ineq?: '<' | '<=' | '>' | '>=',
+  scratch: ImplicitScratch = createImplicitScratch(),
+): { segs: Float32Array; rects?: Float32Array } {
+  return withQuietSampling(() => {
+    const minCellForCap = Math.sqrt((w * h) / 150_000);
+    const cell = Math.max(baseCell, Math.ceil(minCellForCap));
+    const half = cell * 0.5;
+    const cols = Math.ceil(w / cell) + 1, rows = Math.ceil(h / cell) + 1;
+    const total = cols * rows;
+    if (scratch.vals.length < total) {
+      scratch.vals = new Float64Array(total);
+      scratch.seen = new Uint8Array(total);
+    }
+    if (scratch.xs.length < cols) scratch.xs = new Float64Array(cols);
+    if (scratch.ys.length < rows) scratch.ys = new Float64Array(rows);
+    const vals = scratch.vals;
+    const seen = scratch.seen;
+    seen.fill(0, 0, total);
+    const xs = scratch.xs, ys = scratch.ys;
+    const xmin = view.xmin, ymin = view.ymin;
+    const toXScale = (view.xmax - xmin) / w;
+    const toYScale = (view.ymax - ymin) / h;
+    for (let i = 0; i < cols; i++) xs[i] = xmin + i * cell * toXScale;
+    for (let j = 0; j < rows; j++) ys[j] = ymin + (h - j * cell) * toYScale;
+
+    let segLen = 0;
+    let rectLen = 0;
+    const pushSeg = (x0: number, y0: number, x1: number, y1: number) => {
+      if (segLen + 4 > scratch.segs.length) {
+        const grown = new Float32Array(scratch.segs.length * 2);
+        grown.set(scratch.segs);
+        scratch.segs = grown;
+      }
+      scratch.segs[segLen++] = x0;
+      scratch.segs[segLen++] = y0;
+      scratch.segs[segLen++] = x1;
+      scratch.segs[segLen++] = y1;
+    };
+    const pushRect = (rx: number, ry: number, rw: number, rh: number) => {
+      if (
+        rectLen >= 4 &&
+        scratch.rects[rectLen - 3] === ry &&
+        scratch.rects[rectLen - 1] === rh &&
+        scratch.rects[rectLen - 4] + scratch.rects[rectLen - 2] === rx
+      ) {
+        scratch.rects[rectLen - 2] += rw;
+        return;
+      }
+      if (rectLen + 4 > scratch.rects.length) {
+        const grown = new Float32Array(scratch.rects.length * 2);
+        grown.set(scratch.rects);
+        scratch.rects = grown;
+      }
+      scratch.rects[rectLen++] = rx;
+      scratch.rects[rectLen++] = ry;
+      scratch.rects[rectLen++] = rw;
+      scratch.rects[rectLen++] = rh;
+    };
+
+    const wantFill = ineq !== undefined;
+    const opKind = ineq === '<' ? 0 : ineq === '<=' ? 1 : ineq === '>' ? 2 : 3;
+    const insideVal = (v: number): boolean => (
+      opKind === 0 ? v < 0 : opKind === 1 ? v <= 0 : opKind === 2 ? v > 0 : v >= 0
+    );
+
+    const at = (i: number, j: number): number => {
+      const idx = j * cols + i;
+      if (!seen[idx]) {
+        seen[idx] = 1;
+        vals[idx] = f(xs[i], ys[j]);
+      }
+      return vals[idx];
+    };
+
+    const marchFine = (i0: number, j0: number, i1: number, j1: number) => {
+      for (let j = j0; j < j1; j++) {
+        const y0 = j * cell;
+        const my = ymin + (h - (y0 + half)) * toYScale;
+        for (let i = i0; i < i1; i++) {
+          const a = at(i, j), b = at(i + 1, j), c = at(i + 1, j + 1), d = at(i, j + 1);
+          const mask = (a < 0 ? 1 : 0) | (b < 0 ? 2 : 0) | (c < 0 ? 4 : 0) | (d < 0 ? 8 : 0);
+          if (mask === 0 || mask === 15) {
+            if (wantFill && Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d)) {
+              if (insideVal((a + b + c + d) * 0.25)) pushRect(i * cell, y0, cell, cell);
+            }
+            continue;
+          }
+          const x0 = i * cell;
+          if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) {
+            if (wantFill) {
+              const mid = f(xmin + (x0 + half) * toXScale, my);
+              if (Number.isFinite(mid) && insideVal(mid)) pushRect(x0, y0, cell, cell);
+            }
+            continue;
+          }
+          const mid = f(xmin + (x0 + half) * toXScale, my);
+          if (wantFill && Number.isFinite(mid) && insideVal(mid)) pushRect(x0, y0, cell, cell);
+          // Skip sign flips across poles, where values blow up instead of crossing zero.
+          const scale = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
+          if (Math.abs(mid) > scale) continue;
+          let count = 0;
+          let p0x = 0, p0y = 0, p1x = 0, p1y = 0, p2x = 0, p2y = 0, p3x = 0, p3y = 0;
+          if ((a < 0) !== (b < 0)) {
+            p0x = x0 + (a === b ? 0.5 : a / (a - b)) * cell;
+            p0y = y0;
+            count = 1;
+          }
+          if ((b < 0) !== (c < 0)) {
+            const ex = x0 + cell, ey = y0 + (b === c ? 0.5 : b / (b - c)) * cell;
+            if (count === 0) { p0x = ex; p0y = ey; } else { p1x = ex; p1y = ey; }
+            count++;
+          }
+          if ((d < 0) !== (c < 0)) {
+            const ex = x0 + (d === c ? 0.5 : d / (d - c)) * cell, ey = y0 + cell;
+            if (count === 0) { p0x = ex; p0y = ey; }
+            else if (count === 1) { p1x = ex; p1y = ey; }
+            else { p2x = ex; p2y = ey; }
+            count++;
+          }
+          if ((a < 0) !== (d < 0)) {
+            const ex = x0, ey = y0 + (a === d ? 0.5 : a / (a - d)) * cell;
+            if (count === 1) { p1x = ex; p1y = ey; }
+            else if (count === 2) { p2x = ex; p2y = ey; }
+            else { p3x = ex; p3y = ey; }
+            count++;
+          }
+          if (count >= 2) {
+            pushSeg(p0x, p0y, p1x, p1y);
+            if (count === 4) pushSeg(p2x, p2y, p3x, p3y);
+          }
+        }
+      }
+    };
+
+    const marchSub2 = (i0: number, j0: number, i1: number, j1: number) => {
+      if (i1 - i0 <= 1 && j1 - j0 <= 1) {
+        marchFine(i0, j0, i1, j1);
+        return;
+      }
+      const a = at(i0, j0), b = at(i1, j0), c = at(i1, j1), d = at(i0, j1);
+      const im = (i0 + i1) >> 1, jm = (j0 + j1) >> 1;
+      const m = at(im, jm);
+      if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d) && Number.isFinite(m)) {
+        const allPos = a > 0 && b > 0 && c > 0 && d > 0 && m > 0;
+        const allNeg = a < 0 && b < 0 && c < 0 && d < 0 && m < 0;
+        if (allPos || allNeg) {
+          const lo = Math.min(a, b, c, d, m), hi = Math.max(a, b, c, d, m);
+          const minAbs = allPos ? lo : -hi;
+          const curv = Math.abs(m - 0.25 * (a + b + c + d));
+          if (minAbs > 2.0 * (hi - lo) && minAbs > 4.0 * curv) {
+            if (wantFill && insideVal(a)) pushRect(i0 * cell, j0 * cell, (i1 - i0) * cell, (j1 - j0) * cell);
+            return;
+          }
+        }
+      }
+      marchFine(i0, j0, i1, j1);
+    };
+
+    for (let j0 = 0; j0 < rows - 1; j0 += 4) {
+      const j1 = Math.min(j0 + 4, rows - 1);
+      const jm = (j0 + j1) >> 1;
+      for (let i0 = 0; i0 < cols - 1; i0 += 4) {
+        const i1 = Math.min(i0 + 4, cols - 1);
+        if (i1 - i0 <= 2 && j1 - j0 <= 2) {
+          marchSub2(i0, j0, i1, j1);
+          continue;
+        }
+        const im = (i0 + i1) >> 1;
+        const a = at(i0, j0), b = at(i1, j0), c = at(i1, j1), d = at(i0, j1), m = at(im, jm);
+        if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d) && Number.isFinite(m)) {
+          const allPos = a > 0 && b > 0 && c > 0 && d > 0 && m > 0;
+          const allNeg = a < 0 && b < 0 && c < 0 && d < 0 && m < 0;
+          if (allPos || allNeg) {
+            const lo = Math.min(a, b, c, d, m), hi = Math.max(a, b, c, d, m);
+            const minAbs = allPos ? lo : -hi;
+            const curv = Math.abs(m - 0.25 * (a + b + c + d));
+            if (minAbs > 2.5 * (hi - lo) && minAbs > 4.0 * curv) {
+              if (wantFill && insideVal(a)) pushRect(i0 * cell, j0 * cell, (i1 - i0) * cell, (j1 - j0) * cell);
+              continue;
+            }
+          }
+        }
+        marchSub2(i0, j0, im, jm);
+        if (im < i1) marchSub2(im, j0, i1, jm);
+        if (jm < j1) marchSub2(i0, jm, im, j1);
+        if (im < i1 && jm < j1) marchSub2(im, jm, i1, j1);
+      }
+    }
+
+    return {
+      segs: scratch.segs.slice(0, segLen),
+      rects: wantFill ? scratch.rects.slice(0, rectLen) : undefined,
+    };
+  });
+}
+
+/**
+ * Marching-squares crossings of f = 0 in a cell spanning [x0..x1] × [y0..y1] with corners a(x0,y0), b(x1,y0), c(x1,y1), d(x0,y1).
+ * Rejects sign flips across poles, where |f| at the interpolated crossing stays at or above the smaller corner instead of nearing 0.
+ */
+export function contourCellCrossings(
+  f: (x: number, y: number) => number,
+  x0: number, y0: number, x1: number, y1: number,
+  a: number, b: number, c: number, d: number,
+): [number, number][] {
+  const pts = contourCrossings(a, b, c, d);
+  if (pts.length < 2) return [];
+  const poleEdge = (u: number, v: number, p: number, q: number): boolean => {
+    const fv = f(x0 + u * (x1 - x0), y0 + v * (y1 - y0));
+    return !Number.isFinite(fv) || Math.abs(fv) >= Math.max(Math.min(Math.abs(p), Math.abs(q)), 1e-9);
+  };
+  let k = 0;
+  if ((a < 0) !== (b < 0)) { if (poleEdge(pts[k][0], pts[k][1], a, b)) return []; k++; }
+  if ((b < 0) !== (c < 0)) { if (poleEdge(pts[k][0], pts[k][1], b, c)) return []; k++; }
+  if ((d < 0) !== (c < 0)) { if (poleEdge(pts[k][0], pts[k][1], d, c)) return []; k++; }
+  if ((a < 0) !== (d < 0)) { if (poleEdge(pts[k][0], pts[k][1], a, d)) return []; }
+  return pts;
+}
+
+// Not preceded by a letter/underscore (so 2sin(x) matches, while asin(x) is excluded from WAVE_CALL), and not followed by another letter except x.
+const TRIG_CALL = /(?<![A-Za-z_])(a?(sin|cos|tan|csc|sec|cot)|arc(sin|cos|tan))(?![a-wyzA-Z])/;
 /** Only the periodic ones: asin and acos take −1…1, so a −360…360 window would leave them nothing to draw. */
-const WAVE_CALL = /\b(sin|cos|tan|csc|sec|cot)(?![a-wyzA-Z])/;
+const WAVE_CALL = /(?<![A-Za-z_])(sin|cos|tan|csc|sec|cot)(?![a-wyzA-Z])/;
 const draws = (rows: readonly DocRow[], results: readonly (RowResult | undefined)[], call: RegExp) =>
   rows.some((row, k) => row.kind === 'expr' && !row.hidden && !!results[k]?.graph.length && call.test(row.text));
 
@@ -520,4 +781,7 @@ export function tickLabel(v: number, step: number, plusSign = false): string {
 }
 
 
-export const binomPeakAtMean = (it: Extract<GraphItem, { type: 'binom' }>, mean: number) => binomPdf(it.n, it.p, Math.round(mean));
+export const binomPeakAtMean = (it: Extract<GraphItem, { type: 'binom' }>, _mean?: number) => {
+  const mode = Math.min(it.n, Math.max(0, Math.floor((it.n + 1) * it.p)));
+  return binomPdf(it.n, it.p, mode);
+};

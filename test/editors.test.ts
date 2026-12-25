@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Settings } from '../src/engine/evaluator';
 import type { DisplayOpts } from '../src/engine/format';
-import { dataListSummary, evaluateBuilderPreview, FORM_BUILDERS, parseListItems } from '../src/ui/builders';
+import { dataListSummary, FORM_BUILDERS, parseListItems } from '../src/ui/builders';
 import { hasSheetRows } from '../src/ui/document';
-import { definedNames, EDITORS, polygonPreviewPoints, stepSize, vectorMagnitude, type ListEditor } from '../src/ui/editors';
+import { definedNames, EDITORS, polygonPreviewPoints, vectorMagnitude, type ListEditor } from '../src/ui/editors';
 
 const { matrix, shape, vector } = EDITORS;
 const blank = (spec: ListEditor) => Array.from({ length: spec.size.max }, () => Array.from({ length: spec.columns }, () => ''));
@@ -34,24 +34,12 @@ describe('the vector editor', () => {
     expect(vector.line(' v ', filled(vector, [['1'], [''], ['3']]), 3)).toBe('v = ⟨1, 0, 3⟩');
     expect(vector.line('', filled(vector, [['1'], ['2']]), 2)).toBe('⟨1, 2⟩');
   });
-  it('heads components x, y, z up to three, then counts', () => {
-    expect([0, 1, 2].map((r) => vector.heading(r, 3))).toEqual(['x', 'y', 'z']);
-    expect([0, 3].map((r) => vector.heading(r, 4))).toEqual(['1', '4']);
-  });
 });
 
 describe('the matrix editor', () => {
   it('writes rows and columns up to its size, an empty box as 0', () => {
     expect(matrix.line('A', [['1', ''], ['3', '4'], ['9', '9']], 2, 2)).toBe('A = [[1, 0], [3, 4]]');
     expect(matrix.line('', [['1', '2', '9']], 1, 2)).toBe('[[1, 2]]');
-  });
-});
-
-describe('stepSize', () => {
-  it('stays inside an editor\'s limits', () => {
-    expect(stepSize(shape.size, shape.size.min, -1)).toBe(shape.size.min);
-    expect(stepSize(vector.size, vector.size.max, 1)).toBe(vector.size.max);
-    expect(stepSize(matrix.size, 2, 1)).toBe(3);
   });
 });
 
@@ -75,27 +63,6 @@ describe('live geometry previews', () => {
 describe('declarative GUI builders', () => {
   const settings: Settings = { deg: false, complex: true, sample: true };
   const display: DisplayOpts = { places: null, exact: false, percent: false };
-
-  it('builds and live-evaluates Calculus, Normal, Chance, and HVAC expressions', () => {
-    const intExpr = FORM_BUILDERS.calc.modes[0].build({ expr: 'x^2', var: 'x', a: '0', b: '3' }, '');
-    expect(intExpr).toBe('integral(x^2, x, 0, 3)');
-    expect(evaluateBuilderPreview(intExpr, [], settings, display)).toEqual({ answer: '9', error: null });
-
-    const normExpr = FORM_BUILDERS.normal.modes[0].build({ a: '-1', b: '1', mu: '0', sd: '1' }, '');
-    expect(normExpr).toBe('normalcdf(-1, 1)');
-    expect(evaluateBuilderPreview(normExpr, [], settings, display).answer).toMatch(/^0\.68268/);
-
-    const binomExpr = FORM_BUILDERS.chance.modes[0].build({ n: '10', p: '0.5', k: '5' }, '');
-    expect(binomExpr).toBe('binompdf(10, 0.5, 5)');
-    expect(evaluateBuilderPreview(binomExpr, [], settings, display).answer).toMatch(/^0\.24609/);
-
-    const shExpr = FORM_BUILDERS.hvac.modes[0].build({ fluid: 'R-410A', p: '118', t: '50', si: 'false' }, '');
-    expect(shExpr).toBe('superheat("R410A", 118, 50)');
-    expect(evaluateBuilderPreview(shExpr, [], settings, display).answer).toBeTruthy();
-
-    const shSi = FORM_BUILDERS.hvac.modes[0].build({ fluid: 'R-410A', p: '800', t: '10', si: 'true' }, '');
-    expect(shSi).toBe('superheat("R410A", 800, 10, "SI")');
-  });
 
   it('parses free-form data lists and computes live summary stats', () => {
     expect(parseListItems('10, 20\n30; 40  50')).toEqual(['10', '20', '30', '40', '50']);

@@ -36,10 +36,10 @@ A feature or behavior reaches every front end together, unless the platform is t
 | When | Run |
 | --- | --- |
 | Any change | `npm run lint`, `npm run typecheck`, `npm test` |
-| Anything visible on the web or desktop | `npm run build`, then `npm run e2e` (or `npm run cli -- ...` / `npm run fuzz:ui`), and record a proof video with `npm run proof` |
+| Anything visible on the web or desktop | `npm run build` (it typechecks, so skip `npm run typecheck`), then `npm run e2e` (or `npm run cli -- ...` / `npm run fuzz:ui`), and record a proof video with `npm run proof` |
 | Before asking for review | `npm run verify` plus a proof video in `.shots/proof/` for any UI or interactive change (see [docs/pr-proof.md](docs/pr-proof.md)) |
 
-The browser suite and native builds are heavy, so run one at a time. See [docs/feature-map.md](docs/feature-map.md) for feature names and CLI verification recipes, [docs/statecharts.md](docs/statecharts.md) for interactive state machines, and [docs/pr-proof.md](docs/pr-proof.md) for recording and attaching PR proof videos (never commit `.shots/` videos to git).
+The browser suite and native builds are heavy, so run one at a time. The browser scripts see to it themselves: `npm run e2e`, `proof` and `fuzz:ui` wait while one from any other checkout on the machine is running, and say which. Give the command time for that, and don't start a second copy or poll with `sleep`. See [docs/feature-map.md](docs/feature-map.md) for feature names and CLI verification recipes, [docs/statecharts.md](docs/statecharts.md) for interactive state machines, and [docs/pr-proof.md](docs/pr-proof.md) for recording and attaching PR proof videos (never commit `.shots/` videos to git).
 
 `npm run lint` enforces these rules beyond the shared layers above:
 

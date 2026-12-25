@@ -1,6 +1,6 @@
 import { BUILTIN_NAMES, BUILTINS } from '../engine/builtins';
 import { cleanSettings, evaluateDocument, type RowInput, type RowResult } from '../engine/document';
-import type { Settings } from '../engine/evaluator';
+import { SETTINGS, type Settings } from '../engine/evaluator';
 import { plainValue, type DisplayOpts } from '../engine/format';
 import type { ModePref } from '../ui/appearance';
 import { USAGE } from '../ui/complete';
@@ -112,9 +112,14 @@ export function createPageApi(host: PageApiHost) {
     setSettings(patch: Partial<Settings & DisplayOpts & { theme: string }>) {
       const { theme, exact, percent, places, ...modes } = patch;
       const doc = host.doc();
+      const validModes: Partial<Settings> = {};
+      for (const name of Object.keys(SETTINGS) as (keyof Settings)[]) {
+        const v = Object.hasOwn(modes, name) ? (modes as Record<string, unknown>)[name] : undefined;
+        if (typeof v === 'boolean') validModes[name] = v;
+      }
       host.setPrefs({
         ...doc,
-        settings: cleanSettings({ ...doc.settings, ...modes }),
+        settings: cleanSettings({ ...doc.settings, ...validModes }),
         display: { ...doc.display, ...displayPatch({ exact, percent, places }) },
         ui: { ...doc.ui, ...(typeof theme === 'string' && Object.hasOwn(MODE_OF_THEME, theme) ? MODE_OF_THEME[theme] : undefined) },
       });

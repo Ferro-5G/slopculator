@@ -1,5 +1,6 @@
 import { canvasDrawn } from './glass/paced';
 import { sameGraphItem, type GraphItem } from '../engine/document';
+import { withQuietSampling } from '../engine/errors';
 import { normPdf, binomPdf } from '../engine/numeric';
 import { probLabelPlacement } from '../ui/problabel';
 import { niceStep, tickValues } from '../ui/ticks';
@@ -7,7 +8,7 @@ import { nameSpot, piLabel, plotBadgeArea, plotBadgeSpot, yTickSpot } from '../u
 import type { ViewportBox } from '../ui/viewportbox';
 import { downloadBlob, fileDate } from './download';
 import { markFinder, findTraceTarget, markText, type Mark, type TraceCurve, type TraceTarget } from '../ui/pois';
-import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, contourCrossings, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, jumpAcross, NO_COVER, normalPdf, offersFit, type PlotCover, type PiStep, piStep, plotCenter, type PlotView as View, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow, zoomPlotAt } from '../ui/plotmodel';
+import { asymptoteAcross, asymptotesToDraw, BOUNDARY_DASH, POLE_JUMP, clearOfCover, createImplicitScratch, DEGREE_WAVE, degreeWaves, distNeedsFit, fitBounds, fitCurves, fittableCurves, goodSpan, homeView, isHomeView, isDashed, jumpAcross, NO_COVER, normalPdf, offersFit, type PlotCover, type PiStep, piStep, plotCenter, type PlotView as View, shadeLabel, shadeProb, solveImplicitGrid, squareView, tickLabel, vectorArrow, zoomPlotAt } from '../ui/plotmodel';
 
 /** The face of the graph's numbers and labels: a fixed stack on purpose, because canvas text doesn't follow the look. */
 const LABEL_FONT = '"Superscripts", "Geist Mono", ui-monospace, monospace';
@@ -105,34 +106,18 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath();
 }
 
-/** Whether the segment from (x0, y0) to (x1, y1) touches the box l, t, r, b (Liang–Barsky clipping). */
-function segHitsBox(x0: number, y0: number, x1: number, y1: number, l: number, t: number, r: number, b: number): boolean {
-  if (Math.max(x0, x1) < l || Math.min(x0, x1) > r || Math.max(y0, y1) < t || Math.min(y0, y1) > b) return false;
-  const dx = x1 - x0, dy = y1 - y0;
-  let u0 = 0, u1 = 1;
-  for (const [p, q] of [[-dx, x0 - l], [dx, r - x0], [-dy, y0 - t], [dy, b - y0]]) {
-    if (p === 0) {
-      if (q < 0) return false;
-      continue;
-    }
-    const u = q / p;
-    if (p < 0) {
-      if (u > u1) return false;
-      u0 = Math.max(u0, u);
-    } else {
-      if (u < u0) return false;
-      u1 = Math.min(u1, u);
-    }
-  }
-  return true;
-}
-
 function shortNum(v: number): string {
   if (!Number.isFinite(v)) return v > 0 ? '∞' : v < 0 ? '−∞' : 'undefined';
   const a = Math.abs(v);
   let s = a !== 0 && (a >= 1e6 || a < 1e-4) ? v.toExponential(3) : String(Number(v.toPrecision(5)));
   s = s.replace('e+', 'e');
   return s.replace('-', '−');
+}
+
+function sameRowIds(a: Drawable[], b: Drawable[]): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  for (let i = 0; i < a.length; i++) if (a[i].rowId !== b[i].rowId) return false;
+  return true;
 }
 
 function sameDrawables(a: Drawable[], b: Drawable[]): boolean {
@@ -176,6 +161,9 @@ export class Graph {
 
   private scene: HTMLCanvasElement;
   private sceneCtx: CanvasRenderingContext2D;
+  private bgCanvas: HTMLCanvasElement;
+  private bgCtx: CanvasRenderingContext2D;
+  private bgKey = '';
   private sceneKey = '';
   private sceneItems: Drawable[] | null = null;
   /**
@@ -183,13 +171,13 @@ export class Graph {
    * the same function object for a line that didn't change, so typing on one line re-samples only that line's curve,
    * and recolouring or reweighting a curve (hover, selection) re-samples nothing.
    */
-  private runCache = new Map<unknown, [number, number][][]>();
+  private runCache = new Map<unknown, Float32Array[]>();
   private poleCache = new Map<unknown, number[]>();
   private contourCache = new Map<unknown, Float32Array>();
-  private fillCache = new Map<unknown, Float32Array>();
+  private fillCache = new Map<unknown, { op?: string; rects: Float32Array }>();
   private cacheView = '';
-  /** What this frame plotted, in CSS pixels, so the origin's 0 can keep off it: sampled runs, and contour segments as x0, y0, x1, y1. */
-  private plotted: [number, number][][] = [];
+  /** What this frame plotted, in CSS pixels, so the origin's 0 can keep off it: packed polyline runs, and contour segments as x0, y0, x1, y1. */
+  private plotted: Float32Array[] = [];
   private plottedSegs: Float32Array[] = [];
   private traceCurves: TraceCurve[] = [];
   private owners: { d: Drawable; p0: number; p1: number; s0: number; s1: number }[] = [];
@@ -198,10 +186,30 @@ export class Graph {
   private usedBoxes: [number, number, number, number][] = [];
   private poiTimer = 0;
   private coarse = false;
+  private drewCoarse = false;
+  private draggingView = false;
+  private panSettling = false;
+  private sliding = false;
+  private lastItemsAt = -Infinity;
+  private poiPending = false;
   private labelChip = 14;
-  private viewMovedAt = 0;
   private cover: PlotCover = NO_COVER;
   private refineTimer = 0;
+  private lastGlassAt = 0;
+  private glassDirty = false;
+  private overlayKey = '';
+
+  /** Reusable scratch buffers for zero-allocation sampling, marching squares, fill batching and tick-collision occupancy. */
+  private fxBuf = new Float32Array(4096);
+  private implicitScratch = createImplicitScratch();
+  private rectBuf = new Float32Array(2048);
+  private occGrid = new Uint8Array(0);
+  private occCols = 0;
+  private occRows = 0;
+  private occBuilt = false;
+  private textWidths = new Map<string, number>();
+  private textWidthFont = '';
+  private onWindowBlur: (() => void) | null = null;
 
   private _motionOff = false;
   get motionOff(): boolean { return this._motionOff; }
@@ -227,6 +235,8 @@ export class Graph {
     this.ctx = this.canvas.getContext('2d')!;
     this.scene = document.createElement('canvas');
     this.sceneCtx = this.scene.getContext('2d')!;
+    this.bgCanvas = document.createElement('canvas');
+    this.bgCtx = this.bgCanvas.getContext('2d')!;
     this.theme = readTheme(host);
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(host);
@@ -241,12 +251,18 @@ export class Graph {
   destroy(): void {
     this.destroyed = true;
     this.resizeObserver.disconnect();
+    if (this.onWindowBlur) {
+      window.removeEventListener('blur', this.onWindowBlur);
+      this.onWindowBlur = null;
+    }
     clearTimeout(this.poiTimer);
     clearTimeout(this.refineTimer);
     this.cancelViewMotion();
     cancelAnimationFrame(this.redrawFrame);
     this.redrawFrame = 0;
     this.pending = false;
+    this.scene.width = this.scene.height = 0;
+    this.bgCanvas.width = this.bgCanvas.height = 0;
     this.canvas.remove();
   }
 
@@ -311,6 +327,7 @@ export class Graph {
 
   pan(fx: number, fy: number): void {
     this.cancelViewMotion();
+    this.panSettling = true;
     const dx = (this.view.xmax - this.view.xmin) * fx, dy = (this.view.ymax - this.view.ymin) * fy;
     this.view = { xmin: this.view.xmin + dx, xmax: this.view.xmax + dx, ymin: this.view.ymin + dy, ymax: this.view.ymax + dy };
     this.redraw();
@@ -401,7 +418,11 @@ export class Graph {
       this.redraw();
       this.onViewChange?.();
       if (u < 1) this.glideFrame = requestAnimationFrame(step);
-      else { this.glideTarget = null; this.glideFrame = 0; }
+      else {
+        this.glideTarget = null;
+        this.glideFrame = 0;
+        if (this.drewCoarse || this.poiPending) this.scheduleRefine(0);
+      }
     };
     this.glideFrame = requestAnimationFrame(step);
   }
@@ -436,7 +457,10 @@ export class Graph {
   set playing(playing: boolean) {
     if (playing === this._playing) return;
     this._playing = playing;
-    if (!playing) this.settleFitOffer();
+    if (!playing) {
+      if (this.drewCoarse || this.poiPending) this.scheduleRefine(0);
+      this.settleFitOffer();
+    }
   }
   private setFitOffer(offer: boolean): void {
     if (offer === this.fitOffered) return;
@@ -545,8 +569,10 @@ export class Graph {
       ctx.lineCap = 'round';
       ctx.setLineDash([2, 5]);
       for (const run of runs) {
+        if (run.length < 2) continue;
         ctx.beginPath();
-        run.forEach(([px, py], k) => (k ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+        ctx.moveTo(run[0], run[1]);
+        for (let k = 2; k < run.length; k += 2) ctx.lineTo(run[k], run[k + 1]);
         ctx.stroke();
       }
       ctx.restore();
@@ -556,10 +582,32 @@ export class Graph {
   private setItems(items: Drawable[]): void {
     if (sameDrawables(items, this.items)) return;
     const now = performance.now();
+    if (!this.still && sameRowIds(items, this.items) && now - this.lastItemsAt < 180) {
+      this.sliding = true;
+    } else if (!sameRowIds(items, this.items)) {
+      this.sliding = false;
+    }
+    this.lastItemsAt = now;
     const live = new Set(items.map((d) => d.rowId));
+    const oldByRow = new Map<string, GraphItem[]>();
+    for (const d of this.items) {
+      const list = oldByRow.get(d.rowId);
+      if (list) list.push(d.item); else oldByRow.set(d.rowId, [d.item]);
+    }
+    const newByRow = new Map<string, GraphItem[]>();
+    for (const d of items) {
+      const list = newByRow.get(d.rowId);
+      if (list) list.push(d.item); else newByRow.set(d.rowId, [d.item]);
+    }
+    const unchanged = new Set<string>();
+    for (const [id, next] of newByRow) {
+      const prev = oldByRow.get(id);
+      if (prev && prev.length === next.length && prev.every((it, k) => sameGraphItem(it, next[k]))) unchanged.add(id);
+    }
+    const curvesChanged = oldByRow.size !== newByRow.size || [...newByRow.keys()].some((id) => !unchanged.has(id));
     for (const id of live) if (!this.born.has(id)) this.born.set(id, this.items.length || this.born.size ? now : now - 1e4);
     for (const id of [...this.born.keys()]) if (!live.has(id)) this.born.delete(id);
-    this.pins = this.pins.filter((p) => p.rowId === null || live.has(p.rowId));
+    this.pins = this.pins.filter((p) => (p.rowId === null ? !curvesChanged : unchanged.has(p.rowId)));
     this.items = items;
     this.pens = new Map(items.map(({ rowId, color }) => [rowId, color]));
   }
@@ -620,6 +668,7 @@ export class Graph {
         if (pinch) return;
         if (fingers.size === 2) {
           pinch = startPinch();
+          this.draggingView = !!pinch;
           lastTap = { t: -Infinity, x: 0, y: 0 };
           owner = null;
           drag = null;
@@ -648,7 +697,12 @@ export class Graph {
         const hit = this.traceAt(px, py, []);
         scrubbing = e.button === 0 && !!hit && Math.hypot(hit.px - px, hit.py - py) <= SCRUB_RADIUS;
         if (scrubbing) this.hover = down;
-        else drag = { ...down, view: { ...this.view } };
+        else {
+          drag = { ...down, view: { ...this.view } };
+          this.draggingView = true;
+        }
+      } else {
+        this.draggingView = true;
       }
       c.classList.add(moving ? 'moving' : scrubbing ? 'scrubbing' : 'dragging');
     });
@@ -731,7 +785,13 @@ export class Graph {
         if (left) {
           owner = left[0];
           drag = { px: left[1].x, py: left[1].y, view: { ...this.view } };
+          return;
         }
+        if (pinch) return;
+        this.pressed = false;
+        this.draggingView = false;
+        if ((this.drewCoarse || this.poiPending) && !this.flingFrame) this.scheduleRefine(0);
+        this.settleFitOffer();
         return;
       }
       if (owner !== null && e.pointerId !== owner) return;
@@ -756,10 +816,33 @@ export class Graph {
         this.redraw();
       }
       this.pressed = false;
+      this.draggingView = false;
+      if ((this.drewCoarse || this.poiPending) && !this.flingFrame) this.scheduleRefine(0);
       this.settleFitOffer();
     };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
+    c.addEventListener('lostpointercapture', end);
+    this.onWindowBlur = () => {
+      if (!this.pressed && !this.draggingView && !this.panSettling && !this.sliding) return;
+      fingers.clear();
+      pinch = null;
+      owner = null;
+      drag = null;
+      moving?.onEnd?.();
+      moving = null;
+      scrubbing = false;
+      down = null;
+      this.zoomBox = null;
+      c.classList.remove('dragging', 'moving', 'scrubbing');
+      this.pressed = false;
+      this.draggingView = false;
+      this.panSettling = false;
+      this.sliding = false;
+      if (this.drewCoarse || this.poiPending || this.glassDirty) this.scheduleRefine(0);
+      this.settleFitOffer();
+    };
+    window.addEventListener('blur', this.onWindowBlur);
     c.addEventListener('pointerleave', () => {
       this.hover = null;
       this.redraw();
@@ -771,6 +854,7 @@ export class Graph {
         const { px, py } = pixel(e);
         const mode = e.deltaMode;
         const delta = e.deltaY * (mode === 1 ? 16 : mode === 2 ? this.h : 1);
+        this.panSettling = true;
         this.zoom(Math.pow(1.0015, delta), px, py);
       },
       { passive: false },
@@ -795,7 +879,11 @@ export class Graph {
       const keep = Math.pow(0.997, dt);
       vx *= keep;
       vy *= keep;
-      if (Math.hypot(vx, vy) < 0.02) { this.flingFrame = 0; return; }
+      if (Math.hypot(vx, vy) < 0.02) {
+        this.flingFrame = 0;
+        if (this.drewCoarse || this.poiPending) this.scheduleRefine(0);
+        return;
+      }
       const v = this.view, ux = (v.xmax - v.xmin) / this.w, uy = (v.ymax - v.ymin) / this.h;
       const mx = -vx * dt * ux, my = vy * dt * uy;
       this.view = { xmin: v.xmin + mx, xmax: v.xmax + mx, ymin: v.ymin + my, ymax: v.ymax + my };
@@ -810,8 +898,8 @@ export class Graph {
    * The light the glass over the plot picks up: one glow behind the sheet's cards, one low on the far side. They hold
    * still while the plot pans, and a copied or saved picture leaves them out.
    */
-  private drawAir(): void {
-    const { ctx, w, h } = this;
+  private drawAir(target: CanvasRenderingContext2D): void {
+    const { w, h } = this;
     // A plot as small as a phone's card would sit wholly inside the glow.
     const strength = w < 600 ? 0.45 : 1;
     const glows: [string, number, number, number][] = [
@@ -821,24 +909,46 @@ export class Graph {
     for (const [color, x, y, r] of glows) {
       const rgb = /^rgba\((\d+), ?(\d+), ?(\d+), ?([\d.]+)\)$/.exec(color);
       if (!rgb) continue;
-      const light = ctx.createRadialGradient(x, y, 0, x, y, r);
+      const light = target.createRadialGradient(x, y, 0, x, y, r);
       // Eased stops: a straight fade shows a ring where it ends.
       for (const [at, share] of [[0, 1], [0.25, 0.78], [0.5, 0.38], [0.75, 0.1], [1, 0]]) {
         light.addColorStop(at, `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${Number(rgb[4]) * share * strength})`);
       }
-      ctx.fillStyle = light;
-      ctx.fillRect(0, 0, w, h);
+      target.fillStyle = light;
+      target.fillRect(0, 0, w, h);
     }
+  }
+
+  private paintBackground(ctx: CanvasRenderingContext2D): void {
+    const cw = ctx.canvas.width, ch = ctx.canvas.height;
+    if (!cw || !ch) return;
+    if (this.still || (!this.theme.air[0] && !this.theme.air[1])) {
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.fillStyle = this.theme.bg;
+      ctx.fillRect(0, 0, this.w, this.h);
+      return;
+    }
+    const key = `${cw}|${ch}|${this.dpr}|${this.theme.bg}|${this.theme.air[0]}|${this.theme.air[1]}`;
+    if (key !== this.bgKey) {
+      this.bgCanvas.width = cw;
+      this.bgCanvas.height = ch;
+      const bctx = this.bgCtx;
+      bctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      bctx.fillStyle = this.theme.bg;
+      bctx.fillRect(0, 0, this.w, this.h);
+      this.drawAir(bctx);
+      this.bgKey = key;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.bgCanvas, 0, 0);
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
   private drawScene(target: CanvasRenderingContext2D): boolean {
     const main = this.ctx;
     this.ctx = target;
     const { ctx } = this;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = this.theme.bg;
-    ctx.fillRect(0, 0, this.w, this.h);
-    if (!this.still) this.drawAir();
+    this.paintBackground(ctx);
     this.drawGrid();
     let animating = false;
     const clipped = (d: Drawable, draw: () => void) => {
@@ -856,6 +966,7 @@ export class Graph {
     this.plottedSegs = [];
     this.owners = [];
     this.traceCurves = [];
+    this.occBuilt = false;
     for (const d of this.items) clipped(d, () => this.drawFill(d));
     this.drawTraces();
     for (const d of this.items) {
@@ -865,7 +976,7 @@ export class Graph {
       const p1 = this.plotted.length, s1 = this.plottedSegs.length;
       this.owners.push({ d, p0, p1, s0, s1 });
       if (d.item.type === 'fx' || d.item.type === 'fy' || d.item.type === 'normal' || d.item.type === 'implicit') {
-        this.traceCurves.push({ rowId: d.rowId, runs: this.plotted.slice(p0, p1), segments: this.plottedSegs.slice(s0, s1) });
+        this.traceCurves.push({ rowId: d.rowId, runs: [], polylines: this.plotted.slice(p0, p1), segments: this.plottedSegs.slice(s0, s1) });
       }
     }
     this.drawAxisLabels();
@@ -882,37 +993,117 @@ export class Graph {
     return `${this.view.xmin}|${this.view.xmax}|${this.view.ymin}|${this.view.ymax}|${this.w}|${this.h}`;
   }
 
-  private viewChanged(): boolean {
-    const viewKey = this.viewKey();
-    if (viewKey === this.cacheView) return false;
-    const now = performance.now();
-    this.coarse = this.cacheView !== '' && now - this.viewMovedAt < 200;
-    this.viewMovedAt = now;
-    clearTimeout(this.refineTimer);
-    if (this.coarse) {
-      this.refineTimer = window.setTimeout(() => {
-        this.coarse = false;
-        this.contourCache.clear();
-        this.fillCache.clear();
-        this.sceneKey = '';
-        this.redraw();
-      }, 150);
-    }
-    this.cacheView = viewKey;
+  private isCoarse(): boolean {
+    return !this.still && (this.draggingView || this._playing || this.panSettling || this.flingFrame !== 0 || this.glideFrame !== 0 || this.sliding);
+  }
+
+  private clearSampleCaches(): void {
     this.runCache.clear();
     this.poleCache.clear();
     this.contourCache.clear();
     this.fillCache.clear();
+  }
+
+  private scheduleRefine(delay = 150): void {
+    clearTimeout(this.refineTimer);
+    this.refineTimer = window.setTimeout(() => {
+      this.panSettling = false;
+      this.sliding = false;
+      if (this.isCoarse()) return;
+      const needRefine = this.drewCoarse || this.coarse;
+      this.coarse = false;
+      this.drewCoarse = false;
+      let needRedraw = false;
+      if (needRefine) {
+        this.clearSampleCaches();
+        this.sceneKey = '';
+        needRedraw = true;
+      }
+      if (this.poiPending) {
+        clearTimeout(this.poiTimer);
+        this.poiPending = false;
+        const prev = this.pois;
+        const next = this.findPOIs();
+        if (!this.sameMarks(prev, next)) {
+          this.pois = next;
+          if (this.marksNearAxes(prev) || this.marksNearAxes(next)) this.sceneKey = '';
+          needRedraw = true;
+        }
+      }
+      this.settleFitOffer();
+      if (needRedraw || this.glassDirty) this.redraw();
+    }, delay);
+  }
+
+  private schedulePois(delay = 120): void {
+    clearTimeout(this.poiTimer);
+    this.poiTimer = window.setTimeout(() => {
+      if (this.poiPending && !this.isCoarse()) {
+        this.poiPending = false;
+        const prev = this.pois;
+        const next = this.findPOIs();
+        if (!this.sameMarks(prev, next)) {
+          this.pois = next;
+          if (this.marksNearAxes(prev) || this.marksNearAxes(next)) this.sceneKey = '';
+          this.redraw();
+        }
+      }
+      this.settleFitOffer();
+    }, delay);
+  }
+
+  private sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].x !== b[i].x || a[i].y !== b[i].y || a[i].kind !== b[i].kind || a[i].rowId !== b[i].rowId) return false;
+    }
+    return true;
+  }
+
+  private marksNearAxes(marks: readonly Mark[]): boolean {
+    const ax = this.toPx(0), ay = this.toPy(0);
+    const pinLeft = ax < Math.round(48 * (this.isPhone() ? 11 : 12.5) / 11);
+    for (const p of marks) {
+      const px = this.toPx(p.x), py = this.toPy(p.y);
+      if (Math.abs(py - ay) < 36 || Math.abs(px - ax) < 70 || (pinLeft && px < 70)) return true;
+    }
+    return false;
+  }
+
+  private viewChanged(): boolean {
+    const viewKey = this.viewKey();
+    if (viewKey === this.cacheView) return false;
+    this.cacheView = viewKey;
+    this.clearSampleCaches();
     return true;
   }
 
   private draw(): void {
     const { ctx } = this;
     if (!this.w) return;
-    const moving = this.viewChanged() && this.coarse;
+    const viewMoved = this.viewChanged();
+    const nextCoarse = this.isCoarse();
+    if (this.coarse && !nextCoarse) {
+      this.clearSampleCaches();
+      this.sceneKey = '';
+    }
+    this.coarse = nextCoarse;
+    const moving = (viewMoved || this._playing || this.sliding) && this.coarse;
+    if (this.still) {
+      const key = `${this.activeRowId}|${this.viewKey()}|${this.cover.left ?? 0}`;
+      if (this.poiPending || key !== this.poiKey || this.items !== this.poiItems) {
+        this.poiKey = key;
+        this.poiItems = this.items;
+        this.poiPending = false;
+        this.pois = this.findPOIs();
+      }
+    }
     const sceneKey = `${this.viewKey()}|${this.dpr}|${this.activeRowId}|${this.hoverRowId}|${this.piTicks}|${this.asymptotes}|${this.squareAxes}`;
-    if (sceneKey !== this.sceneKey || this.items !== this.sceneItems) {
+    const sceneRedrawn = sceneKey !== this.sceneKey || this.items !== this.sceneItems;
+    if (sceneRedrawn) {
       const animating = this.drawScene(moving ? ctx : this.sceneCtx);
+      if (this.coarse) this.drewCoarse = true;
+      else this.drewCoarse = false;
       this.sceneKey = animating || moving ? '' : sceneKey;
       this.sceneItems = this.items;
       if (animating) this.redraw();
@@ -932,20 +1123,24 @@ export class Graph {
       const sameCurves = this.items === this.poiItems && this.poiKey.startsWith(`${this.activeRowId}|`);
       this.poiKey = key;
       this.poiItems = this.items;
-      clearTimeout(this.poiTimer);
-      if (!sameCurves) {
-        this.pois = this.findPOIs();
-        this.sceneKey = '';
-      }
-      this.poiTimer = window.setTimeout(() => {
-        if (sameCurves) {
-          this.pois = this.findPOIs();
-          this.sceneKey = '';
-          this.redraw();
+      if (!sameCurves && !this.coarse) {
+        clearTimeout(this.poiTimer);
+        this.poiPending = false;
+        const prev = this.pois;
+        const next = this.findPOIs();
+        if (!this.sameMarks(prev, next)) {
+          this.pois = next;
+          if (this.marksNearAxes(prev) || this.marksNearAxes(next)) this.sceneKey = '';
         }
-        this.settleFitOffer();
-      }, 120);
+        this.schedulePois(120);
+      } else {
+        this.poiPending = true;
+        if (!this.coarse) this.schedulePois(120);
+      }
     }
+    // Arm settle timer AFTER draw finishes so slow frames on throttled CPUs never prematurely exit coarse mode.
+    if (this.panSettling || this.sliding) this.scheduleRefine(150);
+
     this.badgeBoxes.length = 0;
     for (const p of this.pins) this.drawLabel(p, true);
     const fm = this.focusMark;
@@ -970,7 +1165,7 @@ export class Graph {
       this.ctx.stroke();
       this.ctx.globalAlpha = 1;
     }
-    for (const p of this.pois) this.hollowDot(this.toPx(p.x), this.toPy(p.y), this.markColor(p.rowId));
+    this.drawHollowDots();
     this.drawTrace();
     if (this.zoomBox) {
       const b = this.zoomBox, ctx = this.ctx;
@@ -985,7 +1180,38 @@ export class Graph {
       ctx.strokeRect(x + 0.5, y + 0.5, w, hgt);
       ctx.setLineDash([]);
     }
-    canvasDrawn(this.canvas);
+
+    const overlayKey = `${this.pins.length}|${this.pois.length}|${fm ? `${fm.x},${fm.y}` : ''}|${this.zoomBox ? `${this.zoomBox.x1},${this.zoomBox.y1}` : ''}|${this.draggables.length}`;
+    const overlayChanged = overlayKey !== this.overlayKey;
+    this.overlayKey = overlayKey;
+    const now = performance.now();
+    if (sceneRedrawn || overlayChanged) {
+      if (this.coarse) {
+        if (now - this.lastGlassAt >= 80) {
+          this.lastGlassAt = now;
+          this.glassDirty = false;
+          canvasDrawn(this.canvas);
+        } else {
+          this.glassDirty = true;
+        }
+      } else {
+        this.lastGlassAt = now;
+        this.glassDirty = false;
+        canvasDrawn(this.canvas);
+      }
+    } else if (this.glassDirty && !this.coarse) {
+      this.lastGlassAt = now;
+      this.glassDirty = false;
+      canvasDrawn(this.canvas);
+    } else if (this.hover) {
+      // Pure hover-only redraw: skip glass capture unless the pointer/badge approaches covered glass chrome.
+      const { px, py } = this.hover;
+      const nearGlass = px < (this.cover.left ?? 0) + 120 || py < this.cover.top + 48 || py > this.h - this.cover.bottom - 48 || px > this.w - 180;
+      if (nearGlass && now - this.lastGlassAt >= 100) {
+        this.lastGlassAt = now;
+        canvasDrawn(this.canvas);
+      }
+    }
   }
 
   private ticks(): { pi: PiStep | null; sx: number; sy: number } {
@@ -1042,6 +1268,21 @@ export class Graph {
     ctx.stroke();
   }
 
+  private measureLabel(text: string): number {
+    const font = this.ctx.font;
+    if (font !== this.textWidthFont) {
+      this.textWidthFont = font;
+      this.textWidths.clear();
+    }
+    let w = this.textWidths.get(text);
+    if (w === undefined) {
+      if (this.textWidths.size >= 512) this.textWidths.clear();
+      w = this.ctx.measureText(text).width;
+      this.textWidths.set(text, w);
+    }
+    return w;
+  }
+
   private drawAxisLabels(): void {
     const { ctx, w, h, theme } = this;
     this.usedBoxes = [];
@@ -1051,7 +1292,12 @@ export class Graph {
     const size = this.isPhone() ? 11 : 12.5;
     this.labelChip = Math.round(size * 1.3);
     const chip = this.labelChip;
+    ctx.save();
     ctx.font = `400 ${size}px ${LABEL_FONT}`;
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = theme.labelBg;
     ctx.fillStyle = theme.label;
     const labelY = Math.min(Math.max(ay + 4, 4), h - this.cover.bottom - chip - 2);
     const aboveY = Math.max(Math.min(ay - 4, h - this.cover.bottom - 2), this.cover.top + chip + 2);
@@ -1069,9 +1315,13 @@ export class Graph {
       if (Math.abs(x) < sx / 1e6) continue;
       const px = this.toPx(x);
       const text = pi ? piLabel(Math.round(x / sx), pi.num, pi.den) : tickLabel(x, sx);
-      const half = ctx.measureText(text).width / 2 + 4;
+      const half = this.measureLabel(text) / 2 + 4;
       if (px - half < 2 || px + half > w - 2) continue;
       // Under the axis by default; when a curve or marker runs through that spot, the same offset above the axis.
+      if (this.coarse) {
+        this.label(text, px, labelY, 'center', 'top');
+        continue;
+      }
       const below = hits(this.labelBox(text, px, labelY, 'center', 'top'));
       if (below > 0 && hits(this.labelBox(text, px, aboveY, 'center', 'bottom')) < below) this.label(text, px, aboveY, 'center', 'bottom');
       else this.label(text, px, labelY, 'center', 'top');
@@ -1094,36 +1344,103 @@ export class Graph {
       const py = this.toPy(y);
       if (py < chip / 2 + 3 + this.cover.top || py > h - chip / 2 - 3 - this.cover.bottom) continue;
       const text = tickLabel(y, sy);
-      const tw = ctx.measureText(text).width + 4;
+      const tw = this.measureLabel(text) + 4;
+      if (this.coarse) {
+        const spot = pinLeft
+          ? { x: Math.max(ax + 5, 5), y: py, align: 'left' as const, base: 'middle' as const }
+          : { x: Math.min(ax - 5, w - 5), y: py, align: 'right' as const, base: 'middle' as const };
+        this.label(text, spot.x, spot.y, spot.align, spot.base);
+        continue;
+      }
       const spot = yTickSpot({ ax, py, tw, th: chip, view: yView, pinLeft, isCrowded: tickCrowded });
       this.label(text, spot.x, spot.y, spot.align, spot.base);
     }
     if (ax >= 0 && ax <= w && ay >= 0 && ay <= h) {
-      const spots: [number, number, CanvasTextAlign, CanvasTextBaseline][] = [[ax - 5, ay + 4, 'right', 'top'], [ax + 6, ay + 4, 'left', 'top'], [ax - 5, ay - 4, 'right', 'bottom']];
-      const spot = spots.find(([x, y, align, base]) => !this.crowded(this.labelBox('0', x, y, align, base), 12));
-      if (spot) this.label('0', ...spot);
+      if (this.coarse) {
+        this.label('0', ax - 5, ay + 4, 'right', 'top');
+      } else {
+        const spots: [number, number, CanvasTextAlign, CanvasTextBaseline][] = [[ax - 5, ay + 4, 'right', 'top'], [ax + 6, ay + 4, 'left', 'top'], [ax - 5, ay - 4, 'right', 'bottom']];
+        const spot = spots.find(([x, y, align, base]) => !this.crowded(this.labelBox('0', x, y, align, base), 12));
+        if (spot) this.label('0', ...spot);
+      }
     }
+    ctx.restore();
   }
 
   private labelBox(text: string, x: number, y: number, align: CanvasTextAlign, base: CanvasTextBaseline): [number, number, number, number] {
-    const bw = this.ctx.measureText(text).width + 4;
+    const bw = this.measureLabel(text) + 4;
     const bx = align === 'center' ? x - bw / 2 : align === 'right' ? x - bw + 2 : x - 2;
     const chip = this.labelChip;
     const by = base === 'top' ? y - 1 : base === 'middle' ? y - chip / 2 : y - chip + 1;
     return [bx - 1, by, bx + bw + 1, by + chip];
   }
 
-  private crowded([l, t, r, b]: [number, number, number, number], pad: number): boolean {
-    l -= pad;
-    t -= pad;
-    r += pad;
-    b += pad;
+  private buildOccupancy(): void {
+    this.occBuilt = true;
+    const cols = (this.w >> 2) + 1;
+    const rows = (this.h >> 2) + 1;
+    this.occCols = cols;
+    this.occRows = rows;
+    const needed = cols * rows;
+    if (this.occGrid.length < needed) this.occGrid = new Uint8Array(needed);
+    const grid = this.occGrid;
+    grid.fill(0, 0, needed);
+    const w = this.w, h = this.h;
+    const markSeg = (x0: number, y0: number, x1: number, y1: number) => {
+      if (Math.max(x0, x1) < 0 || Math.min(x0, x1) > w || Math.max(y0, y1) < 0 || Math.min(y0, y1) > h) return;
+      const dx = x1 - x0, dy = y1 - y0;
+      const adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+      if (adx <= 4 && ady <= 4) {
+        if (x0 >= 0 && x0 <= w && y0 >= 0 && y0 <= h) grid[((y0 >> 2) * cols) + (x0 >> 2)] = 1;
+        if (x1 >= 0 && x1 <= w && y1 >= 0 && y1 <= h) grid[((y1 >> 2) * cols) + (x1 >> 2)] = 1;
+        return;
+      }
+      // Clip long or steep segments to [0, w] x [0, h] before stepping in 4px increments.
+      let t0 = 0, t1 = 1;
+      if (dx !== 0) {
+        const a = -x0 / dx, b = (w - x0) / dx;
+        if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b; }
+        else { if (b > t0) t0 = b; if (a < t1) t1 = a; }
+      }
+      if (dy !== 0) {
+        const a = -y0 / dy, b = (h - y0) / dy;
+        if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b; }
+        else { if (b > t0) t0 = b; if (a < t1) t1 = a; }
+      }
+      if (t0 > t1) return;
+      const sx = x0 + t0 * dx, sy = y0 + t0 * dy;
+      const ex = x0 + t1 * dx, ey = y0 + t1 * dy;
+      const steps = Math.max(1, Math.ceil(Math.max(Math.abs(ex - sx), Math.abs(ey - sy)) * 0.25));
+      const ix = (ex - sx) / steps, iy = (ey - sy) / steps;
+      let cx = sx, cy = sy;
+      for (let s = 0; s <= steps; s++) {
+        const gx = cx >> 2, gy = cy >> 2;
+        if (gx >= 0 && gx < cols && gy >= 0 && gy < rows) grid[gy * cols + gx] = 1;
+        cx += ix;
+        cy += iy;
+      }
+    };
     for (const run of this.plotted) {
-      if (run.length === 1 && segHitsBox(run[0][0], run[0][1], run[0][0], run[0][1], l, t, r, b)) return true;
-      for (let k = 1; k < run.length; k++) if (segHitsBox(run[k - 1][0], run[k - 1][1], run[k][0], run[k][1], l, t, r, b)) return true;
+      if (run.length === 2) markSeg(run[0], run[1], run[0], run[1]);
+      for (let k = 2; k < run.length; k += 2) markSeg(run[k - 2], run[k - 1], run[k], run[k + 1]);
     }
-    for (const s of this.plottedSegs)
-      for (let k = 0; k < s.length; k += 4) if (segHitsBox(s[k], s[k + 1], s[k + 2], s[k + 3], l, t, r, b)) return true;
+    for (const s of this.plottedSegs) {
+      for (let k = 0; k < s.length; k += 4) markSeg(s[k], s[k + 1], s[k + 2], s[k + 3]);
+    }
+  }
+
+  private crowded([l, t, r, b]: [number, number, number, number], pad: number): boolean {
+    if (this.coarse) return false;
+    if (!this.occBuilt) this.buildOccupancy();
+    const gx0 = Math.max(0, Math.floor(l - pad) >> 2);
+    const gx1 = Math.min(this.occCols - 1, Math.ceil(r + pad) >> 2);
+    const gy0 = Math.max(0, Math.floor(t - pad) >> 2);
+    const gy1 = Math.min(this.occRows - 1, Math.ceil(b + pad) >> 2);
+    const grid = this.occGrid, cols = this.occCols;
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const row = gy * cols;
+      for (let gx = gx0; gx <= gx1; gx++) if (grid[row + gx]) return true;
+    }
     return false;
   }
 
@@ -1134,14 +1451,7 @@ export class Graph {
     const [l, t, r, b] = this.labelBox(text, x, y, align, base);
     // A thin halo in the plot's ground colour traced round the glyphs, not a box: a curve passing by stays whole
     // right up to the numerals and only the 1.5 px hugging each stroke is lifted off the grid.
-    ctx.save();
-    ctx.lineJoin = 'round';
-    ctx.miterLimit = 2;
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = this.theme.labelBg;
     ctx.strokeText(text, x, y);
-    ctx.restore();
-    ctx.fillStyle = this.theme.label;
     ctx.fillText(text, x, y);
     this.usedBoxes.push([l, t, r, b]);
   }
@@ -1158,7 +1468,7 @@ export class Graph {
     ctx.stroke();
   }
 
-  private sampleFx(f: (x: number) => number): [number, number][][] {
+  private sampleFx(f: (x: number) => number): Float32Array[] {
     const cached = this.runCache.get(f);
     if (cached) return cached;
     const runs = this.sampleFxRaw(f);
@@ -1166,52 +1476,89 @@ export class Graph {
     return runs;
   }
 
-  private sampleFxRaw(f: (x: number) => number): [number, number][][] {
-    const runs: [number, number][][] = [];
-    let run: [number, number][] = [];
-    let prev: number | null = null;
-    const limit = this.h * 4;
-    const poles: number[] = [];
-    let lastPx = NaN, lastY = NaN;
-    const unitsPerPixel = (this.view.ymax - this.view.ymin) / this.h;
-    const pole = (px: number, y: number) => {
-      const at = asymptoteAcross(f, this.toX(lastPx), lastY, this.toX(px), y);
-      if (at !== null) poles.push(at);
-      return at !== null;
-    };
-    this.poleCache.set(f, poles);
-    for (let px = -1; px <= this.w + 1; px += 1) {
-      const y = f(this.toX(px));
-      if (!Number.isFinite(y)) {
-        if (run.length) runs.push(run);
-        run = [];
-        prev = null;
-        continue;
+  private sampleFxRaw(f: (x: number) => number): Float32Array[] {
+    return withQuietSampling(() => {
+      const runs: Float32Array[] = [];
+      let len = 0;
+      const pushPt = (x: number, y: number) => {
+        if (len + 2 > this.fxBuf.length) {
+          const grown = new Float32Array(this.fxBuf.length * 2);
+          grown.set(this.fxBuf);
+          this.fxBuf = grown;
+        }
+        this.fxBuf[len++] = x;
+        this.fxBuf[len++] = y;
+      };
+      const flush = () => {
+        if (len) {
+          runs.push(this.fxBuf.slice(0, len));
+          len = 0;
+        }
+      };
+      let prev: number | null = null;
+      const limit = this.h * 4;
+      const poles: number[] = [];
+      let lastPx = NaN, lastY = NaN, prevDy = NaN;
+      const step = this.coarse ? 2 : 1;
+      const unitsPerPixel = (this.view.ymax - this.view.ymin) / this.h;
+      const poleThreshold = POLE_JUMP * unitsPerPixel * this.h;
+      const smoothCap = 16 * unitsPerPixel * step;
+      const pole = (px: number, y: number) => {
+        const at = asymptoteAcross(f, this.toX(lastPx), lastY, this.toX(px), y);
+        if (at !== null) poles.push(at);
+        return at !== null;
+      };
+      this.poleCache.set(f, poles);
+      for (let px = -1; px <= this.w + 1; px += step) {
+        const y = f(this.toX(px));
+        if (!Number.isFinite(y)) {
+          flush();
+          prev = null;
+          prevDy = NaN;
+          continue;
+        }
+        if (prev === null && lastPx === px - 2 * step && pole(px, y)) {
+          const prevRun = runs[runs.length - 1];
+          if (prevRun) {
+            const ext = new Float32Array(prevRun.length + 2);
+            ext.set(prevRun);
+            ext[prevRun.length] = lastPx;
+            ext[prevRun.length + 1] = lastY > 0 ? -limit : limit;
+            runs[runs.length - 1] = ext;
+          }
+          pushPt(px, y > 0 ? -limit : limit);
+        }
+        let py = this.toPy(y);
+        const dy = y - lastY;
+        const delta = dy < 0 ? -dy : dy;
+        let gap = false;
+        if (prev !== null && delta > unitsPerPixel) {
+          // Skip expensive jumpAcross bisections on smooth steep slopes where the step matches the previous derivative.
+          const absPrev = prevDy < 0 ? -prevDy : prevDy;
+          const smooth = Number.isFinite(prevDy) && dy * prevDy > 0 && delta <= smoothCap && delta >= 0.75 * absPrev && delta <= 1.35 * absPrev;
+          if (!smooth) gap = jumpAcross(f, this.toX(lastPx), lastY, this.toX(px), y, unitsPerPixel);
+        }
+        // The last sample before a pole can be well inside the plot, so each side runs on off the edge.
+        if (prev !== null && (gap || delta > poleThreshold) && pole(px, y)) {
+          pushPt(lastPx, lastY > 0 ? -limit : limit);
+          flush();
+          pushPt(px, y > 0 ? -limit : limit);
+          prevDy = NaN;
+        } else if (gap) {
+          flush();
+          prevDy = NaN;
+        } else {
+          prevDy = prev !== null ? dy : NaN;
+        }
+        py = Math.max(-limit, Math.min(limit, py));
+        pushPt(px, py);
+        prev = py;
+        lastPx = px;
+        lastY = y;
       }
-      if (prev === null && lastPx === px - 2 && pole(px, y)) {
-        runs[runs.length - 1]?.push([lastPx, lastY > 0 ? -limit : limit]);
-        run = [[px, y > 0 ? -limit : limit]];
-      }
-      let py = this.toPy(y);
-      const delta = Math.abs(y - lastY);
-      const gap = prev !== null && jumpAcross(f, this.toX(lastPx), lastY, this.toX(px), y, unitsPerPixel);
-      // The last sample before a pole can be well inside the plot, so each side runs on off the edge.
-      if (prev !== null && (gap || delta > POLE_JUMP * unitsPerPixel * this.h) && pole(px, y)) {
-        run.push([lastPx, lastY > 0 ? -limit : limit]);
-        runs.push(run);
-        run = [[px, y > 0 ? -limit : limit]];
-      } else if (gap) {
-        if (run.length) runs.push(run);
-        run = [];
-      }
-      py = Math.max(-limit, Math.min(limit, py));
-      run.push([px, py]);
-      prev = py;
-      lastPx = px;
-      lastY = y;
-    }
-    if (run.length) runs.push(run);
-    return runs;
+      flush();
+      return runs;
+    });
   }
 
   private strokePoles(f: unknown, color: string): void {
@@ -1233,20 +1580,81 @@ export class Graph {
     ctx.restore();
   }
 
-  private sampleFy(f: (y: number) => number): [number, number][][] {
-    const runs: [number, number][][] = [];
-    let run: [number, number][] = [];
-    for (let py = -1; py <= this.h + 1; py += 1) {
-      const x = f(this.toY(py));
-      if (!Number.isFinite(x)) {
-        if (run.length) runs.push(run);
-        run = [];
-        continue;
+  private sampleFy(f: (y: number) => number): Float32Array[] {
+    return withQuietSampling(() => {
+      const runs: Float32Array[] = [];
+      let len = 0;
+      const pushPt = (px: number, py: number) => {
+        if (len + 2 > this.fxBuf.length) {
+          const grown = new Float32Array(this.fxBuf.length * 2);
+          grown.set(this.fxBuf);
+          this.fxBuf = grown;
+        }
+        this.fxBuf[len++] = px;
+        this.fxBuf[len++] = py;
+      };
+      const flush = () => {
+        if (len) {
+          runs.push(this.fxBuf.slice(0, len));
+          len = 0;
+        }
+      };
+      let prev: number | null = null;
+      const step = this.coarse ? 2 : 1;
+      const limit = this.w * 4;
+      let lastPy = NaN, lastX = NaN, prevDx = NaN;
+      const unitsPerPixel = (this.view.xmax - this.view.xmin) / this.w;
+      const poleThreshold = POLE_JUMP * unitsPerPixel * this.w;
+      const smoothCap = 16 * unitsPerPixel * step;
+      const pole = (py: number, x: number) => asymptoteAcross(f, this.toY(lastPy), lastX, this.toY(py), x) !== null;
+      for (let py = -1; py <= this.h + 1; py += step) {
+        const x = f(this.toY(py));
+        if (!Number.isFinite(x)) {
+          flush();
+          prev = null;
+          prevDx = NaN;
+          continue;
+        }
+        if (prev === null && lastPy === py - 2 * step && pole(py, x)) {
+          const prevRun = runs[runs.length - 1];
+          if (prevRun) {
+            const ext = new Float32Array(prevRun.length + 2);
+            ext.set(prevRun);
+            ext[prevRun.length] = lastX > 0 ? limit : -limit;
+            ext[prevRun.length + 1] = lastPy;
+            runs[runs.length - 1] = ext;
+          }
+          pushPt(x > 0 ? limit : -limit, py);
+        }
+        let px = this.toPx(x);
+        const dx = x - lastX;
+        const delta = dx < 0 ? -dx : dx;
+        let gap = false;
+        if (prev !== null && delta > unitsPerPixel) {
+          const absPrev = prevDx < 0 ? -prevDx : prevDx;
+          const smooth = Number.isFinite(prevDx) && dx * prevDx > 0 && delta <= smoothCap && delta >= 0.75 * absPrev && delta <= 1.35 * absPrev;
+          if (!smooth) gap = jumpAcross(f, this.toY(lastPy), lastX, this.toY(py), x, unitsPerPixel);
+        }
+        if (prev !== null && (gap || delta > poleThreshold) && pole(py, x)) {
+          pushPt(lastX > 0 ? limit : -limit, lastPy);
+          flush();
+          pushPt(x > 0 ? limit : -limit, py);
+          prevDx = NaN;
+        } else if (gap) {
+          flush();
+          prevDx = NaN;
+        } else {
+          prevDx = prev !== null ? dx : NaN;
+        }
+        px = Math.max(-limit, Math.min(limit, px));
+        pushPt(px, py);
+        prev = px;
+        lastPy = py;
+        lastX = x;
       }
-      run.push([Math.max(-this.w * 4, Math.min(this.w * 4, this.toPx(x))), py]);
-    }
-    if (run.length) runs.push(run);
-    return runs;
+      flush();
+      return runs;
+    });
   }
 
   private shadePath(color: string, wash: number): void {
@@ -1280,60 +1688,84 @@ export class Graph {
     if (it.type === 'fx' && it.ineq) {
       const up = it.ineq === '>' || it.ineq === '>=';
       for (const run of this.sampleFx(it.f)) {
+        if (run.length < 2) continue;
         ctx.beginPath();
         const edge = up ? -1 : this.h + 1;
-        ctx.moveTo(run[0][0], edge);
-        for (const [px, py] of run) ctx.lineTo(px, py);
-        ctx.lineTo(run[run.length - 1][0], edge);
+        ctx.moveTo(run[0], edge);
+        for (let k = 0; k < run.length; k += 2) ctx.lineTo(run[k], run[k + 1]);
+        ctx.lineTo(run[run.length - 2], edge);
         ctx.closePath();
         this.shadePath(d.color, 0.16);
       }
     } else if (it.type === 'fy' && it.ineq) {
       const right = it.ineq === '>' || it.ineq === '>=';
       for (const run of this.sampleFy(it.f)) {
+        if (run.length < 2) continue;
         ctx.beginPath();
         const edge = right ? this.w + 1 : -1;
-        ctx.moveTo(edge, run[0][1]);
-        for (const [px, py] of run) ctx.lineTo(px, py);
-        ctx.lineTo(edge, run[run.length - 1][1]);
+        ctx.moveTo(edge, run[1]);
+        for (let k = 0; k < run.length; k += 2) ctx.lineTo(run[k], run[k + 1]);
+        ctx.lineTo(edge, run[run.length - 1]);
         ctx.closePath();
         this.shadePath(d.color, 0.16);
       }
-    } else if ((it.type === 'implicit' && it.ineq) || it.type === 'region') {
-      const cell = this.coarse ? 6 : 3;
-      const test =
-        it.type === 'region'
-          ? it.test
-          : (() => {
-              const f = it.f, op = it.ineq!;
-              return (x: number, y: number) => {
-                const v = f(x, y);
-                return op === '<' ? v < 0 : op === '<=' ? v <= 0 : op === '>' ? v > 0 : v >= 0;
-              };
-            })();
-      const fkey = it.type === 'region' ? it.test : it.f;
-      let rects = this.fillCache.get(fkey);
+    } else if (it.type === 'implicit' && it.ineq) {
+      const hit = this.fillCache.get(it.f);
+      let rects = hit && hit.op === it.ineq ? hit.rects : undefined;
       if (!rects) {
-        // (x, y, width) per shaded span, one row of cells at a time.
-        const out: number[] = [];
-        for (let py = 0; py < this.h; py += cell) {
-          const y = this.toY(py + cell / 2);
-          let start = -1;
-          for (let px = 0; px <= this.w; px += cell) {
-            const inside = px < this.w && test(this.toX(px + cell / 2), y);
-            if (inside && start < 0) start = px;
-            if (!inside && start >= 0) {
-              out.push(start, py, px - start);
-              start = -1;
+        const solved = this.implicitSolve(it.f, it.ineq);
+        this.contourCache.set(it.f, solved.segs);
+        rects = solved.rects!;
+        this.fillCache.set(it.f, { op: it.ineq, rects });
+      }
+      if (rects.length) {
+        ctx.globalAlpha = 0.16;
+        ctx.beginPath();
+        for (let k = 0; k < rects.length; k += 4) ctx.rect(rects[k], rects[k + 1], rects[k + 2], rects[k + 3]);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    } else if (it.type === 'region') {
+      const cell = this.coarse ? 6 : 3;
+      const hit = this.fillCache.get(it.test);
+      let rects = hit?.rects;
+      if (!rects) {
+        rects = withQuietSampling(() => {
+          let len = 0;
+          const pushRect = (x: number, y: number, rw: number, rh: number) => {
+            if (len + 4 > this.rectBuf.length) {
+              const grown = new Float32Array(this.rectBuf.length * 2);
+              grown.set(this.rectBuf);
+              this.rectBuf = grown;
+            }
+            this.rectBuf[len++] = x;
+            this.rectBuf[len++] = y;
+            this.rectBuf[len++] = rw;
+            this.rectBuf[len++] = rh;
+          };
+          for (let py = 0; py < this.h; py += cell) {
+            const y = this.toY(py + cell / 2);
+            let start = -1;
+            for (let px = 0; px <= this.w; px += cell) {
+              const inside = px < this.w && it.test(this.toX(px + cell / 2), y);
+              if (inside && start < 0) start = px;
+              if (!inside && start >= 0) {
+                pushRect(start, py, px - start, cell);
+                start = -1;
+              }
             }
           }
-        }
-        rects = Float32Array.from(out);
-        this.fillCache.set(fkey, rects);
+          return this.rectBuf.slice(0, len);
+        });
+        this.fillCache.set(it.test, { rects });
       }
-      ctx.globalAlpha = 0.16;
-      for (let k = 0; k < rects.length; k += 3) ctx.fillRect(rects[k], rects[k + 1], rects[k + 2], cell);
-      ctx.globalAlpha = 1;
+      if (rects.length) {
+        ctx.globalAlpha = 0.16;
+        ctx.beginPath();
+        for (let k = 0; k < rects.length; k += 4) ctx.rect(rects[k], rects[k + 1], rects[k + 2], rects[k + 3]);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
     } else if (it.type === 'normal' && it.shade) {
       const [lo, hi] = it.shade;
       const a = Math.max(lo, this.toX(-1)), b = Math.min(hi, this.toX(this.w + 1));
@@ -1384,7 +1816,7 @@ export class Graph {
 
   private weight = 2.25;
 
-  private strokeRuns(runs: [number, number][][], color: string, dashed = false): void {
+  private strokeRuns(runs: Float32Array[], color: string, dashed = false): void {
     const { ctx } = this;
     ctx.strokeStyle = color;
     ctx.lineWidth = this.weight;
@@ -1392,8 +1824,10 @@ export class Graph {
     ctx.lineCap = 'round';
     if (dashed) ctx.setLineDash(BOUNDARY_DASH);
     for (const run of runs) {
+      if (run.length < 2) continue;
       ctx.beginPath();
-      run.forEach(([px, py], k) => (k ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+      ctx.moveTo(run[0], run[1]);
+      for (let k = 2; k < run.length; k += 2) ctx.lineTo(run[k], run[k + 1]);
       ctx.stroke();
       this.plotted.push(run);
     }
@@ -1450,7 +1884,7 @@ export class Graph {
           ctx.globalAlpha = it.shade && !inShade ? 0.35 : 1;
           ctx.lineWidth = 2.5;
           const px = this.toPx(k), py = this.toPy(p);
-          this.plotted.push([[px, y0], [px, py]]);
+          this.plotted.push(new Float32Array([px, y0, px, py]));
           ctx.beginPath();
           ctx.moveTo(px, y0);
           ctx.lineTo(px, py);
@@ -1469,8 +1903,16 @@ export class Graph {
         it.pts.forEach(([x, y], k) => (k ? ctx.lineTo(this.toPx(x), this.toPy(y)) : ctx.moveTo(this.toPx(x), this.toPy(y))));
         ctx.closePath();
         ctx.stroke();
-        const ring = it.pts.map(([x, y]): [number, number] => [this.toPx(x), this.toPy(y)]);
-        if (ring.length) this.plotted.push([...ring, ring[0]]);
+        if (it.pts.length) {
+          const ring = new Float32Array((it.pts.length + 1) * 2);
+          for (let i = 0; i < it.pts.length; i++) {
+            ring[i * 2] = this.toPx(it.pts[i][0]);
+            ring[i * 2 + 1] = this.toPy(it.pts[i][1]);
+          }
+          ring[it.pts.length * 2] = ring[0];
+          ring[it.pts.length * 2 + 1] = ring[1];
+          this.plotted.push(ring);
+        }
         return;
       }
       case 'vector': {
@@ -1478,7 +1920,7 @@ export class Graph {
         const arrow = vectorArrow(x0, y0, x1, y1);
         if (!arrow) {
           this.dot(x1, y1, d.color);
-          this.plotted.push([[x1, y1]]);
+          this.plotted.push(new Float32Array([x1, y1]));
           return;
         }
         ctx.strokeStyle = d.color;
@@ -1495,13 +1937,14 @@ export class Graph {
         ctx.lineTo(...arrow.right);
         ctx.closePath();
         ctx.fill();
-        this.plotted.push([[x0, y0], [x1, y1]]);
+        this.plotted.push(new Float32Array([x0, y0, x1, y1]));
         return;
       }
       case 'points':
         for (const [x, y] of it.pts) {
-          this.dot(this.toPx(x), this.toPy(y), d.color);
-          this.plotted.push([[this.toPx(x), this.toPy(y)]]);
+          const px = this.toPx(x), py = this.toPy(y);
+          this.dot(px, py, d.color);
+          this.plotted.push(new Float32Array([px, py]));
         }
         return;
       case 'region':
@@ -1528,8 +1971,8 @@ export class Graph {
       for (const o of own) {
         for (let i = o.p0; i < o.p1; i++) {
           const run = this.plotted[i];
-          if (run.length === 1) sg.push(run[0][0], run[0][1], run[0][0], run[0][1]);
-          for (let k = 1; k < run.length; k++) sg.push(run[k - 1][0], run[k - 1][1], run[k][0], run[k][1]);
+          if (run.length === 2) sg.push(run[0], run[1], run[0], run[1]);
+          for (let k = 2; k < run.length; k += 2) sg.push(run[k - 2], run[k - 1], run[k], run[k + 1]);
         }
         for (let i = o.s0; i < o.s1; i++) for (const v of this.plottedSegs[i]) sg.push(v);
       }
@@ -1589,7 +2032,7 @@ export class Graph {
   private contour(f: (x: number, y: number) => number, color: string, dashed: boolean): void {
     let segs = this.contourCache.get(f);
     if (!segs) {
-      segs = this.contourSegments(f);
+      segs = this.implicitSolve(f).segs;
       this.contourCache.set(f, segs);
     }
     const { ctx } = this;
@@ -1607,50 +2050,51 @@ export class Graph {
     this.plottedSegs.push(segs);
   }
 
-  /** Marching squares over 4 px cells: the zero set of f as line segments (x0, y0, x1, y1, …) in CSS pixels. */
-  private contourSegments(f: (x: number, y: number) => number): Float32Array {
-    const out: number[] = [];
-    const baseCell = this.coarse ? 8 : 4;
-    const minCellForCap = Math.sqrt((this.w * this.h) / 150_000);
-    const cell = Math.max(baseCell, Math.ceil(minCellForCap));
-    const cols = Math.ceil(this.w / cell) + 1, rows = Math.ceil(this.h / cell) + 1;
-    const v = new Float64Array(cols * rows);
-    for (let j = 0; j < rows; j++) {
-      const y = this.toY(j * cell);
-      for (let i = 0; i < cols; i++) v[j * cols + i] = f(this.toX(i * cell), y);
-    }
-    for (let j = 0; j < rows - 1; j++) {
-      for (let i = 0; i < cols - 1; i++) {
-        const a = v[j * cols + i], b = v[j * cols + i + 1], c = v[(j + 1) * cols + i + 1], d = v[(j + 1) * cols + i];
-        if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) continue;
-        const x0 = i * cell, y0 = j * cell;
-        const pts = contourCrossings(a, b, c, d).map(([u, q]): [number, number] => [x0 + u * cell, y0 + q * cell]);
-        if (pts.length >= 2) {
-          // Skip sign flips across poles, where values blow up instead of crossing zero.
-          const scale = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
-          const mid = f(this.toX(x0 + cell / 2), this.toY(y0 + cell / 2));
-          if (Math.abs(mid) > scale) continue;
-          out.push(pts[0][0], pts[0][1], pts[1][0], pts[1][1]);
-          if (pts.length === 4) out.push(pts[2][0], pts[2][1], pts[3][0], pts[3][1]);
-        }
-      }
-    }
-    return Float32Array.from(out);
+  /**
+   * Adaptive 2-level coarse-to-fine marching squares (16px -> 8px -> 4px, or 32px -> 16px -> 8px in coarse mode)
+   * with zero per-cell array allocation. When `ineq` is supplied, also builds coalesced (x, y, w, h) fill rects
+   * from the exact same scalar grid so implicit inequalities never evaluate f(x, y) twice.
+   */
+  private implicitSolve(
+    f: (x: number, y: number) => number,
+    ineq?: '<' | '<=' | '>' | '>=',
+  ): { segs: Float32Array; rects?: Float32Array } {
+    return solveImplicitGrid(f, this.view, this.w, this.h, this.coarse ? 8 : 4, ineq, this.implicitScratch);
   }
 
   private markColor(rowId?: string | null): string {
     return (rowId && this.pens.get(rowId)) || this.theme.mark;
   }
 
-  private hollowDot(px: number, py: number, color: string): void {
+  private drawHollowDots(): void {
+    const pois = this.pois;
+    if (!pois.length) return;
     const { ctx } = this;
+    const byColor = new Map<string, number[]>();
     ctx.beginPath();
-    ctx.arc(px, py, 4, 0, Math.PI * 2);
+    for (let i = 0; i < pois.length; i++) {
+      const p = pois[i];
+      const px = this.toPx(p.x), py = this.toPy(p.y);
+      ctx.moveTo(px + 4, py);
+      ctx.arc(px, py, 4, 0, Math.PI * 2);
+      const color = this.markColor(p.rowId);
+      let list = byColor.get(color);
+      if (!list) { list = []; byColor.set(color, list); }
+      list.push(px, py);
+    }
     ctx.fillStyle = this.theme.bg;
     ctx.fill();
     ctx.lineWidth = 1.5;
-    ctx.strokeStyle = color;
-    ctx.stroke();
+    for (const [color, coords] of byColor) {
+      ctx.beginPath();
+      for (let k = 0; k < coords.length; k += 2) {
+        const px = coords[k], py = coords[k + 1];
+        ctx.moveTo(px + 4, py);
+        ctx.arc(px, py, 4, 0, Math.PI * 2);
+      }
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    }
   }
 
   private markGrid: { key: string; find: ReturnType<typeof markFinder> } | null = null;
@@ -1665,7 +2109,10 @@ export class Graph {
     if (this.markGrid?.key !== key) {
       const xs: number[] = [];
       for (let px = 0; px <= this.w; px += step) xs.push(this.toX(px));
-      this.markGrid = { key, find: markFinder(xs, this.view.ymax - this.view.ymin, true) };
+      this.markGrid = {
+        key,
+        find: markFinder(xs, this.view.ymax - this.view.ymin, true, [this.view.ymin, this.view.ymax], 200),
+      };
     }
     return this.markGrid.find(curves)
       .filter((p) => p.x >= this.view.xmin && p.x <= this.view.xmax && p.y >= this.view.ymin && p.y <= this.view.ymax)

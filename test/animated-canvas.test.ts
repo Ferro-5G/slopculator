@@ -83,4 +83,15 @@ describe('graph trace snapping', () => {
     expect(findTraceTarget(85, 90, [], implicit, project)).toEqual({ rowId: 'teal', px: 88, py: 88 });
     expect(findTraceTarget(10, 45, [], implicit, project)).toBeNull();
   });
+
+  it('traces packed Float32Array polylines alongside segments', () => {
+    const packed: TraceCurve[] = [{
+      rowId: 'blue',
+      runs: [],
+      polylines: [new Float32Array([0, 50, 20, 50, 40, 70]), new Float32Array([90, 90])],
+    }];
+    expect(findTraceTarget(10, 52, [], packed, project)).toEqual({ rowId: 'blue', px: 10, py: 50 });
+    expect(findTraceTarget(88, 91, [], packed, project)).toEqual({ rowId: 'blue', px: 90, py: 90 });
+    expect(findTraceTarget(65, 20, [], packed, project)).toBeNull();
+  });
 });

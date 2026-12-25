@@ -1,6 +1,6 @@
 # Worked examples
 
-Examples for Algebra 2 (units 7 to 13) and HVAC field work. Type each line as shown; a card's copy button copies its answer. `test/guide.test.ts` checks every answer below against the engine. See [Functions](functions.md) for the complete list.
+Examples for Algebra 2 (units 7 to 13) and HVAC field work. Type each line as shown; a card's copy button copies its answer. See [Functions](functions.md) for the complete list.
 
 ## Quick setup
 

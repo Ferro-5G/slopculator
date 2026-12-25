@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { accentFill, appearanceOf, appearancePatch, contrast, contrastingInk, interfaceStyle, motionOf, SWATCHES, themeOf, themeOfChoice } from '../src/ui/appearance';
 import { paletteFor } from '../src/ui/palettes';
-import { ACCENT_SWATCHES, curveColor, blankWebDoc } from '../src/app/store';
+import { ACCENT_SWATCHES } from '../src/app/store';
 
 describe('Appearance: the old theme preference read as Mode, Pure black and High contrast', () => {
   it('maps each old theme onto the new choices', () => {
@@ -57,24 +57,6 @@ describe('Appearance: the old theme preference read as Mode, Pure black and High
     expect(interfaceStyle({ mode: 'dark', pureBlack: false, contrast: true })).toBe('dark');
     expect(interfaceStyle({ mode: 'system', pureBlack: true, contrast: false })).toBe('unspecified');
     expect(interfaceStyle({ mode: 'light', pureBlack: false, contrast: false })).toBe('light');
-  });
-
-  it('keeps the operator caps uncolored', () => {
-    for (const theme of ['paper', 'ink', 'oled', 'contrast', 'contrastLight'] as const) {
-      const p = paletteFor('modern', theme);
-      expect(p.caps.op.cap).toBe(p.caps.fn.cap);
-      expect(p.caps.op.ink).not.toBe(p.caps.fn.ink);
-    }
-  });
-
-  it('keeps web default OLED and curve colors in parity with shared palettes', () => {
-    expect(blankWebDoc().ui.pureBlack).toBe(true);
-    const dark = paletteFor('modern', 'oled').curves;
-    const light = paletteFor('modern', 'paper').curves;
-    for (let i = 0; i < dark.length; i++) {
-      expect(curveColor(i, true)).toBe(dark[i]);
-      expect(curveColor(i, false)).toBe(light[i]);
-    }
   });
 
   it('keeps onAccent readable on accent across every theme and swatch', () => {

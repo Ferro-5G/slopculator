@@ -103,4 +103,23 @@ describe('Every digit, grouped for reading', () => {
     expect(g('12345.6789012')).toBe('12 345.678 901 2');
     expect(groupDigits('1.5 × 10¹⁸')).toBe('1.5 × 10¹⁸');
   });
+
+  it('matches the reference grouping across every length up to 200 and scales to 20,000 digits', async () => {
+    const { groupDigits, groupWhole, DIGIT_GAP } = await import('../src/engine/format');
+    const refWhole = (d: string) => d.replace(/\B(?=(\d{3})+(?!\d))/g, DIGIT_GAP);
+    const refFrac = (d: string) => d.replace(/(\d{3})(?=\d)/g, `$1${DIGIT_GAP}`);
+    expect(groupWhole('', ',')).toBe('');
+    for (let len = 1; len <= 200; len++) {
+      const digits = '1234567890'.repeat(Math.ceil(len / 10)).slice(0, len);
+      expect(groupWhole(digits, DIGIT_GAP)).toBe(refWhole(digits));
+      expect(groupDigits(digits)).toBe(refWhole(digits));
+      expect(groupDigits(`−${digits}.${digits}`)).toBe(`−${refWhole(digits)}.${refFrac(digits)}`);
+    }
+    const huge = '9'.repeat(20_000);
+    const grouped = groupDigits(huge);
+    // 20,000 digits = 2 leading digits + 6,666 groups of 3, separated by 6,666 thin spaces.
+    expect(grouped.length).toBe(20_000 + 6_666);
+    expect(grouped.startsWith(`99${DIGIT_GAP}999`)).toBe(true);
+    expect(grouped.endsWith(`${DIGIT_GAP}999`)).toBe(true);
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isSameSheet, loadInitialDoc, makeExprRow, normalizeWebDoc, parseWebSheet, saveDocToStorage, STORAGE_KEYS } from '../src/app/store';
+import { isSameSheet, loadInitialDoc, makeExprRow, normalizeWebDoc, parseWebSheet, sameRows, saveDocToStorage, STORAGE_KEYS } from '../src/app/store';
 import { evaluateDocument, MAX_SHEET_ROWS } from '../src/engine/document';
 import { cleanBody, sheetAsText, sheetStore, tableAsCsv, type DocRow } from '../src/ui/document';
 import { expressionLink, readLinkQueries } from '../src/ui/links';
@@ -220,6 +220,58 @@ describe('sheet I/O', () => {
     const range = wholeAwareRange(Number.MIN_VALUE);
     expect(range.step).toBeGreaterThan(0);
     expect(Number.isFinite((range.max - range.min) / range.step)).toBe(true);
+  });
+
+  it('caches sheetStore loads by raw storage string and skips re-normalizing untouched sheets', () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => { data.set(key, value); },
+      removeItem: (key: string) => { data.delete(key); },
+    };
+    const docs = Array.from({ length: 10 }, (_, i) => ({
+      name: `S${i}`,
+      savedAt: 1000 + i,
+      doc: normalizeWebDoc({ rows: [{ id: `r${i}`, text: `${i}+1` }] }),
+    }));
+    data.set('sheets', JSON.stringify(docs));
+    const normalize = vi.fn((raw: unknown) => normalizeWebDoc(raw));
+    const store = sheetStore(storage, 'sheets', normalize);
+
+    // updateExisting on an unloaded store skips normalizing unrelated sheets.
+    expect(store.updateExisting('S0', normalizeWebDoc({ rows: [{ id: 'r0', text: '99' }] }))).toBe(true);
+    expect(normalize).toHaveBeenCalledTimes(0);
+
+    // First load normalizes all 10; repeated loads hit the raw-string cache.
+    expect(store.load()).toHaveLength(10);
+    expect(normalize).toHaveBeenCalledTimes(10);
+    expect(store.load()).toHaveLength(10);
+    expect(normalize).toHaveBeenCalledTimes(10);
+
+    // Writing 1 sheet normalizes only that 1 sheet; removing normalizes 0.
+    store.write('S1', normalizeWebDoc({ rows: [{ id: 'r1', text: '200' }] }));
+    expect(normalize).toHaveBeenCalledTimes(11);
+    store.remove('S2');
+    expect(normalize).toHaveBeenCalledTimes(11);
+    expect(store.load()).toHaveLength(9);
+    expect(normalize).toHaveBeenCalledTimes(11);
+
+    // External storage updates invalidate the cache.
+    data.set('sheets', JSON.stringify([docs[0]]));
+    expect(store.load().map((s) => s.name)).toEqual(['S0']);
+    expect(normalize).toHaveBeenCalledTimes(12);
+  });
+
+  it('compares row lists structurally without JSON serialization', () => {
+    const a: DocRow[] = [
+      { id: 'r1', kind: 'expr', text: 'x = 2', color: 0, slider: { min: 0, max: 10, step: 1 } },
+      { id: 't1', kind: 'table', color: 1, columns: [{ header: 'n', cells: ['1', '2'] }] },
+    ];
+    const clone = JSON.parse(JSON.stringify(a)) as DocRow[];
+    expect(sameRows(a, clone)).toBe(true);
+    expect(sameRows(a, [clone[0]])).toBe(false);
+    expect(sameRows(a, [{ ...clone[0], text: 'x = 3' } as DocRow, clone[1]])).toBe(false);
+    expect(sameRows(a, [clone[0], { ...clone[1], columns: [{ header: 'n', cells: ['1', '3'] }] } as DocRow])).toBe(false);
   });
 });
 

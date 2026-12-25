@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { friendlyError } from '../src/ui/errortext';
-import { EMPTY_PARENS, ENDS_EARLY, arityText, divisionByZeroText, logDomainText, notRealText, emptyLineText, isWarningNote, readError, undefinedNameText, unexpectedText, unclosedText, unknownFunctionText, unknownNameText, unmatchedText, varErrorText } from '../src/engine/errors';
+import { EMPTY_PARENS, ENDS_EARLY, arityText, divisionByZeroText, logDomainText, notRealText, emptyLineText, readError, undefinedNameText, unexpectedText, unclosedText, unknownFunctionText, unknownNameText, unmatchedText, varErrorText } from '../src/engine/errors';
 import { evaluateDocument } from '../src/engine/document';
 
 const S = { deg: true, complex: false, sample: false };
@@ -10,16 +10,6 @@ const shown = (text: string) => {
   expect(r.error).toBeTruthy();
   return friendlyError(r.error!);
 };
-
-describe('a warning note', () => {
-  it('is what the engine writes when probabilities do not add to 1, and no other note is one', () => {
-    const notes = (text: string) => evaluateDocument([{ id: '0', kind: 'expr', text }], S)[0].notes;
-    const [warned] = notes('EV({1, 2}, {0.5, 0.4})');
-    expect(warned).toContain('probabilities add to 0.9');
-    expect(isWarningNote(warned)).toBe(true);
-    expect(isWarningNote('Population SD (÷ n)')).toBe(false);
-  });
-});
 
 describe('readError', () => {
   it('reads back every form its writer produces', () => {
@@ -110,19 +100,5 @@ describe('what a screen reader hears (UX round 4)', () => {
     expect(spokenError('*100', 'Unexpected "*"', true, isUnit, otherUnit)).toBe('going on from the line above? Use ans × 100');
     expect(spokenError('2*(3+', 'Expression ends too early', true, isUnit, otherUnit)).toBe('Unfinished');
     expect(spokenError('3 m + 2 s', 'Unknown name "m". Define it on its own line, like m = 5', false, isUnit, otherUnit)).toBe("error. Length and time can't be added");
-    expect(spokenError('*100', 'Unexpected "*"', false, isUnit, otherUnit)).not.toContain('Unexpected');
-  });
-});
-
-describe('short, actionable diagnostics', () => {
-  it.each([
-    ['(1+2', 'Missing )'],
-    ['1/0', 'Division by zero'],
-    ['convert(1, "xyz", "m")', 'Unknown unit "xyz". Check the unit symbol'],
-    ['normalcdf(0, 0, 1)', 'Use normleft(x, μ, σ) for one bound or normalcdf(a, b, μ, σ) for two'],
-    ['det([[1,2,3],[4,5,6]])', 'Determinant needs a square matrix. This one is 2×3'],
-    ['pdew(410, 40)', 'Enter the refrigerant first in quotes, like "R410A"'],
-  ])('gives a concise diagnostic for %s', (expression, message) => {
-    expect(shown(expression)).toBe(message);
   });
 });

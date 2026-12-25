@@ -25,8 +25,9 @@ type ShortcutEvent = Pick<KeyboardEvent, 'defaultPrevented' | 'isComposing' | 'g
 
 export function workspaceChord(e: ShortcutEvent): string | undefined {
   if (e.defaultPrevented || e.isComposing || e.getModifierState('AltGraph') || !(e.metaKey || e.ctrlKey)) return;
-  // Option modifies the reported letter on Mac. For chords with Alt, use the physical letter key.
-  const key = e.altKey && e.code.startsWith('Key') ? e.code.slice(3) : e.key;
+  // Option modifies the reported letter on Mac, and non-Latin layouts report non-ASCII letters for Ctrl chords.
+  const useCode = e.code.startsWith('Key') && (e.altKey || !/^[\x20-\x7e]$/.test(e.key));
+  const key = useCode ? e.code.slice(3) : e.key;
   return `${e.altKey ? 'alt+' : ''}${e.shiftKey ? 'shift+' : ''}${key.toLowerCase()}`;
 }
 

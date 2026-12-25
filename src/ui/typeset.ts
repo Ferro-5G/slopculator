@@ -48,6 +48,11 @@ export interface TypesetOptions {
    * stays the width of its figure. Unset, every item shows.
    */
   listMax?: number;
+  /**
+   * A literal matrix with more rows or columns than this shows its top-left BLOCK_MATRIX_HEAD corner with ellipses,
+   * keeping huge matrix lines fast to render. Unset, every cell shows.
+   */
+  matrixMax?: number;
   /** Mark the numbers that can be dragged (scrub.ts) with their place in the line. */
   numbers?: boolean;
 }
@@ -55,6 +60,9 @@ export interface TypesetOptions {
 /** A block's line shows a list longer than BLOCK_LIST_MAX as its first BLOCK_LIST_HEAD items and "…". */
 export const BLOCK_LIST_MAX = 6;
 export const BLOCK_LIST_HEAD = 4;
+/** A block's line shows a matrix bigger than BLOCK_MATRIX_MAX rows or columns as its top-left corner with ellipses. */
+export const BLOCK_MATRIX_MAX = 6;
+export const BLOCK_MATRIX_HEAD = 4;
 
 /** The variables (sliders, table columns, line letters too) and the functions a sheet defines. */
 export interface SheetNames { vars: ReadonlySet<string>; funcs: ReadonlySet<string> }
@@ -88,13 +96,16 @@ export function sheetNames(rows: readonly RowInput[], results: readonly (RowResu
 export const namesKey = (n: SheetNames): string => `${[...n.vars].sort().join(',')}|${[...n.funcs].sort().join(',')}`;
 
 const enum P {
-  Rel = 0,
-  Add = 1,
-  Mul = 2,
-  Unary = 3,
-  Pow = 4,
-  Post = 5,
-  Atom = 6,
+  Or = 0,
+  Xor = 1,
+  And = 2,
+  Rel = 3,
+  Add = 4,
+  Mul = 5,
+  Unary = 6,
+  Pow = 7,
+  Post = 8,
+  Atom = 9,
 }
 
 const MINUS = '−';
@@ -104,6 +115,8 @@ const CONST: Record<string, string> = { pi: 'π', inf: '∞', infinity: '∞', t
 const STACK_MAX = 12;
 const FRACTION_DEPTH = 3;
 const SUBSCRIPT_DEPTH = 3;
+
+const isSciNum = (n: Node): boolean => n.k === 'num' && /^[\d.]+[eE][+-]?\d+$/.test(n.s ?? String(n.v));
 
 function prec(n: Node): P {
   switch (n.k) {
@@ -120,11 +133,13 @@ function prec(n: Node): P {
     case 'post':
       return P.Post;
     case 'num':
-      // A typed negative never parses as one number, but 1e-3 has a minus in it.
-      return P.Atom;
+      // Scientific notation renders as 3 × 10⁵ (a product), so powers, factorials and inline divisors wrap it.
+      return isSciNum(n) ? P.Mul : P.Atom;
     case 'call':
       // What these are written as has loose ends, so a power or a product next to them needs brackets around them.
-      if (n.name === '_with' || n.name === '_and' || n.name === '_or' || n.name === '_xor') return P.Rel;
+      if (n.name === '_with' || n.name === '_or') return P.Or;
+      if (n.name === '_xor') return P.Xor;
+      if (n.name === '_and') return P.And;
       return bigOperator(n) || derivativeAlong(n) ? P.Mul : P.Atom;
     default:
       return P.Atom;
@@ -148,13 +163,139 @@ function primes(n: Call): string | null {
 
 const run = (s: string, role: MathRole): MathBox => ({ t: 'run', s, role });
 
-function fractionWidth(boxes: MathBox[]): number {
+function prettyBoxWidth(b: MathBox, limit: number): number {
+  switch (b.t) {
+    case 'run':
+      return b.role === 'op' ? b.s.length + 2 : b.role === 'punct' ? b.s.length + 1 : b.s.length;
+    case 'sup': {
+      const bw = prettyWidth(b.base, limit);
+      if (bw > limit) return limit + 1;
+      const rem = limit - bw;
+      const ew = prettyWidth(b.exp, rem);
+      if (ew > rem) return limit + 1;
+      const exp = prettyBoxes(b.exp);
+      const raised = [...exp].every((c) => SUP[c]);
+      return bw + (raised ? exp.length : 1 + exp.length + (exp.length > 1 ? 2 : 0));
+    }
+    case 'sub': {
+      const bw = prettyWidth(b.base, limit);
+      if (bw > limit) return limit + 1;
+      const rem = limit - bw;
+      const sw = prettyWidth(b.sub, rem);
+      if (sw > rem) return limit + 1;
+      const sub = prettyBoxes(b.sub);
+      const low = [...sub].every((c) => SUB[c]);
+      return bw + (low ? sub.length : 1 + sub.length + ([...sub].length > 1 && /[^\p{L}\p{N}]/u.test(sub) ? 2 : 0));
+    }
+    case 'frac': {
+      const extra = 1 + (b.num.length === 1 && b.num[0].t !== 'frac' ? 0 : 2) + (b.den.length === 1 && b.den[0].t !== 'frac' ? 0 : 2);
+      if (extra > limit) return limit + 1;
+      const nw = prettyWidth(b.num, limit - extra);
+      if (nw > limit - extra) return limit + 1;
+      const dw = prettyWidth(b.den, limit - extra - nw);
+      if (dw > limit - extra - nw) return limit + 1;
+      return extra + nw + dw;
+    }
+    case 'sqrt': {
+      let headLen = 1;
+      if (b.index) {
+        if (limit < 1) return limit + 1;
+        const iw = prettyWidth(b.index, limit);
+        if (iw > limit) return limit + 1;
+        const idx = prettyBoxes(b.index);
+        headLen = idx === '3' || idx === '4' ? 1 : idx ? idx.length + 1 : 1;
+      }
+      const wrap = b.body.length === 1 && b.body[0].t === 'run' ? 0 : 2;
+      const overhead = headLen + wrap;
+      if (overhead > limit) return limit + 1;
+      const bw = prettyWidth(b.body, limit - overhead);
+      if (bw > limit - overhead) return limit + 1;
+      return overhead + bw;
+    }
+    case 'fence': {
+      const ends = b.open.length + b.close.length;
+      if (ends > limit) return limit + 1;
+      const bw = prettyWidth(b.body, limit - ends);
+      if (bw > limit - ends) return limit + 1;
+      return ends + bw;
+    }
+    case 'matrix': {
+      let width = 2;
+      if (width > limit) return limit + 1;
+      for (let r = 0; r < b.rows.length; r++) {
+        if (r > 0) width += 2;
+        width += 2;
+        if (width > limit) return limit + 1;
+        const row = b.rows[r];
+        for (let c = 0; c < row.length; c++) {
+          if (c > 0) width += 2;
+          if (width > limit) return limit + 1;
+          const cw = prettyWidth(row[c], limit - width);
+          if (cw > limit - width) return limit + 1;
+          width += cw;
+        }
+      }
+      return width;
+    }
+    case 'cases': {
+      let width = 2;
+      if (width > limit) return limit + 1;
+      for (let r = 0; r < b.rows.length; r++) {
+        if (r > 0) width += 2;
+        if (width > limit) return limit + 1;
+        const row = b.rows[r];
+        if (row.cond) {
+          const cw = prettyWidth(row.cond, limit - width);
+          if (cw > limit - width) return limit + 1;
+          width += cw + 2;
+          if (width > limit) return limit + 1;
+        }
+        if (row.val) {
+          const vw = prettyWidth(row.val, limit - width);
+          if (vw > limit - width) return limit + 1;
+          width += vw;
+        }
+      }
+      return width;
+    }
+  }
+}
+
+function prettyWidth(boxes: MathBox[], limit: number): number {
   let width = 0;
-  for (const box of boxes) {
-    if (box.t === 'frac') width += Math.max(fractionWidth(box.num), fractionWidth(box.den)) + 1;
-    else if (box.t === 'fence') width += fractionWidth(box.body) + 2;
-    else width += prettyBoxes([box]).length;
-    if (width > STACK_MAX) break;
+  for (let i = 0; i < boxes.length; i++) {
+    const rem = limit - width;
+    const w = prettyBoxWidth(boxes[i], rem);
+    if (w > rem) return limit + 1;
+    width += w;
+  }
+  return width;
+}
+
+function fractionWidth(boxes: MathBox[], limit = STACK_MAX): number {
+  let width = 0;
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    const rem = limit - width;
+    if (box.t === 'frac') {
+      if (rem < 1) return limit + 1;
+      const sub = rem - 1;
+      const nw = fractionWidth(box.num, sub);
+      if (nw > sub) return limit + 1;
+      const dw = fractionWidth(box.den, sub);
+      if (dw > sub) return limit + 1;
+      width += Math.max(nw, dw) + 1;
+    } else if (box.t === 'fence') {
+      if (rem < 2) return limit + 1;
+      const bw = fractionWidth(box.body, rem - 2);
+      if (bw > rem - 2) return limit + 1;
+      width += bw + 2;
+    } else {
+      const w = prettyBoxWidth(box, rem);
+      if (w > rem) return limit + 1;
+      width += w;
+    }
+    if (width > limit) return limit + 1;
   }
   return width;
 }
@@ -237,6 +378,8 @@ function endsWithLetter(n: Node): boolean {
 class Setter {
   // An inline fraction can revisit boxes that were first measured for a stacked layout.
   private readonly boxes = new WeakMap<Node, MathBox[]>();
+  private readonly sensitive = new WeakSet<Node>();
+  private sensitiveCount = 0;
   private nestedFraction?: Setter;
 
   constructor(
@@ -250,10 +393,11 @@ class Setter {
     private listMax = Infinity,
     /** The line, when its numbers are to be marked with their places in it. */
     private line?: string,
+    private matrixMax = Infinity,
   ) {}
 
   private sub(stack: boolean, fractionDepth: number): Setter {
-    return new Setter(stack, fractionDepth, this.fit, this.names, this.locals, this.listMax, this.line);
+    return new Setter(stack, fractionDepth, this.fit, this.names, this.locals, this.listMax, this.line, this.matrixMax);
   }
 
   /** A list's items, its first few and "…" when it's longer than listMax. */
@@ -285,9 +429,14 @@ class Setter {
 
   node(n: Node): MathBox[] {
     const cached = this.boxes.get(n);
-    if (cached) return cached;
+    if (cached) {
+      if (this.sensitive.has(n)) this.sensitiveCount++;
+      return cached;
+    }
+    const before = this.sensitiveCount;
     const boxes = this.layout(n);
     this.boxes.set(n, boxes);
+    if (this.sensitiveCount > before) this.sensitive.add(n);
     return boxes;
   }
 
@@ -312,8 +461,10 @@ class Setter {
       case 'rel': {
         const head = n.items[0];
         if (n.ops.length === 1 && n.ops[0] === '=' && head.k === 'call' && !head.base && head.args.every((a) => a.k === 'id')) {
-          const inner = new Setter(this.stack, this.fractionDepth, this.fit, this.names, new Set([...this.locals, ...head.args.map((a) => (a as { name: string }).name)]), undefined, this.line);
-          return [...inner.node(head), run('=', 'op'), ...inner.node(n.items[1])];
+          const inner = new Setter(this.stack, this.fractionDepth, this.fit, this.names, new Set([...this.locals, ...head.args.map((a) => (a as { name: string }).name)]), undefined, this.line, this.matrixMax);
+          const out = [...inner.node(head), run('=', 'op'), ...inner.node(n.items[1])];
+          if (inner.sensitiveCount > 0) this.sensitiveCount++;
+          return out;
         }
         const out = [...this.node(head)];
         n.ops.forEach((op, i) => out.push(run(REL[op], 'op'), ...this.node(n.items[i + 1])));
@@ -328,8 +479,24 @@ class Setter {
       case 'bracket':
         if (n.items.length && n.items.every((r) => r.k === 'bracket' && r.items.length > 0)) {
           const width = (n.items[0] as { items: Node[] }).items.length;
-          if (n.items.every((r) => (r as { items: Node[] }).items.length === width))
-            return [{ t: 'matrix', rows: n.items.map((r) => (r as { items: Node[] }).items.map((c) => this.node(c))) }];
+          if (n.items.every((r) => (r as { items: Node[] }).items.length === width)) {
+            const truncateRows = n.items.length > this.matrixMax;
+            const truncateCols = width > this.matrixMax;
+            const shownRows = truncateRows ? BLOCK_MATRIX_HEAD : n.items.length;
+            const shownCols = truncateCols ? BLOCK_MATRIX_HEAD : width;
+            const rows: MathBox[][][] = [];
+            for (let r = 0; r < shownRows; r++) {
+              const cells = (n.items[r] as { items: Node[] }).items.slice(0, shownCols).map((c) => this.node(c));
+              if (truncateCols) cells.push([run('…', 'text')]);
+              rows.push(cells);
+            }
+            if (truncateRows) {
+              const ellipsisRow: MathBox[][] = Array.from({ length: shownCols }, () => [run('⋮', 'text')]);
+              if (truncateCols) ellipsisRow.push([run('⋱', 'text')]);
+              rows.push(ellipsisRow);
+            }
+            return [{ t: 'matrix', rows }];
+          }
         }
         return [fence('[', ']', this.items(n.items))];
       case 'piece':
@@ -369,6 +536,7 @@ class Setter {
       return sign === '∫' ? [head, ...this.at(a[0], P.Add), run(' d', 'fn'), ...v] : [head, ...this.at(a[0], P.Mul)];
     }
     if (derivativeAlong(n)) {
+      if (this.stack && this.fractionDepth > 0) this.sensitiveCount++;
       const v = this.node(a[1]);
       const d: MathBox[] = this.stack && this.fractionDepth === 0 ? [{ t: 'frac', num: [run('d', 'fn')], den: [run('d', 'fn'), ...v] }] : [run('d', 'fn'), run('/', 'text'), run('d', 'fn'), ...v, run(' ', 'text')];
       return [...d, ...this.at(a[0], P.Mul)];
@@ -388,8 +556,12 @@ class Setter {
         return [fence('[', ']', [...this.node(a[0]), word('for'), ...this.node(a[1]), run('=', 'op'), ...this.node(a[2])])];
       case '_with':
         return [...this.node(a[0]), word('with'), ...this.node(a[1]), run('=', 'op'), ...this.node(a[2])];
-      case '_and': case '_or': case '_xor':
-        return [...this.at(a[0], P.Rel), word(n.name.slice(1)), ...this.at(a[1], P.Rel)];
+      case '_or':
+        return [...this.at(a[0], P.Or), word('or'), ...this.at(a[1], P.Xor)];
+      case '_xor':
+        return [...this.at(a[0], P.Xor), word('xor'), ...this.at(a[1], P.And)];
+      case '_and':
+        return [...this.at(a[0], P.And), word('and'), ...this.at(a[1], P.Rel)];
       case '_x': case '_y': case '_z':
         return [...this.at(a[0], P.Post), run(`.${n.name.slice(1)}`, 'text')];
       default:
@@ -409,9 +581,20 @@ class Setter {
     if (isMixed(n)) return this.mixed(n);
     switch (n.op) {
       case '+':
-        return [...this.at(n.a, P.Add), run('+', 'op'), ...this.at(n.b, P.Mul)];
-      case '-':
-        return [...this.at(n.a, P.Add), run(MINUS, 'op'), ...this.at(n.b, P.Mul)];
+      case '-': {
+        const chain: Extract<Node, { k: 'bin' }>[] = [n];
+        let cur = n.a;
+        while (cur.k === 'bin' && (cur.op === '+' || cur.op === '-') && !isMixed(cur) && !this.boxes.has(cur)) {
+          chain.push(cur);
+          cur = cur.a;
+        }
+        const out = [...this.at(cur, P.Add)];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const step = chain[i];
+          out.push(run(step.op === '+' ? '+' : MINUS, 'op'), ...this.at(step.b, P.Mul));
+        }
+        return out;
+      }
       case 'nCr':
       case 'nPr':
         return [...this.at(n.a, P.Mul), run(n.op, 'op'), ...this.at(n.b, P.Unary)];
@@ -425,43 +608,114 @@ class Setter {
         return [{ t: 'sup', base: this.at(n.a, P.Atom), exp }];
       }
       case '/': {
-        if (this.stack && this.fractionDepth < FRACTION_DEPTH) {
-          const inner = (this.nestedFraction ??= this.sub(this.stack, this.fractionDepth + 1));
-          const num = inner.node(n.a), den = inner.node(n.b);
-          if (fractionWidth(num) <= STACK_MAX && fractionWidth(den) <= STACK_MAX) return [{ t: 'frac', num, den }];
+        // Walk a left-leaning division chain so long chains flatten iteratively without O(N^2) spreads or 4x recomputation.
+        const chain: Extract<Node, { k: 'bin' }>[] = [n];
+        let cur = n.a;
+        while (cur.k === 'bin' && cur.op === '/' && !isMixed(cur) && !this.boxes.has(cur)) {
+          chain.push(cur);
+          cur = cur.a;
+        }
+        const canStack = this.stack && this.fractionDepth < FRACTION_DEPTH;
+        // Even with 1-char operands, a chain past 10 divisions exceeds STACK_MAX at every stackable depth.
+        const STACKABLE_CHAIN_MAX = 10;
+        if (!canStack) {
+          if (this.stack) this.sensitiveCount++;
+          const out = [...this.at(cur, endsWithMixed(cur) ? P.Atom : P.Mul)];
+          for (let i = chain.length - 1; i >= 0; i--) {
+            const b = chain[i].b;
+            out.push(run('/', 'text'), ...this.at(b, isMixed(b) ? P.Atom : P.Unary));
+          }
+          return out;
+        }
+        if (chain.length > STACKABLE_CHAIN_MAX) {
+          const headIdx = chain.length - STACKABLE_CHAIN_MAX;
+          const out = [...this.node(chain[headIdx])];
+          for (let i = headIdx - 1; i >= 0; i--) {
+            const b = chain[i].b;
+            out.push(run('/', 'text'), ...this.at(b, isMixed(b) ? P.Atom : P.Unary));
+          }
+          return out;
+        }
+        const inner = (this.nestedFraction ??= this.sub(this.stack, this.fractionDepth + 1));
+        const bA = inner.sensitiveCount;
+        const num = inner.node(n.a);
+        const numSensitive = inner.sensitiveCount > bA;
+        if (!numSensitive) this.boxes.set(n.a, num);
+        if (fractionWidth(num) <= STACK_MAX) {
+          const bB = inner.sensitiveCount;
+          const den = inner.node(n.b);
+          const denSensitive = inner.sensitiveCount > bB;
+          if (!denSensitive) this.boxes.set(n.b, den);
+          if (fractionWidth(den) <= STACK_MAX) {
+            if (numSensitive || denSensitive) this.sensitiveCount++;
+            return [{ t: 'frac', num, den }];
+          }
         }
         return [...this.at(n.a, endsWithMixed(n.a) ? P.Atom : P.Mul), run('/', 'text'), ...this.at(n.b, isMixed(n.b) ? P.Atom : P.Unary)];
       }
       case '*': {
-        const a = this.at(n.a, P.Mul);
-        const b = this.at(n.b, n.b.k === 'un' ? P.Atom : P.Unary);
-        // A longer name keeps its times sign, or price(1 + tax) would read as a function call.
-        const aNum = endsWithNumber(n.a) || (a.length === 1 && a[0].t === 'frac');
-        const aLetter = endsWithLetter(n.a);
-        const aParen = prec(n.a) < P.Mul;
-        const bParen = prec(n.b) < P.Unary && n.b.k !== 'un';
-        if ((aNum && startsLetterLike(n.b)) || (aLetter && startsLetter(n.b)) || (bParen && (aNum || aLetter || aParen))) return [...a, ...b];
-        return [...a, run('×', 'op'), ...b];
+        const chain: Extract<Node, { k: 'bin' }>[] = [n];
+        let cur = n.a;
+        while (cur.k === 'bin' && cur.op === '*' && !this.boxes.has(cur)) {
+          chain.push(cur);
+          cur = cur.a;
+        }
+        const out = [...this.at(cur, P.Mul)];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const step = chain[i];
+          const b = this.at(step.b, step.b.k === 'un' ? P.Atom : isSciNum(step.b) ? P.Mul : P.Unary);
+          // A longer name keeps its times sign, or price(1 + tax) would read as a function call.
+          const aNum = endsWithNumber(step.a) || (out.length === 1 && out[0].t === 'frac');
+          const aLetter = endsWithLetter(step.a);
+          const aParen = prec(step.a) < P.Mul;
+          const bParen = prec(step.b) < P.Unary && step.b.k !== 'un';
+          if ((aNum && startsLetterLike(step.b)) || (aLetter && startsLetter(step.b)) || (bParen && (aNum || aLetter || aParen))) out.push(...b);
+          else out.push(run('×', 'op'), ...b);
+        }
+        return out;
       }
     }
   }
 }
 
-/** How many boxes deep a list goes, which is how deeply a page nests elements to draw it. */
-function nesting(list: MathBox[]): number {
-  let deepest = 0;
-  for (const b of list) {
-    const inner = b.t === 'run' ? []
-      : b.t === 'sup' ? [b.base, b.exp]
-      : b.t === 'sub' ? [b.base, b.sub]
-      : b.t === 'frac' ? [b.num, b.den]
-      : b.t === 'sqrt' ? [b.body, b.index ?? []]
-      : b.t === 'fence' ? [b.body]
-      : b.t === 'matrix' ? b.rows.flat()
-      : b.rows.flatMap((r) => [r.val ?? [], r.cond ?? []]);
-    for (const l of inner) deepest = Math.max(deepest, 1 + nesting(l));
+/** Whether a box list nests deeper than NESTING_MAX, bailing out early without intermediate array allocations. */
+function exceedsNesting(list: MathBox[], depth = 0): boolean {
+  if (depth > NESTING_MAX) return true;
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    switch (b.t) {
+      case 'run':
+        break;
+      case 'sup':
+        if (exceedsNesting(b.base, depth + 1) || exceedsNesting(b.exp, depth + 1)) return true;
+        break;
+      case 'sub':
+        if (exceedsNesting(b.base, depth + 1) || exceedsNesting(b.sub, depth + 1)) return true;
+        break;
+      case 'frac':
+        if (exceedsNesting(b.num, depth + 1) || exceedsNesting(b.den, depth + 1)) return true;
+        break;
+      case 'sqrt':
+        if (exceedsNesting(b.body, depth + 1) || (b.index && exceedsNesting(b.index, depth + 1))) return true;
+        break;
+      case 'fence':
+        if (exceedsNesting(b.body, depth + 1)) return true;
+        break;
+      case 'matrix':
+        for (let r = 0; r < b.rows.length; r++) {
+          const row = b.rows[r];
+          for (let c = 0; c < row.length; c++) if (exceedsNesting(row[c], depth + 1)) return true;
+        }
+        break;
+      case 'cases':
+        for (let r = 0; r < b.rows.length; r++) {
+          const row = b.rows[r];
+          if ((row.val && exceedsNesting(row.val, depth + 1)) || (row.cond && exceedsNesting(row.cond, depth + 1))) return true;
+        }
+        break;
+    }
   }
-  return deepest;
+  return false;
 }
 /** Chrome's layout crashed the tab at about 300 nested roots, which a link can supply; past this the line stays text. */
 const NESTING_MAX = 100;
@@ -490,8 +744,8 @@ export function typeset(src: string, opts: TypesetOptions = {}): MathBox[] | nul
   }
   // A LaTeX line is read from a rewrite of itself, so its numbers aren't where they were typed.
   const line = opts.numbers && !text.includes('\\') ? text : undefined;
-  const boxes = new Setter(opts.stack ?? true, 0, tree.k === 'rel' && tree.ops.includes('~'), opts.names, new Set(), opts.listMax ?? Infinity, line).node(tree);
-  return nesting(boxes) > NESTING_MAX ? null : boxes;
+  const boxes = new Setter(opts.stack ?? true, 0, tree.k === 'rel' && tree.ops.includes('~'), opts.names, new Set(), opts.listMax ?? Infinity, line, opts.matrixMax ?? Infinity).node(tree);
+  return exceedsNesting(boxes) ? null : boxes;
 }
 
 const SUP: Record<string, string> = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', [MINUS]: '⁻', '-': '⁻', '+': '⁺', n: 'ⁿ', x: 'ˣ', i: 'ⁱ' };

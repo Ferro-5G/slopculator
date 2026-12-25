@@ -1,10 +1,14 @@
 import { type CSSProperties, forwardRef, memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Download, Maximize2, Pause, Play, RotateCcw, Spline, ZoomIn, ZoomOut } from 'lucide-react';
+import { Copy, Download, FileCode2, Maximize2, Pause, Play, RotateCcw, Spline, ZoomIn, ZoomOut } from 'lucide-react';
 import type { RowResult } from '../engine/document';
 import { atLeast, fade } from '../ui/appearance';
 import { airStrength } from '../ui/glass';
 import type { DocRow } from '../ui/document';
-import { draggablePoints, draggedLines, wantsDegreeWaves } from '../ui/plotmodel';
+import { lineLabel } from '../ui/linestate';
+import { prettyText } from '../ui/typeset';
+import { distFitKey, draggablePoints, draggedLines, slidersOnGraph, wantsDegreeWaves, wantsPiTicks } from '../ui/plotmodel';
+import { plotSVG } from '../ui/svg';
+import { downloadBlob, fileDate } from './download';
 import { movesPercent, wholeAwareRange, type SliderRange } from '../ui/slider';
 import { Graph, type Draggable, type Drawable } from './graph';
 import { analogousTint, paletteCurve, type Palette } from '../ui/palettes';
@@ -14,12 +18,14 @@ export interface GraphPaneHandle {
   fitAll: () => void;
   reset: () => void;
   toDataURL: () => string;
-  /** The graph as a PNG, to the clipboard or as a download. The phone reaches these from the menu. */
+  /** The graph as a PNG or SVG, to the clipboard or as a download. The phone reaches these from the menu. */
   copyPng: () => void;
   downloadPng: () => void;
+  downloadSvg: () => void;
   names: () => { text: string; box: number[] }[];
   view: () => { xmin: number; xmax: number; ymin: number; ymax: number };
   readoutAt: (x: number, y: number, dx?: number, dy?: number) => string | null;
+  setHoverRow: (rowId: string | null) => void;
 }
 
 interface GraphPaneProps {
@@ -35,9 +41,9 @@ interface GraphPaneProps {
   /** A graph shown small, as a picture of itself: no buttons on it. */
   covered?: boolean;
   deg: boolean;
+  lineNames: boolean;
   motionOff: boolean;
   activeRowId: string | null;
-  hoverRowId: string | null;
   playingRowId: string | null;
   onSliderChange: (rowId: string, varName: string, value: number) => void;
   /** A point built from two sliders was dragged on the graph: the lines to rewrite. */
@@ -119,6 +125,79 @@ function QuickGraphSlider({
   );
 }
 
+export function buildGraphDrawables(
+  rows: readonly DocRow[],
+  results: readonly RowResult[],
+  palette: Palette,
+  lineNames: boolean,
+): Drawable[] {
+  const out: Drawable[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const r = results[i];
+    if (!r || !r.graph.length || row.hidden) continue;
+    const color = paletteCurve(palette, row.color);
+    const { label } = lineLabel(r, i, lineNames);
+    const text = row.kind === 'expr' ? prettyText(row.text) : undefined;
+    for (const item of r.graph) {
+      out.push({ rowId: row.id, color, item, label, text });
+    }
+  }
+  return out;
+}
+
+export function buildGraphSvg(
+  rows: readonly DocRow[],
+  results: readonly RowResult[],
+  view: { xmin: number; xmax: number; ymin: number; ymax: number },
+  size: { width: number; height: number },
+  palette: Palette,
+  deg: boolean,
+): string {
+  const visible = results.map((res, k) => (rows[k]?.hidden ? { ...res, graph: [] } : res));
+  return plotSVG(visible, {
+    width: Math.round(size.width) || 720,
+    height: Math.round(size.height) || 480,
+    xmin: view.xmin,
+    xmax: view.xmax,
+    ymin: view.ymin,
+    ymax: view.ymax,
+    theme: palette.dark ? 'dark' : 'light',
+    colors: rows.map((row) => paletteCurve(palette, row.color)),
+    piTicks: wantsPiTicks(rows, results, deg),
+  });
+}
+
+export function pickGraphSliders(
+  rows: readonly DocRow[],
+  results: readonly RowResult[],
+  palette: Palette,
+  playingRowId: string | null,
+): { row: DocRow; name: string; value: number; percent: boolean; color: string }[] {
+  const byId = new Map(rows.map((row, k) => [row.id, results[k]]));
+  const toEntry = ({ row, name, value }: { row: DocRow; name: string; value: number }) => {
+    const r = byId.get(row.id);
+    return {
+      row,
+      name,
+      value,
+      percent: !!r?.slider && movesPercent(r.slider),
+      color: atLeast(paletteCurve(palette, row.color), palette.dark ? '#25252b' : '#e9e9ed', 4.5),
+    };
+  };
+  const out = slidersOnGraph(rows, results).map(toEntry);
+  const playing = out.findIndex(({ row }) => row.id === playingRowId);
+  if (playing >= 4) return [...out.slice(0, 3), out[playing]];
+  if (playing === -1 && playingRowId !== null) {
+    const idx = rows.findIndex((r) => r.id === playingRowId);
+    const row = rows[idx], r = results[idx];
+    if (row?.kind === 'expr' && r?.slider && typeof r.slider.value === 'number') {
+      return [...out.slice(0, 3), toEntry({ row, name: r.slider.name, value: r.slider.value })];
+    }
+  }
+  return out.slice(0, 4);
+}
+
 export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(function GraphPane(
   {
     rows,
@@ -131,9 +210,9 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
     coverTopPx = 64,
     covered = false,
     deg,
+    lineNames,
     motionOff,
     activeRowId,
-    hoverRowId,
     playingRowId,
     onSliderChange,
     onPointDrag,
@@ -151,22 +230,15 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
   const [mark, setMark] = useState('');
   const [offerFit, setOfferFit] = useState(false);
 
-  const drawables = useMemo<Drawable[]>(() => {
-    const out: Drawable[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const r = results[i];
-      if (!r || !r.graph.length || row.hidden) continue;
-      const color = paletteCurve(palette, row.color);
-      const text = row.kind === 'expr' ? row.text.trim() : undefined;
-      for (const item of r.graph) {
-        out.push({ rowId: row.id, color, item, text });
-      }
-    }
-    return out;
-  }, [rows, results, palette]);
+  const drawables = useMemo<Drawable[]>(
+    () => buildGraphDrawables(rows, results, palette, lineNames),
+    [rows, results, palette, lineNames],
+  );
 
   const waves = useMemo(() => wantsDegreeWaves(rows, results, deg), [rows, results, deg]);
+  const piTicks = useMemo(() => wantsPiTicks(rows, results, deg), [rows, results, deg]);
+  const distKey = useMemo(() => distFitKey(drawables.map((d) => d.item)), [drawables]);
+  const lastDistKey = useRef('');
 
   const onPointDragRef = useRef(onPointDrag);
   onPointDragRef.current = onPointDrag;
@@ -181,24 +253,10 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
     [rows, results],
   );
 
-  const sliders = useMemo(() => {
-    const out: { row: DocRow; name: string; value: number; percent: boolean; color: string }[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const r = results[i];
-      if (row.kind === 'expr' && r?.slider && typeof r.slider.value === 'number') {
-        out.push({
-          row,
-          name: r.slider.name,
-          value: r.slider.value,
-          percent: movesPercent(r.slider),
-          color: atLeast(paletteCurve(palette, row.color), palette.dark ? '#25252b' : '#e9e9ed', 4.5),
-        });
-      }
-    }
-    const playing = out.findIndex(({ row }) => row.id === playingRowId);
-    return playing < 4 ? out.slice(0, 4) : [...out.slice(0, 3), out[playing]];
-  }, [rows, results, palette, playingRowId]);
+  const sliders = useMemo(
+    () => pickGraphSliders(rows, results, palette, playingRowId),
+    [rows, results, palette, playingRowId],
+  );
 
   const showSliders = showQuickSliders && sliders.length > 0;
   const bottom = showSliders ? Math.max(coverBottomPx, 32 + sliders.length * 30) : coverBottomPx;
@@ -248,20 +306,20 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
   useLayoutEffect(() => {
     const g = graphRef.current;
     if (!g) return;
+    g.playing = playingRowId !== null;
     g.update({
       items: drawables,
       draggables,
-      piTicks: !deg,
+      piTicks,
       degreeWaves: waves,
       asymptotes: true,
       activeRowId,
-      hoverRowId,
     });
-    if (drawables.length && g.distributionsNeedFit()) {
-      g.fitAll(false);
+    if (distKey !== lastDistKey.current) {
+      lastDistKey.current = distKey;
+      if (distKey && g.distributionsNeedFit()) g.fitAll(false);
     }
-    g.playing = playingRowId !== null;
-  }, [drawables, draggables, deg, waves, activeRowId, hoverRowId, playingRowId]);
+  }, [drawables, draggables, piTicks, waves, distKey, activeRowId, playingRowId]);
 
   useLayoutEffect(() => {
     graphRef.current?.refreshTheme();
@@ -276,12 +334,21 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
     if (!(await graphRef.current?.exportPNG())) onToast('Could not download graph image');
   };
 
+  const handleDownloadSvg = () => {
+    const v = graphRef.current?.view;
+    if (!v) return;
+    const rect = hostRef.current?.getBoundingClientRect();
+    const svg = buildGraphSvg(rows, results, v, { width: rect?.width ?? 0, height: rect?.height ?? 0 }, palette, deg);
+    downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), `slopculator-graph-${fileDate(true)}.svg`);
+  };
+
   useImperativeHandle(ref, () => ({
     fitAll: () => graphRef.current?.fitAll(true),
     reset: () => graphRef.current?.reset(true),
     toDataURL: () => graphRef.current?.toDataURL() ?? '',
     copyPng: () => { void handleCopy(); },
     downloadPng: () => { void handleDownload(); },
+    downloadSvg: () => { handleDownloadSvg(); },
     names: () => (graphRef.current?.curveNames ?? []).map(({ text, box }) => ({ text, box: [...box] })),
     view: () => ({ ...(graphRef.current?.view ?? { xmin: -10, xmax: 10, ymin: -7, ymax: 7 }) }),
     readoutAt: (x, y, dx = 0, dy = 0) => {
@@ -289,6 +356,10 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
       if (!g) return null;
       const at = g.pixelOf(x, y);
       return g.readoutAt(at.px + dx, at.py + dy);
+    },
+    setHoverRow: (rowId) => {
+      const g = graphRef.current;
+      if (g && g.hoveredRow !== rowId) g.update({ hoverRowId: rowId });
     },
   }));
 
@@ -414,6 +485,9 @@ export const GraphPane = memo(forwardRef<GraphPaneHandle, GraphPaneProps>(functi
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="Download PNG" title="Download PNG" disabled={!drawables.length} onClick={() => { void handleDownload(); }}>
               <Download className="size-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Save the graph as SVG" title="Save the graph as SVG" disabled={!drawables.length} onClick={handleDownloadSvg}>
+              <FileCode2 className="size-3.5" />
             </Button>
           </GlassGroup>
         </LiquidCluster>

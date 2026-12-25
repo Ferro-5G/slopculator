@@ -13,9 +13,6 @@ dist-node/
 Thumbs.db
 *.tgz
 
-# Trailer renders: clips, frames, cue timelines, audio and video
-trailer/out/
-
 # Android Gradle output inside local Expo modules
 mobile/modules/*/android/build/
 .claude/worktrees/

@@ -228,15 +228,16 @@ export function unfoldSteps(text: string, scope: UnfoldScope): Unfolded | null {
   const shape = index < 0 ? null : lineShape(text);
   if (!shape || isLeaf(shape.root, shape.read)) return null;
   const { root, read } = shape;
-  const rows: RowInput[] = scope.rows.map((r) => (r.id === scope.id && r.kind === 'expr' && r.text !== text ? { ...r, text } : r));
-  const results = scope.results && scope.rows[index]?.kind === 'expr' && (scope.rows[index] as { text: string }).text === text ? scope.results : undefined;
+  const sameRow = scope.rows[index]?.kind === 'expr' && (scope.rows[index] as { text: string }).text === text;
+  const rows: RowInput[] = sameRow ? (scope.rows as RowInput[]) : scope.rows.map((r) => (r.id === scope.id && r.kind === 'expr' ? { ...r, text } : r));
+  const results = sameRow ? scope.results : undefined;
   const definers = sheetDefiners(rows, results ?? [], { lineNames: scope.settings.lineNames });
   const isDefined = (name: string) => definers.has(name);
   const sameText = read.text === text;
 
   const steps: (UnfoldStep & { node: Node })[] = [];
   const outline: string[] = [];
-  const evalCond = (cond: Node): PartResult => evaluateParts(rows, scope.settings, index, [cond])[0];
+  const evalCond = (cond: Node): PartResult => evaluateParts(rows, scope.settings, index, [cond], results)[0];
   /**
    * The children of `n` that actually execute: for piecewise and lazy `if`, evaluate conditions lazily so untaken
    * branches (like `1/0` in `{1 > 0: 2+3, 1/0}`) are never evaluated or reported as failures.
@@ -249,7 +250,7 @@ export function unfoldSteps(text: string, scope: UnfoldScope): Unfolded | null {
         out.push(b.cond);
         const r = evalCond(b.cond);
         if (failed(r)) break;
-        if (typeof r.value === 'number' && r.value !== 0) { if (b.val) out.push(b.val); break; }
+        if (typeof r.value === 'number' && !Number.isNaN(r.value) && r.value !== 0) { if (b.val) out.push(b.val); break; }
       }
       return out;
     }
@@ -257,14 +258,17 @@ export function unfoldSteps(text: string, scope: UnfoldScope): Unfolded | null {
       const [cond, yes, no] = n.args;
       const r = evalCond(cond);
       if (failed(r)) return [cond];
-      return typeof r.value === 'number' && r.value !== 0 ? [cond, yes] : no ? [cond, no] : [cond];
+      return typeof r.value === 'number' && !Number.isNaN(r.value) && r.value !== 0 ? [cond, yes] : no ? [cond, no] : [cond];
     }
     return partsOf(n, isDefined);
   };
-  /** The names a part reads itself: its leaves', or all of an opaque call's. */
+  /** The names a part reads itself: its leaves', plus any names the part reads outside its child steps (such as sum/integral bodies, log bases, and called functions). */
   const inputsOf = (n: Node, parts: readonly Node[]): string[] => {
-    if (!parts.length) return namesRead(n, isDefined);
-    return [...new Set(parts.filter((p) => isLeaf(p, read)).flatMap((p) => namesRead(p, isDefined)))];
+    const own = namesRead(n, isDefined);
+    if (!parts.length) return own;
+    const inNonLeaf = new Set(parts.filter((p) => !isLeaf(p, read)).flatMap((p) => namesRead(p, isDefined)));
+    const inLeaf = new Set(parts.filter((p) => isLeaf(p, read)).flatMap((p) => namesRead(p, isDefined)));
+    return own.filter((name) => inLeaf.has(name) || !inNonLeaf.has(name));
   };
   const walk = (n: Node, id: string, depth: number, parent: string | null): string[] => {
     if (isLeaf(n, read)) return [];
@@ -280,7 +284,7 @@ export function unfoldSteps(text: string, scope: UnfoldScope): Unfolded | null {
   const reads = rootParts.flatMap((c, k) => walk(c, String(k), 1, null));
   if (!steps.length) return null;
 
-  const worked = evaluateParts(rows, scope.settings, index, [...steps.map((s) => s.node), root]);
+  const worked = evaluateParts(rows, scope.settings, index, [...steps.map((s) => s.node), root], results);
   const byId = new Map(steps.map((s) => [s.id, s]));
   const bad = (ids: string[]) => ids.some((id) => byId.get(id)!.status !== 'ok');
   const isTruthNode = (n: Node) => n.k === 'rel' || (n.k === 'call' && (n.name === '_and' || n.name === '_or' || n.name === '_xor'));

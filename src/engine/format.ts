@@ -54,9 +54,43 @@ export function plainNumber(x: number, places: number | null, sig = FULL_SIG, fu
   return r.toString();
 }
 
+const plainNumCache = new WeakMap<Num, Map<string, string>>();
+
 function plainNum(x: number, places: number | null, ex?: Num, sig = FULL_SIG, full = false): string {
   if (!ex) return plainNumber(x, places, sig, full);
-  return places !== null ? X.placesString(ex, places) : X.autoString(ex, sig, full);
+  if (places === null) {
+    // A safe integer rational always formats identically to String(x) (<= 16 digits <= wholeOnScreen).
+    if (ex.k === 'q' && ex.d === 1n && Number.isSafeInteger(x)) return String(x);
+    // A tight real ball strictly inside normal double range and away from a half-way rounding boundary agrees
+    // bit-for-bit with plainNumber without BigInt decimal conversion.
+    if (ex.k === 'r' && Number.isFinite(x) && sig <= FULL_SIG) {
+      const ax = Math.abs(x);
+      if (ax >= 1e-5 && ax < 1e10) {
+        const b = ex.b;
+        const am = b.m < 0n ? -b.m : b.m;
+        if (am > b.r && (b.r << 80n) <= am) {
+          const e = Math.floor(Math.log10(ax));
+          const scale = Math.pow(10, sig - 1 - e);
+          const scaled = ax * scale;
+          const frac = scaled - Math.floor(scaled);
+          if (Math.abs(frac - 0.5) > 1e-2 && Math.round(scaled) < Math.pow(10, sig)) {
+            return plainNumber(x, null, sig, full);
+          }
+        }
+      }
+    }
+  }
+  const key = places !== null ? `p${places}` : `a${sig}|${full ? 1 : 0}`;
+  let byOpt = plainNumCache.get(ex);
+  const hit = byOpt?.get(key);
+  if (hit !== undefined) return hit;
+  const formatted = places !== null ? X.placesString(ex, places) : X.autoString(ex, sig, full);
+  if (!byOpt) {
+    byOpt = new Map();
+    plainNumCache.set(ex, byOpt);
+  }
+  byOpt.set(key, formatted);
+  return formatted;
 }
 
 export function prettyNumber(x: number, places: number | null, ex?: Num, full = false): string {
@@ -314,6 +348,25 @@ export function recordCell(v: RecordV, value: Value, o: DisplayOpts, prob = fals
 
 export const DIGIT_GAP = ' ';
 
+/** Groups an integer digit string into chunks of three from the right in O(N). */
+export function groupWhole(digits: string, sep: string): string {
+  const len = digits.length;
+  if (len <= 3) return digits;
+  const first = len % 3 || 3;
+  let out = digits.slice(0, first);
+  for (let i = first; i < len; i += 3) out += sep + digits.slice(i, i + 3);
+  return out;
+}
+
+/** Groups a fractional digit string into chunks of three from the left in O(N). */
+function groupFrac(digits: string, sep: string): string {
+  const len = digits.length;
+  if (len <= 3) return digits;
+  let out = digits.slice(0, 3);
+  for (let i = 3; i < len; i += 3) out += sep + digits.slice(i, i + 3);
+  return out;
+}
+
 /**
  * A long number in groups of three for reading (Every digit's box): 1 152 921 504 606 846 976, with thin spaces, the
  * whole part grouped from the right and any fraction from the left. Display only; copying takes the raw digits.
@@ -321,7 +374,7 @@ export const DIGIT_GAP = ' ';
 export function groupDigits(text: string): string {
   const m = /^([−-]?)(\d+)(?:\.(\d+))?$/.exec(text);
   if (!m) return text;
-  const whole = m[2].replace(/\B(?=(\d{3})+(?!\d))/g, DIGIT_GAP);
-  const frac = m[3] ? '.' + m[3].replace(/(\d{3})(?=\d)/g, `$1${DIGIT_GAP}`) : '';
+  const whole = groupWhole(m[2], DIGIT_GAP);
+  const frac = m[3] ? '.' + groupFrac(m[3], DIGIT_GAP) : '';
   return m[1] + whole + frac;
 }

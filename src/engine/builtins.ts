@@ -184,11 +184,6 @@ function interpolate(lo: number, hi: number, t: number): number {
   return lo < 0 && hi > 0 ? lo * (1 - t) + hi * t : lo + t * (hi - lo);
 }
 
-function median(sorted: number[]): number {
-  const n = sorted.length;
-  return n % 2 ? sorted[(n - 1) / 2] : interpolate(sorted[n / 2 - 1], sorted[n / 2], 0.5);
-}
-
 function meanSquare(xs: readonly number[], sample: boolean): number {
   return xs.reduce((sum, x) => sum + x * x, 0) / (sample ? xs.length - 1 : xs.length);
 }
@@ -215,28 +210,84 @@ const tidySum = (xs: number[]) => {
   return tidy(s, size);
 };
 const sorted = (xs: number[]) => xs.slice().sort((p, q) => p - q);
-/** Q1 and Q3 of a sorted list as the medians of its lower and upper halves (the middle value of an odd list in neither), and the IQR. */
-function quartileSplit(xs: number[]): { q1: number; q3: number; iqr: number } {
-  const n = xs.length;
-  const lower = xs.slice(0, Math.floor(n / 2));
-  const upper = xs.slice(Math.ceil(n / 2));
-  const q1 = lower.length ? median(lower) : xs[0];
-  const q3 = upper.length ? median(upper) : xs[n - 1];
-  return { q1, q3, iqr: tidy(q3 - q1, Math.max(Math.abs(q1), Math.abs(q3))) };
+
+/** In-place median-of-3 Hoare Quickselect: places the k-th smallest element of a[lo..hi] at a[k]. */
+function quickselect(a: number[], k: number, lo = 0, hi = a.length - 1): number {
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const x = a[lo], y = a[mid], z = a[hi];
+    const pivot = x < y ? (y < z ? y : x < z ? z : x) : (x < z ? x : y < z ? z : y);
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (a[i] < pivot) i++;
+      while (a[j] > pivot) j--;
+      if (i <= j) {
+        const tmp = a[i];
+        a[i] = a[j];
+        a[j] = tmp;
+        i++;
+        j--;
+      }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return a[k];
+  }
+  return a[lo];
+}
+
+function maxInRange(a: number[], lo: number, hi: number): number {
+  let m = a[lo];
+  for (let i = lo + 1; i <= hi; i++) if (a[i] > m) m = a[i];
+  return m;
+}
+
+function minInRange(a: number[], lo: number, hi: number): number {
+  let m = a[lo];
+  for (let i = lo + 1; i <= hi; i++) if (a[i] < m) m = a[i];
+  return m;
+}
+
+/** Median of a[lo..hi] using O(n) in-place selection; leaves a[lo..hi] partitioned around the middle. */
+function medianInRange(a: number[], lo: number, hi: number): number {
+  const len = hi - lo + 1;
+  const mid = lo + (len >>> 1);
+  const hiVal = quickselect(a, mid, lo, hi);
+  if (len & 1) return hiVal;
+  return interpolate(maxInRange(a, lo, mid - 1), hiVal, 0.5);
+}
+
+/** Five-number summary in O(n) via partial selection on a mutable copy of the data. */
+function fiveNumberSummary(a: number[]): { min: number; q1: number; med: number; q3: number; max: number; iqr: number } {
+  const n = a.length;
+  if (n === 1) return { min: a[0], q1: a[0], med: a[0], q3: a[0], max: a[0], iqr: 0 };
+  const half = n >>> 1;
+  const upperStart = (n + 1) >>> 1;
+  const midHi = quickselect(a, half, 0, n - 1);
+  const med = (n & 1) ? midHi : interpolate(maxInRange(a, 0, half - 1), midHi, 0.5);
+  const q1 = medianInRange(a, 0, half - 1);
+  const q3 = medianInRange(a, upperStart, n - 1);
+  const min = minInRange(a, 0, half >>> 1);
+  const max = maxInRange(a, upperStart + ((n - upperStart) >>> 1), n - 1);
+  return { min, q1, med, q3, max, iqr: tidy(q3 - q1, Math.max(Math.abs(q1), Math.abs(q3))) };
 }
 
 /** A list summed up the way mean, stdev, median and quartiles work it out: what a stats block shows. */
 export interface ListSummary { n: number; mean: number; s: number | null; median: number; q1: number; q3: number; min: number; max: number }
 export function listSummary(xs: readonly number[]): ListSummary {
   if (!xs.length) fail('A summary needs at least one number');
-  const v = sorted(xs.slice());
-  const { q1, q3 } = quartileSplit(v);
-  const sd = v.length > 1 ? deviationOf(v, true) : NaN;
-  return { n: v.length, mean: mean(xs), s: Number.isFinite(sd) ? tidy(sd) : null, median: median(v), q1, q3, min: v[0], max: v[v.length - 1] };
+  const { min, q1, med, q3, max } = fiveNumberSummary(xs.slice());
+  const sd = xs.length > 1 ? deviationOf(xs, true) : NaN;
+  return { n: xs.length, mean: mean(xs), s: Number.isFinite(sd) ? tidy(sd) : null, median: med, q1, q3, min, max };
 }
 
 def(['mean', 'avg', 'average'], { min: 1, max: Infinity, fn: (a) => mean(data(a, 'mean')) });
-def('median', { min: 1, max: Infinity, fn: (a) => median(sorted(data(a, 'median'))) });
+def('median', {
+  min: 1, max: Infinity, fn: (a) => {
+    const xs = data(a, 'median');
+    return medianInRange(xs, 0, xs.length - 1);
+  },
+});
 def('mode', {
   min: 1, max: Infinity, fn: (a) => {
     const xs = data(a, 'mode');
@@ -272,15 +323,14 @@ def('sd', {
 });
 def('fivenum', {
   min: 1, max: Infinity, fn: (a) => {
-    const xs = sorted(data(a, 'fivenum'));
-    const { q1, q3, iqr } = quartileSplit(xs);
+    const { min, q1, med, q3, max, iqr } = fiveNumberSummary(data(a, 'fivenum'));
     if (!Number.isFinite(iqr)) fail('Interquartile range is too large');
     return record('Five-number summary', [
-      { label: 'min', value: xs[0] },
+      { label: 'min', value: min },
       { label: 'Q1', value: q1 },
-      { label: 'median', value: median(xs) },
+      { label: 'median', value: med },
       { label: 'Q3', value: q3 },
-      { label: 'max', value: xs[xs.length - 1] },
+      { label: 'max', value: max },
       { label: 'IQR', value: iqr },
     ]);
   },
@@ -300,23 +350,28 @@ def('stats', {
 
 def('percentile', {
   min: 2, max: 2, usage: 'percentile(list, p) with p from 0 to 100, interpolating between values', fn: (a) => {
-    const xs = sorted(data([a[0]], 'percentile'));
+    const xs = data([a[0]], 'percentile');
     const p = num(a[1], 'p');
     if (!(p >= 0 && p <= 100)) fail(`p must be a percent from 0 to 100, got ${p}`);
-    const rank = (p / 100) * (xs.length - 1);
+    const n = xs.length;
+    if (p === 0) return tidy(minOf(xs));
+    if (p === 100) return tidy(maxOf(xs));
+    const rank = (p / 100) * (n - 1);
     const lo = Math.floor(rank);
-    const hi = Math.min(lo + 1, xs.length - 1);
-    return tidy(interpolate(xs[lo], xs[hi], rank - lo));
+    const hi = Math.min(lo + 1, n - 1);
+    const loVal = quickselect(xs, lo, 0, n - 1);
+    if (lo === hi) return tidy(loVal);
+    const hiVal = minInRange(xs, lo + 1, n - 1);
+    return tidy(interpolate(loVal, hiVal, rank - lo));
   },
 });
 def('quartiles', {
   min: 1, max: Infinity, usage: 'quartiles(list): Q1, median, Q3 (same method as fivenum)', fn: (a) => {
-    const xs = sorted(data(a, 'quartiles'));
-    const { q1, q3, iqr } = quartileSplit(xs);
+    const { q1, med, q3, iqr } = fiveNumberSummary(data(a, 'quartiles'));
     if (!Number.isFinite(iqr)) fail('Interquartile range is too large');
     return record('Quartiles', [
       { label: 'Q1', value: q1 },
-      { label: 'Q2 (median)', value: median(xs), key: 'Q2' },
+      { label: 'Q2 (median)', value: med, key: 'Q2' },
       { label: 'Q3', value: q3 },
       { label: 'IQR', value: iqr },
     ]);
@@ -768,7 +823,7 @@ def('solve', {
           return tidy(r);
         }
       }
-      const roots = scanRoots(F, -100, 100);
+      const roots = scanRoots(F, -100, 100, true);
       if (roots.length === 0)
         fail(`No solution found for ${v} between −100 and 100. Add a starting guess: solve(…, ${v}, guess)`);
       env.note(`Searched ${v} from −100 to 100${hasTrig ? `. Trig repeats, so there may be more: solve(…, ${v}, ${env.settings.deg ? '0, 360' : '0, 2π'}) lists a range` : ''}`);
@@ -1070,6 +1125,34 @@ def(['sum', 'Σ'], {
     }
     const { body, from, to } = seriesArgs(args, locals, compile, 'sum');
     return (s) => {
+      if (s.length === 0 && body.num1 && body.pureNotes) {
+        const a = num(from(s), 'Start'), b = num(to(s), 'End');
+        if (!isWhole(a) || !isWhole(b)) fail('Start and end must be whole numbers');
+        const count = b - a + 1;
+        if (count > 1e6) fail('That is more than a million terms');
+        if (count > 1 && (!Number.isSafeInteger(a) || !Number.isSafeInteger(b))) fail('Start and end must be within the safe integer range');
+        if (count <= 0) return 0;
+        const fast = body.num1;
+        let acc = 0, size = 0, i = 0;
+        for (; i < count; i++) {
+          charge();
+          const v = fast(a + i);
+          if (v !== v) break;
+          acc += v;
+          size += Math.abs(v);
+        }
+        if (i === count) return tidy(acc, size);
+        let val: Value = acc;
+        const sc: Value[] = [0];
+        for (; i < count; i++) {
+          sc[0] = a + i;
+          const v = body(sc);
+          charge(typeof v === 'object' && v.t === 'list' ? v.items.length : 0);
+          if (typeof v === 'number') size += Math.abs(v);
+          val = typeof val === 'number' && typeof v === 'number' ? val + v : arith('+', val, v);
+        }
+        return typeof val === 'number' ? tidy(val, size) : val;
+      }
       let acc: Value = 0, size = 0;
       seriesLoop(s, body, from, to, (v) => {
         if (typeof v === 'number') size += Math.abs(v);
@@ -1092,6 +1175,31 @@ def(['prod', 'Π'], {
     }
     const { body, from, to } = seriesArgs(args, locals, compile, 'prod');
     return (s) => {
+      if (s.length === 0 && body.num1 && body.pureNotes) {
+        const a = num(from(s), 'Start'), b = num(to(s), 'End');
+        if (!isWhole(a) || !isWhole(b)) fail('Start and end must be whole numbers');
+        const count = b - a + 1;
+        if (count > 1e6) fail('That is more than a million terms');
+        if (count > 1 && (!Number.isSafeInteger(a) || !Number.isSafeInteger(b))) fail('Start and end must be within the safe integer range');
+        if (count <= 0) return 1;
+        const fast = body.num1;
+        let acc = 1, i = 0;
+        for (; i < count; i++) {
+          charge();
+          const v = fast(a + i);
+          if (v !== v) break;
+          acc *= v;
+        }
+        if (i === count) return acc;
+        const sc: Value[] = [0];
+        for (; i < count; i++) {
+          sc[0] = a + i;
+          const v = body(sc);
+          charge(typeof v === 'object' && v.t === 'list' ? v.items.length : 0);
+          acc *= num(v, 'Each term');
+        }
+        return acc;
+      }
       let acc = 1;
       seriesLoop(s, body, from, to, (v) => { acc *= num(v, 'Each term'); });
       return acc;
@@ -1162,13 +1270,33 @@ def('dot', {
     return finiteLinear(dotProduct(u.length, (i) => u[i], (i) => v[i]), 'The dot product');
   },
 });
+function crossMinor(p: number, q: number, r: number, t: number): number {
+  const pq = p * q;
+  const rt = -r * t;
+  const minNormal = 2 ** -1022;
+  if (
+    Number.isFinite(pq) && Number.isFinite(rt)
+    && !(Math.abs(pq) < minNormal && p !== 0 && q !== 0)
+    && !(Math.abs(rt) < minNormal && r !== 0 && t !== 0)
+  ) {
+    const sum = pq + rt;
+    if (Number.isFinite(sum)) {
+      const corr = Math.abs(pq) >= Math.abs(rt) ? (pq - sum) + rt : (rt - sum) + pq;
+      const total = sum + corr;
+      if (Number.isFinite(total)) {
+        const size = sum === 0 && corr === 0 ? 0 : Math.abs(pq) + Math.abs(rt);
+        return finiteLinear(tidy(total, Math.abs(corr) >= Math.abs(sum) ? 0 : size), 'A cross product component');
+      }
+    }
+  }
+  return finiteLinear(dotProduct(2, (i) => i === 0 ? p : -r, (i) => i === 0 ? q : t), 'A cross product component');
+}
+
 def('cross', {
   min: 2, max: 2, fn: (a) => {
     const u = vec(a[0], 'u'), v = vec(a[1], 'v');
     if (u.length !== 3 || v.length !== 3) fail('cross needs two 3D vectors');
-    const minor = (p: number, q: number, r: number, t: number) =>
-      finiteLinear(dotProduct(2, (i) => i === 0 ? p : -r, (i) => i === 0 ? q : t), 'A cross product component');
-    return vector([minor(u[1], v[2], u[2], v[1]), minor(u[2], v[0], u[0], v[2]), minor(u[0], v[1], u[1], v[0])]);
+    return vector([crossMinor(u[1], v[2], u[2], v[1]), crossMinor(u[2], v[0], u[0], v[2]), crossMinor(u[0], v[1], u[1], v[0])]);
   },
 });
 def('mag', { min: 1, max: 1, fn: (a) => tidy(finiteLinear(hypotOf(vec(a[0])), 'The vector magnitude')) });

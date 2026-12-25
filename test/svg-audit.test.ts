@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { run } from './sheet';
 import { plotSVG } from '../src/ui/svg';
+import { buildGraphSvg } from '../src/app/GraphPane';
+import { makeExprRow } from '../src/app/store';
+import { evaluateDocument } from '../src/engine/document';
+import { paletteFor, paletteCurve } from '../src/ui/palettes';
 
 const plot = (line: string) => plotSVG(run([line]).results, { width: 200, height: 150, xmin: -2, xmax: 2, ymin: -2, ymax: 2 });
 
@@ -55,5 +59,32 @@ describe('all SVG graph kinds keep their meaning', () => {
     for (const x of [-1.5, 1.5]) expect(shadedAt(band, x, 0.1), String(x)).toBe(false);
     expect(shaded(plot('1 < x < 0'))).toEqual([]);
     expect(shaded(plot('x^2 + y^2 = 1'))).toEqual([]);
+  });
+  it('breaks x = f(y) curves at poles instead of drawing lines across the plot', () => {
+    const svg = plotSVG(run(['x = tan(y)'], { deg: false }).results, { width: 720, height: 480, xmin: -10, xmax: 10, ymin: -7, ymax: 7 });
+    const curvePaths = [...svg.matchAll(/<path d="([^"]+)" fill="none" stroke="[^"]+" stroke-width="2\.4"/g)];
+    expect(curvePaths.length).toBe(1);
+    const runs = curvePaths[0][1].split('M').filter(Boolean);
+    expect(runs.length).toBeGreaterThan(3);
+    for (const seg of runs) {
+      const xs = seg.split('L').map((p) => Number(p.split(' ')[0]));
+      for (let i = 1; i < xs.length; i++) {
+        const a = xs[i - 1], b = xs[i];
+        expect(Math.min(a, b) < 0 && Math.max(a, b) > 720).toBe(false);
+      }
+    }
+  });
+  it('builds web SVG matching the visible rows, view, colors, and theme', () => {
+    const rows = [
+      makeExprRow('y = x^2', 0),
+      { ...makeExprRow('y = -x', 1), hidden: true },
+    ];
+    const results = evaluateDocument(rows, { deg: true, complex: false, sample: true, lineNames: false });
+    const palette = paletteFor('modern', 'oled');
+    const svg = buildGraphSvg(rows, results, { xmin: -5, xmax: 5, ymin: -4, ymax: 4 }, { width: 640, height: 400 }, palette, true);
+    expect(svg).toContain('width="640" height="400"');
+    expect(svg).toContain('fill="#171715"');
+    expect(svg).toContain(`stroke="${paletteCurve(palette, 0)}"`);
+    expect(svg).not.toContain(`stroke="${paletteCurve(palette, 1)}"`);
   });
 });

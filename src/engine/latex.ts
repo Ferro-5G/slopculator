@@ -12,8 +12,8 @@ const SYMBOLS: Record<string, string> = {
   epsilon: 'ε', varepsilon: 'ε', lambda: 'λ', tau: 'τ', rho: 'ρ', varrho: 'ρ', omega: 'ω', eta: 'η', kappa: 'κ', varkappa: 'κ',
   nu: 'ν', xi: 'ξ', chi: 'χ', psi: 'ψ', zeta: 'ζ', upsilon: 'υ', vartheta: 'θ', varpi: 'π', varsigma: 'σ',
   Sigma: 'Σ', Pi: 'Π', Delta: 'Δ', Omega: 'Ω', Theta: 'Θ', Phi: 'Φ', Lambda: 'Λ', Gamma: 'Γ', Xi: 'Ξ', Psi: 'Ψ', Upsilon: 'Υ',
-  sum: 'sum', prod: 'prod', int: 'int',
-  lfloor: 'floor(', rfloor: ')', lceil: 'ceil(', rceil: ')', langle: '⟨', rangle: '⟩', lvert: '|', rvert: '|', vert: '|', mid: '|',
+  sum: ' sum', prod: ' prod', int: ' int',
+  lfloor: ' floor(', rfloor: ')', lceil: ' ceil(', rceil: ')', langle: '⟨', rangle: '⟩', lvert: '|', rvert: '|', vert: '|', mid: '|',
   lbrace: '{', rbrace: '}', lbrack: '[', rbrack: ']',
 };
 
@@ -42,13 +42,22 @@ class Reader {
     return this.run(true, depth);
   }
 
+  /** Consumes ^\circ or ^{\circ} starting at a '^' and returns true when matched. */
+  private degreeSup(): boolean {
+    const m = /^\^\s*(?:\\circ(?![A-Za-z])|\{\s*\\circ\s*\})/.exec(this.src.slice(this.i));
+    if (!m) return false;
+    this.i += m[0].length;
+    return true;
+  }
+
   /** Text up to the end, or inside a group up to the } that closes it. Read once, left to right. */
   private run(inGroup: boolean, depth: number): string {
     if (depth >= MAX_EXPR_DEPTH) throw new CalcError(TOO_BIG);
     let out = '';
     while (this.i < this.src.length) {
       const ch = this.src[this.i];
-      if (ch === '\\') out += this.command(depth);
+      if (ch === '^' && this.degreeSup()) out += '°';
+      else if (ch === '\\') out += this.command(depth);
       else if (inGroup && ch === '}') {
         this.i++;
         return out;
@@ -111,6 +120,8 @@ class Reader {
         cells.push(cell.trim());
         cell = '';
         this.i++;
+      } else if (ch === '^' && this.degreeSup()) {
+        cell += '°';
       } else if (ch === '\\') cell += this.command(depth);
       else if (ch === '{') cell += `{${this.group(depth + 1)}}`;
       else {
@@ -155,12 +166,13 @@ class Reader {
       }
       case 'binom': case 'dbinom': case 'tbinom': {
         const n = this.group(depth + 1), k = this.group(depth + 1);
-        return `nCr(${n},${k})`;
+        // Wrap in parens because nCr is also an infix operator (so a nCr(4,2) would parse as a nCr (4,2)).
+        return ` (nCr(${n},${k}))`;
       }
       case 'sqrt': {
         const index = this.option();
         const body = this.group(depth + 1);
-        return index === null ? `sqrt(${body})` : `nthroot(${body},${index})`;
+        return index === null ? ` sqrt(${body})` : ` nthroot(${body},${index})`;
       }
     }
     if (Object.hasOwn(SYMBOLS, name)) return SYMBOLS[name];

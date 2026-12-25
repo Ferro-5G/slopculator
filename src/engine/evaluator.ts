@@ -62,7 +62,14 @@ function percentNote(op: '+' | '-', a: unknown, b: unknown): string {
 }
 
 /** Compiled expression. `s` holds the values of local names (function params, x and y in graphs). */
-export type Fn = (s: Value[]) => Value;
+export type Fn = ((s: Value[]) => Value) & {
+  /** Fast real-number evaluator for 1-local expressions (returns NaN on domain errors or non-numbers). */
+  num1?: (x: number) => number;
+  /** Fast real-number evaluator for 2-local expressions (returns NaN on domain errors or non-numbers). */
+  num2?: (x: number, y: number) => number;
+  /** True when the fast path emits no Env notes, so solve/integral/sum/prod may also use it. */
+  pureNotes?: boolean;
+};
 
 export interface FuncDef {
   name: string;
@@ -79,6 +86,8 @@ interface VarDef {
   compute?: () => Value;
   row: number;
   letter?: boolean;
+  /** Table column list: skip exact hooks.improve on float reads; exact expressions still read node directly. */
+  table?: boolean;
 }
 
 interface EnvHooks {
@@ -99,6 +108,8 @@ export const NO_ROW = -1;
 
 export const RESERVED = new Set(['x', 'y', 'e', 'π', 'i', 'inf', 'ans']);
 
+const DETACHED_HOOKS: EnvHooks = { improve: () => undefined, reachRow: () => {} };
+
 export class Env {
   private emptyLines = new Set<string>();
   private vars = new Map<string, VarDef>();
@@ -112,23 +123,63 @@ export class Env {
   private answers: ({ value: Value; node: Node } | undefined)[] = [];
   private callDepth = 0;
 
-  constructor(public settings: Settings, private hooks: EnvHooks) {}
+  constructor(public settings: Settings, private hooks: EnvHooks, private parent?: Env) {}
+
+  /** A lightweight O(1) child scope that inherits definitions and cached values without mutating its parent. */
+  child(hooks: EnvHooks = this.hooks): Env {
+    return new Env(this.settings, hooks, this);
+  }
+
+  setHooks(hooks: EnvHooks): void {
+    this.hooks = hooks;
+  }
+
+  /**
+   * Clones this environment for an EvalSession before detaching the original for cached graph closures.
+   * Strips compiled function closures so they lazily recompile against the clone instead of retaining the detached env.
+   */
+  cloneForSession(hooks: EnvHooks): Env {
+    const copy = new Env(this.settings, hooks);
+    copy.emptyLines = new Set(this.emptyLines);
+    copy.vars = new Map(this.vars);
+    for (const [name, fn] of this.funcs) {
+      copy.funcs.set(name, { name: fn.name, params: fn.params, body: fn.body });
+    }
+    copy.checkedFuncs = new Map(this.checkedFuncs);
+    copy.cache = new Map(this.cache);
+    copy.varNotes = new Map(this.varNotes);
+    copy.answers = this.answers.slice();
+    return copy;
+  }
+
+  private rootEnv(): Env {
+    let cur: Env = this;
+    while (cur.parent) cur = cur.parent;
+    return cur;
+  }
+
+  hasOwnName(name: string): boolean {
+    return this.vars.has(name) || this.funcs.has(name);
+  }
 
   note(msg: string): void {
     if (this.collectNotes && !this.notes.includes(msg)) this.notes.push(msg);
   }
 
   withNotes<T>(into: string[], fn: () => T): T {
-    const savedCollect = this.collectNotes;
-    const savedNotes = this.notes;
-    this.collectNotes = true;
-    this.notes = into;
-    try {
-      return fn();
-    } finally {
-      this.collectNotes = savedCollect;
-      this.notes = savedNotes;
-    }
+    const run = () => {
+      const savedCollect = this.collectNotes;
+      const savedNotes = this.notes;
+      this.collectNotes = true;
+      this.notes = into;
+      try {
+        return fn();
+      } finally {
+        this.collectNotes = savedCollect;
+        this.notes = savedNotes;
+      }
+    };
+    return this.parent ? this.parent.withNotes(into, run) : run();
   }
 
   notesDuring(fn: () => void): string[] {
@@ -139,12 +190,13 @@ export class Env {
 
   /** Runs one row's evaluation. Another row can be part way through (see reachRow), so its state is put back. */
   inRow<T>(notes: string[], fn: () => T): T {
-    const outerDepth = this.callDepth;
-    this.callDepth = 0;
+    const root = this.rootEnv();
+    const outerDepth = root.callDepth;
+    root.callDepth = 0;
     try {
       return this.withNotes(notes, fn);
     } finally {
-      this.callDepth = outerDepth;
+      root.callDepth = outerDepth;
     }
   }
 
@@ -161,30 +213,50 @@ export class Env {
   }
 
   hasVar(name: string): boolean {
-    return this.vars.has(name);
+    return this.vars.has(name) || (this.parent?.hasVar(name) ?? false);
   }
 
   hasFunc(name: string): boolean {
-    return this.funcs.has(name);
+    return this.funcs.has(name) || (this.parent?.hasFunc(name) ?? false);
   }
 
   varDef(name: string): VarDef | undefined {
-    return this.vars.get(name);
+    return this.vars.get(name) ?? this.parent?.varDef(name);
   }
 
   funcDef(name: string): FuncDef | undefined {
-    return this.funcs.get(name);
+    return this.funcs.get(name) ?? this.parent?.funcDef(name);
   }
 
   isEmptyLine(name: string): boolean {
-    return this.emptyLines.has(name);
+    return this.emptyLines.has(name) || (this.parent?.isEmptyLine(name) ?? false);
   }
 
-  nearbyNames(row: number | undefined): { name: string; isFn: boolean }[] {
-    return [
-      ...[...this.funcs.keys()].map((name) => ({ name, isFn: true })),
-      ...[...this.vars.values()].filter((v) => v.row !== row).map((v) => ({ name: v.name, isFn: false })),
-    ];
+  forEachNearby(row: number | undefined, visit: (name: string, isFn: boolean) => void): void {
+    for (const name of this.funcs.keys()) visit(name, true);
+    for (const v of this.vars.values()) if (v.row !== row) visit(v.name, false);
+    if (this.parent) this.parent.forEachNearby(row, visit);
+  }
+
+  /**
+   * Drops sheet-wide state (hooks, exact math, unrelated variables/tables, answers) after evaluation finishes so cached
+   * graph closures retain only the variables and functions they can actually reach.
+   */
+  detach(keptVars: Set<string>, keptFuncs: Set<string>, keepAnswers: boolean): void {
+    this.hooks = DETACHED_HOOKS;
+    for (const name of this.cache.keys()) if (!keptVars.has(name)) this.cache.delete(name);
+    for (const [name, def] of this.vars) {
+      if (!keptVars.has(name)) this.vars.delete(name);
+      else if (this.cache.has(name)) this.vars.set(name, { name: def.name, row: def.row });
+      else if (def.value !== undefined) this.vars.set(name, { name: def.name, row: def.row, value: def.value });
+    }
+    for (const name of this.funcs.keys()) if (!keptFuncs.has(name)) this.funcs.delete(name);
+    this.varNotes.clear();
+    this.checkedFuncs.clear();
+    this.emptyLines.clear();
+    this.active.clear();
+    this.notes = [];
+    if (!keepAnswers) this.answers.length = 0;
   }
 
   getVar(name: string): Value {
@@ -194,7 +266,10 @@ export class Env {
       return hit;
     }
     const def = this.vars.get(name);
-    if (!def) return fail(unknownNameText(name));
+    if (!def) {
+      if (this.parent) return this.parent.getVar(name);
+      return fail(unknownNameText(name));
+    }
     if (def.value !== undefined) return def.value;
     if (this.active.has(name)) fail(`"${name}" is defined in terms of itself`);
     this.active.add(name);
@@ -211,7 +286,7 @@ export class Env {
   private workOut(name: string, def: VarDef): Value {
     try {
       let v = def.compute ? def.compute() : compile(def.node!, this, [], def.row)([]);
-      v = orDouble(() => this.hooks.improve(name, v)) ?? v;
+      if (!def.table) v = orDouble(() => this.hooks.improve(name, v)) ?? v;
       this.cache.set(name, v);
       return v;
     } catch (e) {
@@ -242,7 +317,7 @@ export class Env {
   }
 
   notesOf(name: string): readonly string[] {
-    return this.varNotes.get(name) ?? [];
+    return this.varNotes.get(name) ?? this.parent?.notesOf(name) ?? [];
   }
 
   remember(name: string, v: Value | CalcError): void {
@@ -250,7 +325,7 @@ export class Env {
   }
 
   known(name: string): boolean {
-    return this.cache.has(name);
+    return this.cache.has(name) || (this.parent?.known(name) ?? false);
   }
 
   /** These calls must run when the function runs. A conditional branch may provide recursion's stopping case. */
@@ -276,10 +351,15 @@ export class Env {
     for (const f of this.eagerCalls(body, locals)) this.checkFunc(f.name);
   }
 
+  private lookupChecked(name: string): number | FunctionCallError | undefined {
+    return this.checkedFuncs.get(name) ?? (this.funcs.has(name) ? undefined : this.parent?.lookupChecked(name));
+  }
+
   checkFunc(name: string): void {
+    if (!this.funcs.has(name) && this.parent) return this.parent.checkFunc(name);
     if (!this.checkedFuncs.has(name)) {
       const frameFor = (f: FuncDef) => ({ name: f.name, calls: this.eagerCalls(f.body, f.params), depth: 1 });
-      const stack = [frameFor(this.funcs.get(name)!)];
+      const stack = [frameFor(this.funcDef(name)!)];
       const active = new Map([[name, 0]]);
       while (stack.length) {
         const frame = stack[stack.length - 1];
@@ -294,7 +374,7 @@ export class Env {
         }
         const callee = next.value;
         const start = active.get(callee.name);
-        const checked = start === undefined ? this.checkedFuncs.get(callee.name)
+        const checked = start === undefined ? this.lookupChecked(callee.name)
           : new FunctionCallError(functionCycleText([...stack.slice(start).map((entry) => entry.name), callee.name]));
         if (checked instanceof FunctionCallError) {
           for (const entry of stack) this.checkedFuncs.set(entry.name, checked);
@@ -313,7 +393,8 @@ export class Env {
   }
 
   getFunc(name: string): Fn {
-    const f = this.funcs.get(name)!;
+    const f = this.funcs.get(name);
+    if (!f) return this.parent!.getFunc(name);
     if (!f.compiled) {
       this.checkFunc(name);
       f.compiled = compile(f.body, this, f.params, NO_ROW);
@@ -323,10 +404,12 @@ export class Env {
 
   ans(row: number): Value {
     for (let r = row - 1; r >= 0; r--) {
+      if (this.parent && r < this.parent.answers.length) return this.parent.ans(r + 1);
       this.hooks.reachRow(r);
       const a = this.answers[r];
       if (a) return a.value;
     }
+    if (this.parent) return this.parent.ans(row);
     return fail('No earlier answer for ans');
   }
 
@@ -339,14 +422,15 @@ export class Env {
       const a = this.answers[r];
       if (a) return { row: r, node: a.node };
     }
-    return null;
+    return this.parent?.answerBefore(row) ?? null;
   }
 
   /** One user function call begins. Pair with leaveCall, in a finally. */
   enterCall(): void {
     charge();
-    if (++this.callDepth > MAX_CALL_DEPTH) {
-      this.callDepth--;
+    const root = this.rootEnv();
+    if (++root.callDepth > MAX_CALL_DEPTH) {
+      root.callDepth--;
       // A graph already treats an undefined sample as a gap.
       if (isDrawing()) fail(FUNCTION_DEPTH);
       throw new FunctionCallError(FUNCTION_DEPTH);
@@ -354,7 +438,7 @@ export class Env {
   }
 
   leaveCall(): void {
-    this.callDepth--;
+    this.rootEnv().callDepth--;
   }
 
   /** Whether the sheet shows its working, for the built-ins, which can't import this module's functions. */
@@ -429,33 +513,54 @@ function compileId(name: string, env: Env, locals: string[], row: number): Fn {
   }
 }
 
+const edPrev = new Int32Array(136);
+const edCur = new Int32Array(136);
+
 function editDistance(a: string, b: string, max: number): number {
-  if (Math.abs(a.length - b.length) > max) return max + 1;
-  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    const cur = [i];
+  const al = a.length, bl = b.length;
+  if (Math.abs(al - bl) > max) return max + 1;
+  let prev = edPrev, cur = edCur;
+  for (let j = 0; j <= bl; j++) prev[j] = j;
+  for (let i = 1; i <= al; i++) {
+    cur[0] = i;
     let rowMin = i;
-    for (let j = 1; j <= b.length; j++) {
-      const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      cur.push(v);
-      rowMin = Math.min(rowMin, v);
+    const ac = a.charCodeAt(i - 1);
+    for (let j = 1; j <= bl; j++) {
+      const sub = prev[j - 1] + (ac === b.charCodeAt(j - 1) ? 0 : 1);
+      const ins = cur[j - 1] + 1;
+      const del = prev[j] + 1;
+      const v = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
     }
     if (rowMin > max) return max + 1;
+    const tmp = prev;
     prev = cur;
+    cur = tmp;
   }
-  return prev[b.length];
+  return prev[bl];
 }
 
 function swapped(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  const diff = [...a].flatMap((ch, i) => (ch === b[i] ? [] : [i]));
-  return diff.length === 2 && diff[1] === diff[0] + 1 && a[diff[0]] === b[diff[1]] && a[diff[1]] === b[diff[0]];
+  const n = a.length;
+  if (n !== b.length) return false;
+  let first = -1;
+  let second = -1;
+  for (let i = 0; i < n; i++) {
+    if (a.charCodeAt(i) !== b.charCodeAt(i)) {
+      if (first === -1) first = i;
+      else if (second === -1) second = i;
+      else return false;
+    }
+  }
+  return second === first + 1 && a.charCodeAt(first) === b.charCodeAt(second) && a.charCodeAt(second) === b.charCodeAt(first);
 }
 
 function subsequence(a: string, b: string): boolean {
   let i = 0;
-  for (const ch of b) if (ch === a[i]) i++;
-  return i === a.length;
+  const al = a.length;
+  for (let j = 0; j < b.length && i < al; j++) if (b.charCodeAt(j) === a.charCodeAt(i)) i++;
+  return i === al;
 }
 
 function suggestName(name: string, env: Env, asFunction: boolean, row?: number): string | null {
@@ -474,7 +579,10 @@ function suggestName(name: string, env: Env, asFunction: boolean, row?: number):
   let bestD = max + 1;
   let bestIsFn = false;
   const consider = (cand: string, isFn: boolean) => {
-    if (!/^[A-Za-z]/.test(cand) || cand === name) return;
+    const cl = cand.length;
+    if (cl === 0 || Math.abs(cl - lower.length) > max + 1 || cand === name) return;
+    const c0 = cand.charCodeAt(0);
+    if (!((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122))) return;
     const c = cand.toLowerCase();
     const d = editDistance(lower, c, max);
     if (d > max) return;
@@ -489,8 +597,8 @@ function suggestName(name: string, env: Env, asFunction: boolean, row?: number):
       bestIsFn = isFn;
     }
   };
-  for (const n of Object.keys(BUILTINS)) consider(n, BUILTINS[n].max !== 0);
-  for (const n of env.nearbyNames(row)) consider(n.name, n.isFn);
+  for (const n in BUILTINS) consider(n, BUILTINS[n].max !== 0);
+  env.forEachNearby(row, consider);
   // TypeScript can't see the closure's assignments, so widen explicitly.
   const found = best as string | null;
   if (found === null) return null;
@@ -505,16 +613,20 @@ function truthy(v: Value): boolean {
   return typeof v === 'number' && v !== 0 && !Number.isNaN(v);
 }
 
+function nearlyEqual(x: number, y: number): boolean {
+  return x === y || (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= 1e-12 * Math.max(1, Math.abs(x), Math.abs(y)));
+}
+
 function compare(op: string, a: Value, b: Value): boolean {
   const x = num(a, 'Comparison side');
   const y = num(b, 'Comparison side');
   switch (op) {
-    case '<': return x < y;
-    case '>': return x > y;
-    case '<=': return x <= y;
-    case '>=': return x >= y;
-    case '=': return x === y || (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= 1e-12 * Math.max(1, Math.abs(x), Math.abs(y)));
-    case '!=': return !compare('=', a, b);
+    case '<': return x < y && !nearlyEqual(x, y);
+    case '>': return x > y && !nearlyEqual(x, y);
+    case '<=': return x < y || nearlyEqual(x, y);
+    case '>=': return x > y || nearlyEqual(x, y);
+    case '=': return nearlyEqual(x, y);
+    case '!=': return !nearlyEqual(x, y);
     case '~': return fail('A regression stands alone on its line, like y1 ~ m x1 + b');
   }
   return false;
@@ -638,6 +750,886 @@ function compileCall(n: Extract<Node, { k: 'call' }>, env: Env, locals: string[]
 }
 
 export function compile(n: Node, env: Env, locals: string[], row: number): Fn {
+  const fn = compileGeneric(n, env, locals, row);
+  if (!env.settings.complex) {
+    if (locals.length === 1) {
+      const state: NumState = { pureNotes: true, inlining: new Set(), depth: 0 };
+      const fast = compileNum1(n, env, locals, row, state);
+      if (fast) {
+        fn.num1 = fast;
+        fn.pureNotes = state.pureNotes;
+      }
+    } else if (locals.length === 2) {
+      const state: NumState = { pureNotes: true, inlining: new Set(), depth: 0 };
+      const fast = compileNum2(n, env, locals, row, state);
+      if (fast) {
+        fn.num2 = fast;
+        fn.pureNotes = state.pureNotes;
+      }
+    }
+  }
+  return fn;
+}
+
+type Num1 = (x: number) => number;
+type Num2 = (x: number, y: number) => number;
+
+interface NumState {
+  pureNotes: boolean;
+  inlining: Set<string>;
+  depth: number;
+}
+
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+const MAX_POLY_DEG = 12;
+
+function snapTrigNum(r: number): number {
+  const h = Math.round(r * 2) / 2;
+  return Math.abs(r - h) < 1e-15 ? h : r;
+}
+
+function literalNum(n: Node): number | null {
+  if (n.k === 'num') return n.v;
+  if (n.k === 'un' && n.a.k === 'num') return -n.a.v;
+  return null;
+}
+
+function isLocal0(n: Node, env: Env, locals: readonly string[]): boolean {
+  if (n.k !== 'id') return false;
+  const use = resolveId(n.name, env, locals);
+  return use.k === 'local' && use.index === 0;
+}
+
+function trimPoly(c: number[]): number[] {
+  let end = c.length - 1;
+  while (end > 0 && c[end] === 0) end--;
+  return end === c.length - 1 ? c : c.slice(0, end + 1);
+}
+
+function polyAdd(a: number[], b: number[], sign: 1 | -1): number[] {
+  const len = Math.max(a.length, b.length);
+  const out = new Array<number>(len);
+  for (let i = 0; i < len; i++) out[i] = (a[i] ?? 0) + sign * (b[i] ?? 0);
+  return trimPoly(out);
+}
+
+function polyMul(a: number[], b: number[]): number[] | null {
+  const deg = a.length + b.length - 2;
+  if (deg > MAX_POLY_DEG) return null;
+  const out = new Array<number>(deg + 1).fill(0);
+  for (let i = 0; i < a.length; i++) {
+    const ai = a[i];
+    if (ai === 0) continue;
+    for (let j = 0; j < b.length; j++) out[i + j] += ai * b[j];
+  }
+  return trimPoly(out);
+}
+
+function polyPow(base: number[], exp: number): number[] | null {
+  if (exp === 0) return [1];
+  if (exp === 1) return base;
+  if ((base.length - 1) * exp > MAX_POLY_DEG) return null;
+  let res: number[] | null = [1];
+  let b: number[] | null = base;
+  let e = exp;
+  while (e > 0) {
+    if (e & 1) {
+      res = polyMul(res!, b!);
+      if (!res) return null;
+    }
+    e >>= 1;
+    if (e > 0) {
+      b = polyMul(b!, b!);
+      if (!b) return null;
+    }
+  }
+  return res;
+}
+
+function polyCompose(outer: number[], inner: number[]): number[] | null {
+  if ((outer.length - 1) * (inner.length - 1) > MAX_POLY_DEG) return null;
+  let acc: number[] | null = [outer[outer.length - 1]];
+  for (let i = outer.length - 2; i >= 0; i--) {
+    acc = polyMul(acc!, inner);
+    if (!acc) return null;
+    acc[0] += outer[i];
+  }
+  return trimPoly(acc!);
+}
+
+function isMonomial(p: number[]): boolean {
+  let nonzero = 0;
+  for (let i = 0; i < p.length; i++) if (p[i] !== 0 && ++nonzero > 1) return false;
+  return true;
+}
+
+/**
+ * Recognizes polynomials already in monomial sum form Σ c_i x^i (never algebraically expanding (x - a)^k or
+ * multi-term products, which would lose cancellation accuracy near roots like (x - 1)^4 or (x - 0.1)^2).
+ */
+function tryPoly1(n: Node, env: Env, locals: string[], state: NumState): number[] | null {
+  switch (n.k) {
+    case 'num':
+      return [n.v];
+    case 'id': {
+      const use = resolveId(n.name, env, locals);
+      if (use.k === 'local' && use.index === 0) return [0, 1];
+      if (use.k === 'constant') {
+        const v = CONSTANTS[use.name ?? n.name];
+        return typeof v === 'number' ? [v] : null;
+      }
+      if (use.k === 'letters') {
+        let acc: number[] | null = [1];
+        for (const p of use.parts) {
+          const part = tryPoly1({ k: 'id', name: p, pos: n.pos }, env, locals, state);
+          if (!part || !isMonomial(part)) return null;
+          acc = polyMul(acc!, part);
+          if (!acc) return null;
+        }
+        return acc;
+      }
+      return null;
+    }
+    case 'un': {
+      const a = tryPoly1(n.a, env, locals, state);
+      return a ? a.map((v) => -v) : null;
+    }
+    case 'bin': {
+      if (n.op === '^') {
+        const re = rewritePower(n.a, n.b, env, locals);
+        if (re) return tryPoly1(re, env, locals, state);
+        const exp = literalNum(n.b);
+        if (exp === null || !Number.isInteger(exp) || exp < 0 || exp > MAX_POLY_DEG) return null;
+        const base = tryPoly1(n.a, env, locals, state);
+        return base && isMonomial(base) ? polyPow(base, exp) : null;
+      }
+      if ((n.op === '+' || n.op === '-') && percentOperand(n.b, env.settings)) return null;
+      const a = tryPoly1(n.a, env, locals, state);
+      if (!a) return null;
+      const b = tryPoly1(n.b, env, locals, state);
+      if (!b) return null;
+      if (n.op === '+') return polyAdd(a, b, 1);
+      if (n.op === '-') return polyAdd(a, b, -1);
+      if (n.op === '*') return isMonomial(a) && isMonomial(b) ? polyMul(a, b) : null;
+      if (n.op === '/' && b.length === 1 && b[0] !== 0) {
+        const inv = 1 / b[0];
+        return trimPoly(a.map((v) => v * inv));
+      }
+      return null;
+    }
+    case 'call': {
+      if (n.dot || n.base || n.args.length !== 1) return null;
+      const use = resolveCall(n.name, 1, env, locals);
+      if (use.k === 'value' || use.k === 'letters') {
+        const a = tryPoly1({ k: 'id', name: n.name, pos: n.pos }, env, locals, state);
+        const b = tryPoly1(n.args[0], env, locals, state);
+        return a && b && isMonomial(a) && isMonomial(b) ? polyMul(a, b) : null;
+      }
+      if (use.k === 'user' && use.def.params.length === 1 && !state.inlining.has(n.name) && state.depth < 16) {
+        const arg = tryPoly1(n.args[0], env, locals, state);
+        if (!arg || !isMonomial(arg)) return null;
+        state.inlining.add(n.name);
+        state.depth++;
+        const body = tryPoly1(use.def.body, env, use.def.params, state);
+        state.depth--;
+        state.inlining.delete(n.name);
+        return body ? polyCompose(body, arg) : null;
+      }
+      if (use.k === 'builtin' && n.name.toLowerCase() === 'sqr') {
+        const a = tryPoly1(n.args[0], env, locals, state);
+        return a && isMonomial(a) ? polyMul(a, a) : null;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+function compilePoly1(raw: number[]): Num1 {
+  const c = trimPoly(raw);
+  switch (c.length) {
+    case 1: { const c0 = c[0]; return () => c0; }
+    case 2: { const [c0, c1] = c; return (x) => c1 * x + c0; }
+    case 3: { const [c0, c1, c2] = c; return (x) => (c2 * x + c1) * x + c0; }
+    case 4: { const [c0, c1, c2, c3] = c; return (x) => ((c3 * x + c2) * x + c1) * x + c0; }
+    case 5: { const [c0, c1, c2, c3, c4] = c; return (x) => (((c4 * x + c3) * x + c2) * x + c1) * x + c0; }
+    case 6: { const [c0, c1, c2, c3, c4, c5] = c; return (x) => ((((c5 * x + c4) * x + c3) * x + c2) * x + c1) * x + c0; }
+    default: {
+      const top = c.length - 1;
+      const lead = c[top];
+      return (x) => {
+        let acc = lead;
+        for (let i = top - 1; i >= 0; i--) acc = acc * x + c[i];
+        return acc;
+      };
+    }
+  }
+}
+
+function compileRat1(numP: number[], denP: number[]): Num1 {
+  const n = trimPoly(numP), d = trimPoly(denP);
+  if (n.length === 3 && d.length === 3) {
+    const [n0, n1, n2] = n, [d0, d1, d2] = d;
+    return (x) => {
+      const den = (d2 * x + d1) * x + d0;
+      return den === 0 ? NaN : ((n2 * x + n1) * x + n0) / den;
+    };
+  }
+  if (n.length === 2 && d.length === 2) {
+    const [n0, n1] = n, [d0, d1] = d;
+    return (x) => {
+      const den = d1 * x + d0;
+      return den === 0 ? NaN : (n1 * x + n0) / den;
+    };
+  }
+  const fn = compilePoly1(n), fd = compilePoly1(d);
+  return (x) => {
+    const den = fd(x);
+    return den === 0 ? NaN : fn(x) / den;
+  };
+}
+
+function compileNum1Id(name: string, env: Env, locals: string[], row: number, state: NumState): Num1 | null {
+  const use = resolveId(name, env, locals);
+  switch (use.k) {
+    case 'local':
+      return use.index === 0 ? (x) => x : null;
+    case 'var': {
+      let resolved = false;
+      let val = NaN;
+      return () => {
+        if (!resolved) {
+          try {
+            const v = env.getVar(name);
+            val = typeof v === 'number' ? v : NaN;
+            resolved = true;
+          } catch (e) {
+            if (e instanceof BudgetError || e instanceof FunctionCallError) throw e;
+            val = NaN;
+            resolved = true;
+          }
+        }
+        return val;
+      };
+    }
+    case 'constant': {
+      const v = CONSTANTS[use.name ?? name];
+      return typeof v === 'number' ? () => v : null;
+    }
+    case 'letters': {
+      const fns: Num1[] = [];
+      for (const p of use.parts) {
+        const f = compileNum1Id(p, env, locals, row, state);
+        if (!f) return null;
+        fns.push(f);
+      }
+      if (fns.length === 2) {
+        const [f0, f1] = fns;
+        return (x) => f0(x) * f1(x);
+      }
+      return (x) => {
+        let acc = fns[0](x);
+        for (let k = 1; k < fns.length; k++) acc *= fns[k](x);
+        return acc;
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+function compileNum1Builtin1(name: string, argNode: Node, env: Env, locals: string[], row: number, state: NumState): Num1 | null {
+  const lower = name.toLowerCase();
+  const deg = env.settings.deg;
+  const directX = isLocal0(argNode, env, locals);
+  if (directX) {
+    switch (lower) {
+      case 'abs': return Math.abs;
+      case 'sqrt': return (x) => (x < 0 ? NaN : Math.sqrt(x));
+      case 'cbrt':
+      case 'cuberoot': return Math.cbrt;
+      case 'exp': return Math.exp;
+      case 'ln': return (x) => (x <= 0 ? NaN : Math.log(x));
+      case 'floor': return Math.floor;
+      case 'ceil':
+      case 'ceiling': return Math.ceil;
+      case 'sign':
+      case 'sgn': return Math.sign;
+      case 'sqr': return (x) => x * x;
+      case 'ipart':
+      case 'trunc': return Math.trunc;
+      case 'sinh': return Math.sinh;
+      case 'cosh': return Math.cosh;
+      case 'tanh': return Math.tanh;
+      case 'asinh':
+      case 'arcsinh':
+      case 'arsinh': return Math.asinh;
+      case 'acosh':
+      case 'arccosh':
+      case 'arcosh': return (x) => (x < 1 ? NaN : Math.acosh(x));
+      case 'atanh':
+      case 'arctanh':
+      case 'artanh': return (x) => (x > -1 && x < 1 ? Math.atanh(x) : NaN);
+      case 'sin':
+        state.pureNotes = false;
+        return deg ? (x) => snapTrigNum(Math.sin((x % 360) * DEG_TO_RAD)) : (x) => snapTrigNum(Math.sin(x));
+      case 'cos':
+        state.pureNotes = false;
+        return deg ? (x) => snapTrigNum(Math.cos((x % 360) * DEG_TO_RAD)) : (x) => snapTrigNum(Math.cos(x));
+      case 'tan':
+        state.pureNotes = false;
+        return deg
+          ? (x) => { const r = (x % 360) * DEG_TO_RAD; const c = Math.cos(r); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(Math.sin(r) / c); }
+          : (x) => { const c = Math.cos(x); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(Math.sin(x) / c); };
+    }
+  }
+  const a = compileNum1(argNode, env, locals, row, state);
+  if (!a) return null;
+  switch (lower) {
+    case 'abs': return (x) => Math.abs(a(x));
+    case 'sqrt': return (x) => { const v = a(x); return v < 0 ? NaN : Math.sqrt(v); };
+    case 'cbrt':
+    case 'cuberoot': return (x) => Math.cbrt(a(x));
+    case 'exp': return (x) => Math.exp(a(x));
+    case 'ln': return (x) => { const v = a(x); return v <= 0 ? NaN : Math.log(v); };
+    case 'floor': return (x) => Math.floor(a(x));
+    case 'ceil':
+    case 'ceiling': return (x) => Math.ceil(a(x));
+    case 'sign':
+    case 'sgn': return (x) => Math.sign(a(x));
+    case 'sqr': return (x) => { const v = a(x); return v * v; };
+    case 'ipart':
+    case 'trunc': return (x) => Math.trunc(a(x));
+    case 'sinh': return (x) => Math.sinh(a(x));
+    case 'cosh': return (x) => Math.cosh(a(x));
+    case 'tanh': return (x) => Math.tanh(a(x));
+    case 'asinh':
+    case 'arcsinh':
+    case 'arsinh': return (x) => Math.asinh(a(x));
+    case 'acosh':
+    case 'arccosh':
+    case 'arcosh': return (x) => { const v = a(x); return v < 1 ? NaN : Math.acosh(v); };
+    case 'atanh':
+    case 'arctanh':
+    case 'artanh': return (x) => { const v = a(x); return v > -1 && v < 1 ? Math.atanh(v) : NaN; };
+    case 'sech': return (x) => 1 / Math.cosh(a(x));
+    case 'csch': return (x) => { const v = a(x); return v === 0 ? NaN : 1 / Math.sinh(v); };
+    case 'coth': return (x) => { const v = a(x); return v === 0 ? NaN : 1 / Math.tanh(v); };
+    case 'sin':
+      state.pureNotes = false;
+      return deg ? (x) => snapTrigNum(Math.sin((a(x) % 360) * DEG_TO_RAD)) : (x) => snapTrigNum(Math.sin(a(x)));
+    case 'cos':
+      state.pureNotes = false;
+      return deg ? (x) => snapTrigNum(Math.cos((a(x) % 360) * DEG_TO_RAD)) : (x) => snapTrigNum(Math.cos(a(x)));
+    case 'tan':
+      state.pureNotes = false;
+      return deg
+        ? (x) => { const r = (a(x) % 360) * DEG_TO_RAD; const c = Math.cos(r); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(Math.sin(r) / c); }
+        : (x) => { const r = a(x); const c = Math.cos(r); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(Math.sin(r) / c); };
+    case 'sec':
+      state.pureNotes = false;
+      return deg
+        ? (x) => { const c = Math.cos((a(x) % 360) * DEG_TO_RAD); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(1 / c); }
+        : (x) => { const c = Math.cos(a(x)); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(1 / c); };
+    case 'csc':
+      state.pureNotes = false;
+      return deg
+        ? (x) => { const s = Math.sin((a(x) % 360) * DEG_TO_RAD); return snapTrigNum(s) === 0 ? NaN : snapTrigNum(1 / s); }
+        : (x) => { const s = Math.sin(a(x)); return snapTrigNum(s) === 0 ? NaN : snapTrigNum(1 / s); };
+    case 'cot':
+      state.pureNotes = false;
+      return deg
+        ? (x) => { const r = (a(x) % 360) * DEG_TO_RAD; const s = Math.sin(r); return snapTrigNum(s) === 0 ? NaN : snapTrigNum(Math.cos(r) / s); }
+        : (x) => { const r = a(x); const s = Math.sin(r); return snapTrigNum(s) === 0 ? NaN : snapTrigNum(Math.cos(r) / s); };
+    case 'sind': return (x) => snapTrigNum(Math.sin((a(x) % 360) * DEG_TO_RAD));
+    case 'cosd': return (x) => snapTrigNum(Math.cos((a(x) % 360) * DEG_TO_RAD));
+    case 'tand': return (x) => { const r = (a(x) % 360) * DEG_TO_RAD; return snapTrigNum(Math.cos(r)) === 0 ? NaN : snapTrigNum(Math.tan(r)); };
+    case 'asin':
+    case 'arcsin':
+      state.pureNotes = false;
+      return deg
+        ? (x) => { const v = a(x); return v >= -1 && v <= 1 ? Math.asin(v) * RAD_TO_DEG : NaN; }
+        : (x) => { const v = a(x); return v >= -1 && v <= 1 ? Math.asin(v) : NaN; };
+    case 'acos':
+    case 'arccos':
+      state.pureNotes = false;
+      return deg
+        ? (x) => { const v = a(x); return v >= -1 && v <= 1 ? Math.acos(v) * RAD_TO_DEG : NaN; }
+        : (x) => { const v = a(x); return v >= -1 && v <= 1 ? Math.acos(v) : NaN; };
+    case 'atan':
+    case 'arctan':
+      state.pureNotes = false;
+      return deg ? (x) => Math.atan(a(x)) * RAD_TO_DEG : (x) => Math.atan(a(x));
+    default:
+      return null;
+  }
+}
+
+function compileNum1(n: Node, env: Env, locals: string[], row: number, state: NumState): Num1 | null {
+  const poly = tryPoly1(n, env, locals, state);
+  if (poly) return compilePoly1(poly);
+  switch (n.k) {
+    case 'num': {
+      const v = n.v;
+      return () => v;
+    }
+    case 'id':
+      return compileNum1Id(n.name, env, locals, row, state);
+    case 'un': {
+      const a = compileNum1(n.a, env, locals, row, state);
+      return a ? (x) => -a(x) : null;
+    }
+    case 'abs': {
+      if (isLocal0(n.a, env, locals)) return Math.abs;
+      const a = compileNum1(n.a, env, locals, row, state);
+      return a ? (x) => Math.abs(a(x)) : null;
+    }
+    case 'post': {
+      if (n.op === '%') {
+        const a = compileNum1(n.a, env, locals, row, state);
+        return a ? (x) => a(x) / 100 : null;
+      }
+      if (n.op === '°') {
+        const a = compileNum1(n.a, env, locals, row, state);
+        return a ? (env.settings.deg ? a : (x) => a(x) * DEG_TO_RAD) : null;
+      }
+      return null;
+    }
+    case 'call': {
+      if (n.dot || n.base) return null;
+      const { name } = n;
+      const use = resolveCall(name, n.args.length, env, locals);
+      if (use.k === 'value' || use.k === 'letters') {
+        if (n.args.length !== 1) return null;
+        const a = compileNum1Id(name, env, locals, row, state);
+        const b = compileNum1(n.args[0], env, locals, row, state);
+        return a && b ? (x) => a(x) * b(x) : null;
+      }
+      if (use.k === 'user') {
+        const { def } = use;
+        if (n.args.length !== def.params.length || (def.params.length !== 1 && def.params.length !== 2)) return null;
+        if (state.inlining.has(name) || state.depth >= 16) return null;
+        const compiledArgs: Num1[] = [];
+        for (const arg of n.args) {
+          const ca = compileNum1(arg, env, locals, row, state);
+          if (!ca) return null;
+          compiledArgs.push(ca);
+        }
+        state.inlining.add(name);
+        state.depth++;
+        let result: Num1 | null = null;
+        if (def.params.length === 1) {
+          const body = compileNum1(def.body, env, def.params, NO_ROW, state);
+          if (body) {
+            const a0 = compiledArgs[0];
+            result = isLocal0(n.args[0], env, locals) ? body : (x) => body(a0(x));
+          }
+        } else {
+          const body = compileNum2(def.body, env, def.params, NO_ROW, state);
+          if (body) {
+            const [a0, a1] = compiledArgs;
+            result = (x) => body(a0(x), a1(x));
+          }
+        }
+        state.depth--;
+        state.inlining.delete(name);
+        return result;
+      }
+      if (use.k === 'builtin' && !use.b.lazy) {
+        if (n.args.length === 1) return compileNum1Builtin1(name, n.args[0], env, locals, row, state);
+        if (n.args.length === 2) {
+          const lower = name.toLowerCase();
+          if (lower === 'min' || lower === 'max' || lower === 'hypot' || lower === 'pow') {
+            const a0 = compileNum1(n.args[0], env, locals, row, state);
+            const a1 = compileNum1(n.args[1], env, locals, row, state);
+            if (!a0 || !a1) return null;
+            if (lower === 'min') return (x) => Math.min(a0(x), a1(x));
+            if (lower === 'max') return (x) => Math.max(a0(x), a1(x));
+            if (lower === 'hypot') return (x) => Math.hypot(a0(x), a1(x));
+            return (x) => {
+              const base = a0(x), exp = a1(x);
+              if (base === 0 && exp < 0) return NaN;
+              const r = Math.pow(base, exp);
+              return r !== r && base < 0 ? NaN : r;
+            };
+          }
+        }
+      }
+      return null;
+    }
+    case 'bin': {
+      if (n.op === '^') {
+        const re = rewritePower(n.a, n.b, env, locals);
+        if (re) return compileNum1(re, env, locals, row, state);
+        if (isConstantE(n.a, env, locals)) {
+          if (isLocal0(n.b, env, locals)) return Math.exp;
+          const b = compileNum1(n.b, env, locals, row, state);
+          return b ? (x) => Math.exp(b(x)) : null;
+        }
+        const a = compileNum1(n.a, env, locals, row, state);
+        if (!a) return null;
+        const exp = literalNum(n.b);
+        if (exp !== null) {
+          if (exp === 0) return (x) => { const v = a(x); return v === v ? 1 : NaN; };
+          if (exp === 1) return a;
+          if (exp === 2) return (x) => { const v = a(x); return v * v; };
+          if (exp === 3) return (x) => { const v = a(x); return v * v * v; };
+          if (exp === 4) return (x) => { const v = a(x), v2 = v * v; return v2 * v2; };
+          if (exp === 5) return (x) => { const v = a(x), v2 = v * v; return v2 * v2 * v; };
+          if (exp === -1) return (x) => { const v = a(x); return v === 0 ? NaN : 1 / v; };
+          if (exp === -2) return (x) => { const v = a(x); return v === 0 ? NaN : 1 / (v * v); };
+          if (exp === 0.5) return (x) => { const v = a(x); return v < 0 ? NaN : Math.sqrt(v); };
+          if (Number.isInteger(exp)) {
+            return exp < 0
+              ? (x) => { const v = a(x); return v === 0 ? NaN : Math.pow(v, exp); }
+              : (x) => Math.pow(a(x), exp);
+          }
+          const odd = oddRootOf(exp) !== null;
+          return odd
+            ? (x) => { const v = a(x); return v === 0 && exp < 0 ? NaN : v < 0 ? -Math.pow(-v, exp) : Math.pow(v, exp); }
+            : (x) => { const v = a(x); return v < 0 || (v === 0 && exp < 0) ? NaN : Math.pow(v, exp); };
+        }
+        const b = compileNum1(n.b, env, locals, row, state);
+        if (!b) return null;
+        return (x) => {
+          const base = a(x), e = b(x);
+          if (base === 0 && e < 0) return NaN;
+          if (base < 0 && !Number.isInteger(e)) return oddRootOf(e) !== null ? -Math.pow(-base, e) : NaN;
+          return Math.pow(base, e);
+        };
+      }
+      if ((n.op === '+' || n.op === '-') && percentOperand(n.b, env.settings)) return null;
+      if (n.op === '/') {
+        const pA = tryPoly1(n.a, env, locals, state);
+        const pB = pA ? tryPoly1(n.b, env, locals, state) : null;
+        if (pA && pB) return compileRat1(pA, pB);
+      }
+      const cA = literalNum(n.a), cB = literalNum(n.b);
+      if (cA !== null && cB === null) {
+        const b = compileNum1(n.b, env, locals, row, state);
+        if (!b) return null;
+        switch (n.op) {
+          case '+': return (x) => cA + b(x);
+          case '-': return (x) => cA - b(x);
+          case '*': return (x) => cA * b(x);
+          case '/': return (x) => { const d = b(x); return d === 0 ? NaN : cA / d; };
+          default: return null;
+        }
+      }
+      if (cB !== null && cA === null) {
+        const a = compileNum1(n.a, env, locals, row, state);
+        if (!a) return null;
+        switch (n.op) {
+          case '+': return (x) => a(x) + cB;
+          case '-': return (x) => a(x) - cB;
+          case '*': return (x) => a(x) * cB;
+          case '/': return cB === 0 ? () => NaN : (x) => a(x) / cB;
+          default: return null;
+        }
+      }
+      const a = compileNum1(n.a, env, locals, row, state);
+      const b = compileNum1(n.b, env, locals, row, state);
+      if (!a || !b) return null;
+      switch (n.op) {
+        case '+': return (x) => a(x) + b(x);
+        case '-': return (x) => a(x) - b(x);
+        case '*': return (x) => a(x) * b(x);
+        case '/': return (x) => { const d = b(x); return d === 0 ? NaN : a(x) / d; };
+        default: return null;
+      }
+    }
+    case 'rel': {
+      if (n.ops.includes('~')) return null;
+      const items: Num1[] = [];
+      for (const it of n.items) {
+        const c = compileNum1(it, env, locals, row, state);
+        if (!c) return null;
+        items.push(c);
+      }
+      const ops = n.ops;
+      return (x) => {
+        let left = items[0](x);
+        if (left !== left) return NaN;
+        for (let k = 0; k < ops.length; k++) {
+          const right = items[k + 1](x);
+          if (right !== right) return NaN;
+          let ok = false;
+          switch (ops[k]) {
+            case '<': ok = left < right; break;
+            case '>': ok = left > right; break;
+            case '<=': ok = left <= right; break;
+            case '>=': ok = left >= right; break;
+            case '=': ok = left === right || (Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= 1e-12 * Math.max(1, Math.abs(left), Math.abs(right))); break;
+            case '!=': ok = !(left === right || (Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= 1e-12 * Math.max(1, Math.abs(left), Math.abs(right)))); break;
+          }
+          if (!ok) return 0;
+          left = right;
+        }
+        return 1;
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+function compileNum2Id(name: string, env: Env, locals: string[], row: number, state: NumState): Num2 | null {
+  const use = resolveId(name, env, locals);
+  switch (use.k) {
+    case 'local': {
+      if (use.index === 0) return (x) => x;
+      if (use.index === 1) return (_x, y) => y;
+      return null;
+    }
+    case 'var': {
+      let resolved = false;
+      let val = NaN;
+      return () => {
+        if (!resolved) {
+          try {
+            const v = env.getVar(name);
+            val = typeof v === 'number' ? v : NaN;
+            resolved = true;
+          } catch (e) {
+            if (e instanceof BudgetError || e instanceof FunctionCallError) throw e;
+            val = NaN;
+            resolved = true;
+          }
+        }
+        return val;
+      };
+    }
+    case 'constant': {
+      const v = CONSTANTS[use.name ?? name];
+      return typeof v === 'number' ? () => v : null;
+    }
+    case 'letters': {
+      const fns: Num2[] = [];
+      for (const p of use.parts) {
+        const f = compileNum2Id(p, env, locals, row, state);
+        if (!f) return null;
+        fns.push(f);
+      }
+      if (fns.length === 2) {
+        const [f0, f1] = fns;
+        return (x, y) => f0(x, y) * f1(x, y);
+      }
+      return (x, y) => {
+        let acc = fns[0](x, y);
+        for (let k = 1; k < fns.length; k++) acc *= fns[k](x, y);
+        return acc;
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+function compileNum2Builtin1(name: string, a: Num2, env: Env, state: NumState): Num2 | null {
+  const lower = name.toLowerCase();
+  const deg = env.settings.deg;
+  switch (lower) {
+    case 'abs': return (x, y) => Math.abs(a(x, y));
+    case 'sqrt': return (x, y) => { const v = a(x, y); return v < 0 ? NaN : Math.sqrt(v); };
+    case 'cbrt':
+    case 'cuberoot': return (x, y) => Math.cbrt(a(x, y));
+    case 'exp': return (x, y) => Math.exp(a(x, y));
+    case 'ln': return (x, y) => { const v = a(x, y); return v <= 0 ? NaN : Math.log(v); };
+    case 'floor': return (x, y) => Math.floor(a(x, y));
+    case 'ceil':
+    case 'ceiling': return (x, y) => Math.ceil(a(x, y));
+    case 'sign':
+    case 'sgn': return (x, y) => Math.sign(a(x, y));
+    case 'sqr': return (x, y) => { const v = a(x, y); return v * v; };
+    case 'ipart':
+    case 'trunc': return (x, y) => Math.trunc(a(x, y));
+    case 'sinh': return (x, y) => Math.sinh(a(x, y));
+    case 'cosh': return (x, y) => Math.cosh(a(x, y));
+    case 'tanh': return (x, y) => Math.tanh(a(x, y));
+    case 'sin':
+      state.pureNotes = false;
+      return deg ? (x, y) => snapTrigNum(Math.sin((a(x, y) % 360) * DEG_TO_RAD)) : (x, y) => snapTrigNum(Math.sin(a(x, y)));
+    case 'cos':
+      state.pureNotes = false;
+      return deg ? (x, y) => snapTrigNum(Math.cos((a(x, y) % 360) * DEG_TO_RAD)) : (x, y) => snapTrigNum(Math.cos(a(x, y)));
+    case 'tan':
+      state.pureNotes = false;
+      return deg
+        ? (x, y) => { const r = (a(x, y) % 360) * DEG_TO_RAD; const c = Math.cos(r); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(Math.sin(r) / c); }
+        : (x, y) => { const r = a(x, y); const c = Math.cos(r); return snapTrigNum(c) === 0 ? NaN : snapTrigNum(Math.sin(r) / c); };
+    default:
+      return null;
+  }
+}
+
+function compileNum2(n: Node, env: Env, locals: string[], row: number, state: NumState): Num2 | null {
+  switch (n.k) {
+    case 'num': {
+      const v = n.v;
+      return () => v;
+    }
+    case 'id':
+      return compileNum2Id(n.name, env, locals, row, state);
+    case 'un': {
+      const a = compileNum2(n.a, env, locals, row, state);
+      return a ? (x, y) => -a(x, y) : null;
+    }
+    case 'abs': {
+      const a = compileNum2(n.a, env, locals, row, state);
+      return a ? (x, y) => Math.abs(a(x, y)) : null;
+    }
+    case 'call': {
+      if (n.dot || n.base) return null;
+      const { name } = n;
+      const use = resolveCall(name, n.args.length, env, locals);
+      if (use.k === 'value' || use.k === 'letters') {
+        if (n.args.length !== 1) return null;
+        const a = compileNum2Id(name, env, locals, row, state);
+        const b = compileNum2(n.args[0], env, locals, row, state);
+        return a && b ? (x, y) => a(x, y) * b(x, y) : null;
+      }
+      if (use.k === 'user') {
+        const { def } = use;
+        if (n.args.length !== def.params.length || (def.params.length !== 1 && def.params.length !== 2)) return null;
+        if (state.inlining.has(name) || state.depth >= 16) return null;
+        const compiledArgs: Num2[] = [];
+        for (const arg of n.args) {
+          const ca = compileNum2(arg, env, locals, row, state);
+          if (!ca) return null;
+          compiledArgs.push(ca);
+        }
+        state.inlining.add(name);
+        state.depth++;
+        let result: Num2 | null = null;
+        if (def.params.length === 1) {
+          const body = compileNum1(def.body, env, def.params, NO_ROW, state);
+          if (body) {
+            const a0 = compiledArgs[0];
+            result = (x, y) => body(a0(x, y));
+          }
+        } else {
+          const body = compileNum2(def.body, env, def.params, NO_ROW, state);
+          if (body) {
+            const [a0, a1] = compiledArgs;
+            result = (x, y) => body(a0(x, y), a1(x, y));
+          }
+        }
+        state.depth--;
+        state.inlining.delete(name);
+        return result;
+      }
+      if (use.k === 'builtin' && !use.b.lazy && n.args.length === 1) {
+        const a0 = compileNum2(n.args[0], env, locals, row, state);
+        return a0 ? compileNum2Builtin1(name, a0, env, state) : null;
+      }
+      return null;
+    }
+    case 'bin': {
+      if (n.op === '^') {
+        const re = rewritePower(n.a, n.b, env, locals);
+        if (re) return compileNum2(re, env, locals, row, state);
+        if (isConstantE(n.a, env, locals)) {
+          const b = compileNum2(n.b, env, locals, row, state);
+          return b ? (x, y) => Math.exp(b(x, y)) : null;
+        }
+        const a = compileNum2(n.a, env, locals, row, state);
+        if (!a) return null;
+        const exp = literalNum(n.b);
+        if (exp !== null) {
+          if (exp === 0) return (x, y) => { const v = a(x, y); return v === v ? 1 : NaN; };
+          if (exp === 1) return a;
+          if (exp === 2) return (x, y) => { const v = a(x, y); return v * v; };
+          if (exp === 3) return (x, y) => { const v = a(x, y); return v * v * v; };
+          if (exp === 4) return (x, y) => { const v = a(x, y), v2 = v * v; return v2 * v2; };
+          if (exp === 0.5) return (x, y) => { const v = a(x, y); return v < 0 ? NaN : Math.sqrt(v); };
+          if (Number.isInteger(exp)) {
+            return exp < 0
+              ? (x, y) => { const v = a(x, y); return v === 0 ? NaN : Math.pow(v, exp); }
+              : (x, y) => Math.pow(a(x, y), exp);
+          }
+        }
+        const b = compileNum2(n.b, env, locals, row, state);
+        if (!b) return null;
+        return (x, y) => {
+          const base = a(x, y), e = b(x, y);
+          if (base === 0 && e < 0) return NaN;
+          if (base < 0 && !Number.isInteger(e)) return oddRootOf(e) !== null ? -Math.pow(-base, e) : NaN;
+          return Math.pow(base, e);
+        };
+      }
+      if ((n.op === '+' || n.op === '-') && percentOperand(n.b, env.settings)) return null;
+      const cA = literalNum(n.a), cB = literalNum(n.b);
+      if (cA !== null && cB === null) {
+        const b = compileNum2(n.b, env, locals, row, state);
+        if (!b) return null;
+        switch (n.op) {
+          case '+': return (x, y) => cA + b(x, y);
+          case '-': return (x, y) => cA - b(x, y);
+          case '*': return (x, y) => cA * b(x, y);
+          case '/': return (x, y) => { const d = b(x, y); return d === 0 ? NaN : cA / d; };
+          default: return null;
+        }
+      }
+      if (cB !== null && cA === null) {
+        const a = compileNum2(n.a, env, locals, row, state);
+        if (!a) return null;
+        switch (n.op) {
+          case '+': return (x, y) => a(x, y) + cB;
+          case '-': return (x, y) => a(x, y) - cB;
+          case '*': return (x, y) => a(x, y) * cB;
+          case '/': return cB === 0 ? () => NaN : (x, y) => a(x, y) / cB;
+          default: return null;
+        }
+      }
+      const a = compileNum2(n.a, env, locals, row, state);
+      const b = compileNum2(n.b, env, locals, row, state);
+      if (!a || !b) return null;
+      switch (n.op) {
+        case '+': return (x, y) => a(x, y) + b(x, y);
+        case '-': return (x, y) => a(x, y) - b(x, y);
+        case '*': return (x, y) => a(x, y) * b(x, y);
+        case '/': return (x, y) => { const d = b(x, y); return d === 0 ? NaN : a(x, y) / d; };
+        default: return null;
+      }
+    }
+    case 'rel': {
+      if (n.ops.includes('~')) return null;
+      const items: Num2[] = [];
+      for (const it of n.items) {
+        const c = compileNum2(it, env, locals, row, state);
+        if (!c) return null;
+        items.push(c);
+      }
+      const ops = n.ops;
+      return (x, y) => {
+        let left = items[0](x, y);
+        if (left !== left) return NaN;
+        for (let k = 0; k < ops.length; k++) {
+          const right = items[k + 1](x, y);
+          if (right !== right) return NaN;
+          let ok = false;
+          switch (ops[k]) {
+            case '<': ok = left < right; break;
+            case '>': ok = left > right; break;
+            case '<=': ok = left <= right; break;
+            case '>=': ok = left >= right; break;
+            case '=': ok = left === right || (Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= 1e-12 * Math.max(1, Math.abs(left), Math.abs(right))); break;
+            case '!=': ok = !(left === right || (Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= 1e-12 * Math.max(1, Math.abs(left), Math.abs(right)))); break;
+          }
+          if (!ok) return 0;
+          left = right;
+        }
+        return 1;
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+function compileGeneric(n: Node, env: Env, locals: string[], row: number): Fn {
   switch (n.k) {
     case 'num': {
       const v = n.v;

@@ -18,10 +18,11 @@ function erfSeries(x: number): number {
   return (2 / SQRT_PI) * Math.exp(-x * x) * sum;
 }
 
-/** Denominator of the continued fraction for erfc(x), for x ≥ 3. */
+/** Denominator of the continued fraction for erfc(x), for x ≥ 3. Depth adapts to x while keeping full float64 precision. */
 function erfcDenominator(x: number): number {
+  const depth = x >= 100 ? 6 : x >= 30 ? 9 : x >= 15 ? 14 : x >= 8 ? 22 : x >= 5 ? 36 : x >= 4 ? 52 : 90;
   let f = x;
-  for (let n = 90; n >= 1; n--) f = x + n / 2 / f;
+  for (let n = depth; n >= 1; n--) f = x + n / 2 / f;
   return SQRT_PI * f;
 }
 
@@ -31,6 +32,7 @@ export function erfc(x: number): number {
   if (x === -Infinity) return 2;
   if (x < 0) return 2 - erfc(-x);
   if (x < 3) return 1 - erfSeries(x);
+  if (x > 27.3) return 0;
   return Math.exp(-x * x) / erfcDenominator(x);
 }
 
@@ -347,27 +349,33 @@ export function binomRange(n: number, p: number, a: number, b: number): number {
   const hi = Math.min(n, Math.floor(b));
   if (!(lo <= hi)) return 0;
   if (lo === 0 && hi === n) return 1;
-  // Terms shrink on both sides of the mode, so the sum starts at the point of [lo, hi] nearest it and walks outward
-  // until a term no longer changes it: about 9σ each way, not every k up to n (which hung for n = 1e15).
-  const sd = Math.sqrt(n * p * (1 - p));
-  if (Math.min(hi - lo, 20 * sd + 100) > 1e7) {
-    fail(`Summing this binomial takes more than 10 million terms. For n this large use normalcdf with μ = np and σ = √(np(1 − p))`);
+  if (p === 0) return lo === 0 ? 1 : 0;
+  if (p === 1) return hi === n ? 1 : 0;
+  if (lo === hi) return binomPdf(n, p, lo);
+  // P(X ≤ k) = I_{1−p}(n − k, k + 1) and P(X ≥ k) = I_p(k, n − k + 1), evaluated in O(1) via betaRegPair.
+  // For narrow interior intervals, direct pmf summation avoids subtraction cancellation near the mode.
+  const q = 1 - p;
+  if (lo === 0) return betaRegPair(hi + 1, n - hi, p, q)[1];
+  if (hi === n) return betaRegPair(lo, n - lo + 1, p, q)[0];
+  if (hi - lo <= 32) {
+    const start = Math.min(hi, Math.max(lo, Math.floor((n + 1) * p)));
+    let s = binomPdf(n, p, start);
+    for (let k = start + 1; k <= hi; k++) {
+      const t = binomPdf(n, p, k);
+      s += t;
+      if (t <= s * 1e-17) break;
+    }
+    for (let k = start - 1; k >= lo; k--) {
+      const t = binomPdf(n, p, k);
+      s += t;
+      if (t <= s * 1e-17) break;
+    }
+    return Math.min(1, s);
   }
-  const start = Math.min(hi, Math.max(lo, Math.floor((n + 1) * p)));
-  let s = binomPdf(n, p, start);
-  for (let k = start + 1; k <= hi; k++) {
-    chargeWork(256);
-    const t = binomPdf(n, p, k);
-    s += t;
-    if (t <= s * 1e-17) break;
-  }
-  for (let k = start - 1; k >= lo; k--) {
-    chargeWork(256);
-    const t = binomPdf(n, p, k);
-    s += t;
-    if (t <= s * 1e-17) break;
-  }
-  return Math.min(1, s);
+  const [geLo, ltLo] = betaRegPair(lo, n - lo + 1, p, q);
+  const [gtHi, leHi] = betaRegPair(hi + 1, n - hi, p, q);
+  const prob = ltLo > 0.5 ? geLo - gtHi : leHi - ltLo;
+  return prob <= 0 ? 0 : Math.min(1, prob);
 }
 
 /**
@@ -382,11 +390,54 @@ export function binomQuantile(n: number, p: number, q: number): number {
   if (p === 1 || q === 1) return n;
   const upper = q > 0.5;
   const target = upper ? (1 - q) * (1 + 1e-13) : q * (1 - 1e-13);
+  const ok = (k: number): boolean => {
+    const [gt, le] = betaRegPair(k + 1, n - k, p, 1 - p);
+    return upper ? gt <= target : le >= target;
+  };
   let lo = 0, hi = n;
+  const mu = n * p;
+  const variance = mu * (1 - p);
+  if (n > 64 && variance >= 1) {
+    // 3-term Cornish-Fisher estimate, then verify and bracket tightly around it.
+    const sd = Math.sqrt(variance);
+    const z = invNormStd(q);
+    if (Number.isFinite(z)) {
+      const g1 = (1 - 2 * p) / sd;
+      const g2 = (1 - 6 * p * (1 - p)) / variance;
+      const z2 = z * z;
+      const cf = z + (g1 * (z2 - 1)) / 6 + (g2 * z * (z2 - 3)) / 24 - (g1 * g1 * z * (2 * z2 - 5)) / 36;
+      const k0 = Math.min(n, Math.max(0, Math.round(mu + sd * cf)));
+      if (ok(k0)) {
+        hi = k0;
+        let step = 1;
+        while (hi > 0) {
+          const probe = Math.max(0, hi - step);
+          if (ok(probe)) {
+            hi = probe;
+            step *= 2;
+          } else {
+            lo = probe + 1;
+            break;
+          }
+        }
+      } else {
+        lo = k0 + 1;
+        let step = 1;
+        while (lo < n) {
+          const probe = Math.min(n, lo + step - 1);
+          if (ok(probe)) {
+            hi = probe;
+            break;
+          }
+          lo = probe + 1;
+          step *= 2;
+        }
+      }
+    }
+  }
   while (lo < hi) {
     const mid = lo + Math.floor((hi - lo) / 2);
-    const [gt, le] = betaRegPair(mid + 1, n - mid, p, 1 - p);
-    if (upper ? gt <= target : le >= target) hi = mid;
+    if (ok(mid)) hi = mid;
     else lo = mid + 1;
   }
   return lo;
@@ -430,8 +481,38 @@ export function gamma(x: number): number {
   return Math.sqrt(2 * Math.PI) * half * (half * Math.exp(-t)) * lanczosSum(z);
 }
 
+/** u − ln(1 + u) without cancellation when |u| is small. */
+function uMinusLog1p(u: number): number {
+  if (Math.abs(u) >= 0.01) return u - Math.log1p(u);
+  let sum = 0, term = u * u;
+  for (let k = 2; k <= 12; k++) {
+    sum += term / k;
+    term *= -u;
+    if (Math.abs(term) <= Number.EPSILON * Math.abs(sum)) break;
+  }
+  return sum;
+}
+
 export function betaFn(a: number, b: number): number {
   if (a + b < 171 && a > 0 && b > 0) return (gamma(a) * gamma(b)) / gamma(a + b);
+  if (a > 0 && b > 0) {
+    const hi = Math.max(a, b), lo = Math.min(a, b);
+    if (hi >= 10) {
+      if (lo >= 10) {
+        const s = hi + lo;
+        const lnB = 0.5 * LN_2PI
+          + (hi - 0.5) * Math.log(hi / s)
+          + (lo - 0.5) * Math.log(lo / s)
+          - 0.5 * Math.log(s)
+          + stirlerr(hi) + stirlerr(lo) - stirlerr(s);
+        return Math.exp(lnB);
+      }
+      // ln(Γ(hi)/Γ(hi+lo)) = hi*(u - ln(1+u)) + 0.5*ln(1+u) - lo*ln(hi+lo) + stirlerr(hi) - stirlerr(hi+lo), u = lo/hi.
+      const u = lo / hi;
+      const lnRatio = hi * uMinusLog1p(u) + 0.5 * Math.log1p(u) - lo * Math.log(hi + lo) + stirlerr(hi) - stirlerr(hi + lo);
+      return Math.exp(lgamma(lo) + lnRatio);
+    }
+  }
   return Math.exp(lgamma(a) + lgamma(b) - lgamma(a + b));
 }
 
@@ -456,6 +537,7 @@ function tailIntegral(lnf: (s: number) => number, sd: number, span: number): num
   const f = (s: number) => Math.exp(lnf(s));
   let sum = 0, s = 0;
   for (let k = 0; k < 200 && s < span; k++) {
+    chargeWork(32768);
     const here = lnf(s);
     if (here < -750) break; // Below the smallest double.
     const drop = here - lnf(Math.min(s + sd, span));
@@ -519,10 +601,88 @@ function gammaFraction(a: number, x: number): number {
   return gammaFront(a, x) * h;
 }
 
+// Power series coefficients of Temme's c_0..c_3(eta) around eta = 0 (DLMF 8.12.18).
+const TEMME_C0 = [
+  -0.3333333333333333, 0.08333333333333333, -0.014814814814814815, 0.0011574074074074073,
+  0.0003527336860670194, -0.0001787551440329218, 0.00003919263178522438, -0.000002185448510679992,
+  -0.00000185406221071516, 8.296711340953087e-7, -1.7665952736826078e-7, 6.707853543401498e-9,
+];
+const TEMME_C1 = [
+  -0.001851851851851852, -0.003472222222222222, 0.0026455026455026454, -0.0009902263374485596,
+  0.00020576131687242798, -4.018775720164609e-7, -0.000018098550334489977, 0.00000764916091608111,
+  -0.0000016120900894563446, 4.647127802807434e-9, 1.378633446915721e-7, -5.752545603517705e-8,
+];
+const TEMME_C2 = [
+  0.004133597883597883, -0.0026813271604938273, 0.0007716049382716049, 0.0000020093878600823047,
+  -0.0001073665322636516, 0.000052923448829120125, -0.000012760635188618728, 3.423578734096138e-8,
+  0.0000013721957309062934, -6.298992138380055e-7, 1.4280614206064242e-7, -2.0477098421990866e-10,
+];
+const TEMME_C3 = [
+  0.0006494341563786008, 0.00022947209362139917, -0.0004691894943952557, 0.00026772063206283885,
+  -0.00007561801671883977, -2.396505113867297e-7, 0.000011082654115347302, -0.0000056749528269915965,
+  0.0000014230900732435883, -2.7861080291528143e-11, -1.6958404091930278e-7, 8.099464905388083e-8,
+];
+
+function evalHorner(c: readonly number[], x: number): number {
+  let s = c[c.length - 1];
+  for (let i = c.length - 2; i >= 0; i--) s = s * x + c[i];
+  return s;
+}
+
+/**
+ * Temme uniform asymptotic expansion for [P(a, x), Q(a, x)] when a >= 1000.
+ * Returns null in the tiny subnormal boundary where exp(-a*w) underflows, so the caller falls back.
+ */
+function gammaTemme(a: number, x: number): [number, number] | null {
+  const mu = (x - a) / a;
+  let w: number;
+  if (Math.abs(mu) < 0.1) {
+    // mu - ln(1 + mu) = mu^2 * (1/2 - mu/3 + mu^2/4 - ...) without cancellation.
+    let s = 0, p = 1;
+    for (let k = 2; k <= 18; k++) {
+      s += p / k;
+      p *= -mu;
+    }
+    w = mu * mu * s;
+  } else {
+    w = mu - Math.log1p(mu);
+  }
+  const aw = a * w;
+  if (aw > 750) return x >= a ? [1, 0] : [0, 1];
+  if (aw >= 700) return null;
+  const eta = (mu < 0 ? -1 : 1) * Math.sqrt(2 * w);
+  let c0: number, c1: number, c2: number, c3: number;
+  if (Math.abs(eta) < 0.25) {
+    c0 = evalHorner(TEMME_C0, eta);
+    c1 = evalHorner(TEMME_C1, eta);
+    c2 = evalHorner(TEMME_C2, eta);
+    c3 = evalHorner(TEMME_C3, eta);
+  } else {
+    const m1 = 1 / mu, m2 = m1 * m1, m3 = m2 * m1, m4 = m2 * m2, m5 = m4 * m1;
+    const e1 = 1 / eta, e2 = e1 * e1, e3 = e2 * e1, e5 = e3 * e2;
+    c0 = m1 - e1;
+    c1 = e3 - m3 - m2 - m1 / 12;
+    c2 = -3 * e5 + 3 * m5 + 5 * m4 + (25 / 12) * m3 + m2 / 12 + m1 / 288;
+    c3 = 15 * e5 * e2 - 15 * m5 * m2 - 35 * m5 * m1 - (105 / 4) * m5 - (77 / 12) * m4 - (49 / 288) * m3 - m2 / 288 + (139 / 51840) * m1;
+  }
+  const R = (Math.exp(-aw) / Math.sqrt(2 * Math.PI * a)) * (c0 + (c1 + (c2 + c3 / a) / a) / a);
+  const z = eta * Math.sqrt(a / 2);
+  if (x >= a) {
+    const Q = Math.max(0, Math.min(1, 0.5 * erfc(z) + R));
+    return [1 - Q, Q];
+  }
+  const P = Math.max(0, Math.min(1, 0.5 * erfc(-z) - R));
+  return [P, 1 - P];
+}
+
 /** Regularized lower incomplete gamma P(a, x) = γ(a, x)/Γ(a). */
 function gammaP(a: number, x: number): number {
   if (x <= 0) return 0;
   if (x === Infinity) return 1;
+  if (a >= 1000) {
+    const r = gammaTemme(a, x);
+    if (r) return r[0];
+  }
   if (a > GAMMA_SERIES_MAX) return gammaLarge(a, x)[0];
   return x < a + 1 ? gammaSeries(a, x) : 1 - gammaFraction(a, x);
 }
@@ -531,6 +691,10 @@ function gammaP(a: number, x: number): number {
 function gammaQ(a: number, x: number): number {
   if (x <= 0) return 1;
   if (x === Infinity) return 0;
+  if (a >= 1000) {
+    const r = gammaTemme(a, x);
+    if (r) return r[1];
+  }
   if (a > GAMMA_SERIES_MAX) return gammaLarge(a, x)[1];
   return x < a + 1 ? 1 - gammaSeries(a, x) : gammaFraction(a, x);
 }
@@ -651,6 +815,20 @@ function tUpper(t: number, nu: number): number {
     return t > 0 ? tail : 1 - tail;
   }
   const t2 = t * t;
+  // Hill Algorithm 395 asymptotic for large df: accurate to <= 1.2e-15 abs and <= 1e-13 rel when t^2 <= min(400, 0.1*nu).
+  // Beyond |t| > 20 (tails below 1e-88), squaring z/sqrt(2) inside erfc amplifies rounding by t^2, so keep betaRegPair.
+  if (nu >= 100 && t2 <= 400 && t2 <= 0.1 * nu) {
+    const a = nu - 0.5;
+    const b = 48 * a * a;
+    const u = t2 / nu;
+    // Factor |t| out of sqrt(a * ln(1 + t^2/nu)) so huge nu (e.g. 1e20) avoids ULP amplification in far tails.
+    const logRatio = u < 1e-4 ? 1 - u * (0.5 - u * (1 / 3 - u * 0.25)) : Math.log1p(u) / u;
+    const y = a * u * logRatio;
+    const sqrtY = Math.abs(t) * Math.sqrt((1 - 0.5 / nu) * logRatio);
+    const z = (((((-0.4 * y - 3.3) * y - 24) * y - 85.5) / (0.8 * y * y + 100 + b) + y + 3) / b + 1) * sqrtY;
+    const tail = 0.5 * erfc(z / SQRT2);
+    return t >= 0 ? tail : 1 - tail;
+  }
   const [I] = betaRegPair(nu / 2, 0.5, nu / (nu + t2), t2 / (nu + t2));
   return t >= 0 ? 0.5 * I : 1 - 0.5 * I;
 }
@@ -677,7 +855,7 @@ export function tBetween(a: number, b: number, nu: number): number {
   return 1 - tUpper(-a, nu) - tUpper(b, nu);
 }
 
-/** t with P(T ≤ t) = p. Bracketed Newton on the smaller tail. */
+/** t with P(T ≤ t) = p. 4-term Cornish-Fisher initial guess + safeguarded Newton on the smaller tail. */
 export function invT(p: number, nu: number): number {
   if (!(p >= 0 && p <= 1)) fail(`invT needs an area between 0 and 1, got ${p}`);
   if (p === 0) return -Infinity;
@@ -685,18 +863,54 @@ export function invT(p: number, nu: number): number {
   if (p === 0.5) return 0;
   if (nu === Infinity) return invNormStd(p);
   const q = p < 0.5 ? p : 1 - p;
-  let lo = 0, hi = 1;
-  while (tUpper(hi, nu) > q && hi < 1e300) {
-    lo = hi;
-    hi *= 2;
+  if (nu === 1) {
+    const t = 1 / Math.tan(Math.PI * q);
+    return p < 0.5 ? -t : t;
   }
-  let t = invNormStd(1 - q);
-  if (!(t > lo && t < hi)) t = (lo + hi) / 2;
+  if (nu === 2) {
+    const t = (1 - 2 * q) / Math.sqrt(2 * q * (1 - q));
+    return p < 0.5 ? -t : t;
+  }
+  const z = invNormStd(1 - q);
+  let t = z;
+  if (nu >= 4 && Number.isFinite(z)) {
+    const z2 = z * z;
+    const z3 = z2 * z;
+    const z5 = z3 * z2;
+    const z7 = z5 * z2;
+    const z9 = z7 * z2;
+    const g1 = (z3 + z) / 4;
+    const g2 = (5 * z5 + 16 * z3 + 3 * z) / 96;
+    const g3 = (3 * z7 + 19 * z5 + 17 * z3 - 15 * z) / 384;
+    const g4 = (79 * z9 + 776 * z7 + 1482 * z5 - 1920 * z3 - 945 * z) / 92160;
+    const invNu = 1 / nu;
+    const cf = z + invNu * (g1 + invNu * (g2 + invNu * (g3 + invNu * g4)));
+    if (cf > 0 && Number.isFinite(cf)) t = cf;
+  }
+  let lo = 0, hi = Infinity;
   for (let k = 0; k < 200; k++) {
     const f = tUpper(t, nu) - q;
+    if (f === 0) break;
     if (f > 0) lo = t; else hi = t;
-    let next = t + f / tPdf(t, nu);
-    if (!(next > lo && next < hi)) next = (lo + hi) / 2;
+    const pdf = tPdf(t, nu);
+    const step = pdf > 0 ? f / pdf : NaN;
+    if (Number.isFinite(step) && Math.abs(step) <= 1e-15 * Math.abs(t)) {
+      t += step;
+      break;
+    }
+    let next = t + step;
+    if (!(next > lo && next < hi)) {
+      if (!Number.isFinite(hi)) {
+        // Double until we bracket the upper end.
+        let h = Math.max(1, lo * 2);
+        while (tUpper(h, nu) > q && h < 1e300) {
+          lo = h;
+          h *= 2;
+        }
+        hi = h;
+      }
+      next = (lo + hi) / 2;
+    }
     const done = Math.abs(next - t) <= 1e-15 * Math.abs(next);
     t = next;
     if (done) break;
@@ -794,31 +1008,43 @@ export function ridders(F: (x: number) => number, x: number, order: 1 | 2): { va
   return best;
 }
 
+const RIDDERS_NTAB = 12;
+const riddersPool: Float64Array[] = [];
+
 function riddersFrom(F: (x: number) => number, x: number, order: 1 | 2, h: number): { value: number; err: number } {
-  const CON = 1.4, CON2 = CON * CON, NTAB = 12, SAFE = 2;
+  const CON = 1.4, CON2 = CON * CON, SAFE = 2;
   const fx = order === 2 ? F(x) : 0;
   const diff = (step: number) =>
     order === 1 ? (F(x + step) - F(x - step)) / (2 * step) : (F(x + step) - 2 * fx + F(x - step)) / (step * step);
-  const a: number[][] = Array.from({ length: NTAB }, () => new Array<number>(NTAB).fill(0));
-  a[0][0] = diff(h);
-  let err = Infinity;
-  let value = a[0][0];
-  for (let i = 1; i < NTAB; i++) {
-    h /= CON;
-    a[0][i] = diff(h);
-    let fac = CON2;
-    for (let j = 1; j <= i; j++) {
-      a[j][i] = (a[j - 1][i] * fac - a[j - 1][i - 1]) / (fac - 1);
-      fac *= CON2;
-      const e = Math.max(Math.abs(a[j][i] - a[j - 1][i]), Math.abs(a[j][i] - a[j - 1][i - 1]));
-      if (e <= err) {
-        err = e;
-        value = a[j][i];
+  const buf = riddersPool.pop() ?? new Float64Array(2 * RIDDERS_NTAB);
+  try {
+    let prevOff = 0, currOff = RIDDERS_NTAB;
+    buf[prevOff] = diff(h);
+    let err = Infinity;
+    let value = buf[prevOff];
+    for (let i = 1; i < RIDDERS_NTAB; i++) {
+      h /= CON;
+      buf[currOff] = diff(h);
+      let fac = CON2;
+      for (let j = 1; j <= i; j++) {
+        const curPrev = buf[currOff + j - 1];
+        const prevPrev = buf[prevOff + j - 1];
+        const nextVal = (curPrev * fac - prevPrev) / (fac - 1);
+        buf[currOff + j] = nextVal;
+        fac *= CON2;
+        const e = Math.max(Math.abs(nextVal - curPrev), Math.abs(nextVal - prevPrev));
+        if (e <= err) {
+          err = e;
+          value = nextVal;
+        }
       }
+      if (Math.abs(buf[currOff + i] - buf[prevOff + i - 1]) >= SAFE * err) break;
+      const tmp = prevOff; prevOff = currOff; currOff = tmp;
     }
-    if (Math.abs(a[i][i] - a[i - 1][i - 1]) >= SAFE * err) break;
+    return { value, err };
+  } finally {
+    riddersPool.push(buf);
   }
-  return { value, err };
 }
 
 // Gauss–Kronrod 7/15 nodes and weights on [−1, 1].
@@ -826,18 +1052,20 @@ const XGK = [0.991455371120812639, 0.949107912342758525, 0.864864423359769073, 0
 const WGK = [0.022935322010529225, 0.063092092629978553, 0.104790010322250184, 0.140653259715525919, 0.169004726639267903, 0.19035057806478541, 0.204432940075298892, 0.209482141084727828];
 const WG = [0.129484966168869693, 0.279705391489276668, 0.381830050505118945, 0.417959183673469388];
 
-function gk15(F: (x: number) => number, a: number, b: number): { value: number; err: number } {
+function gk15(F: (x: number) => number, a: number, b: number): { value: number; err: number; abs: number } {
   const c = (a + b) / 2, h = (b - a) / 2;
   const fc = F(c);
   let k = fc * WGK[7];
   let g = fc * WG[3];
+  let absK = Math.abs(fc) * WGK[7];
   for (let j = 0; j < 7; j++) {
     const dx = h * XGK[j];
     const f1 = F(c - dx), f2 = F(c + dx);
     k += WGK[j] * (f1 + f2);
+    absK += WGK[j] * (Math.abs(f1) + Math.abs(f2));
     if (j % 2 === 1) g += WG[(j - 1) / 2] * (f1 + f2);
   }
-  return { value: k * h, err: Math.abs((k - g) * h) };
+  return { value: k * h, err: Math.abs((k - g) * h), abs: absK * Math.abs(h) };
 }
 
 const NO_SETTLE = 'The integral did not settle to a value. It may diverge, or the integrand may jump or swing too fast';
@@ -871,13 +1099,15 @@ function adaptive(G: (u: number) => number, at: (u: number) => number, edge: (u:
   let total = parts[0].value, errSum = parts[0].err;
   for (let iter = 0; iter < 600; iter++) {
     total = 0; errSum = 0;
+    let absSum = 0;
     let worst = 0;
     for (let k = 0; k < parts.length; k++) {
       total += parts[k].value;
       errSum += parts[k].err;
+      absSum += parts[k].abs;
       if (parts[k].err > parts[worst].err) worst = k;
     }
-    if (errSum <= Math.max(1e-15, 1e-12 * Math.abs(total))) break;
+    if (errSum <= 1e-12 * Math.max(Math.abs(total), absSum) + 1e-300) break;
     const p = parts[worst];
     const mid = (p.a + p.b) / 2;
     if (mid <= p.a || mid >= p.b) break;
@@ -1017,8 +1247,42 @@ function hornerC(c: number[], z: C2): [C2, C2] {
 }
 
 function derivCoeffs(c: number[]): number[] {
-  const n = c.length - 1;
-  return c.slice(0, -1).map((x, i) => x * (n - i));
+  const m = c.length - 1;
+  if (m <= 0) return [];
+  let maxAbs = 0;
+  for (let i = 0; i < m; i++) {
+    const av = Math.abs(c[i]);
+    if (av > maxAbs) maxAbs = av;
+  }
+  if (maxAbs === 0) return new Array<number>(m).fill(0);
+  // Power-of-two scaling preserves mantissas exactly while keeping every derivative O(1) for any degree.
+  const inScale = 2 ** Math.floor(Math.log2(maxAbs));
+  const out = new Array<number>(m);
+  let outMax = 0;
+  for (let i = 0; i < m; i++) {
+    const v = (c[i] / inScale) * (m - i);
+    out[i] = v;
+    const av = Math.abs(v);
+    if (av > outMax) outMax = av;
+  }
+  if (outMax > 0) {
+    const outScale = 2 ** Math.floor(Math.log2(outMax));
+    if (outScale !== 1 && Number.isFinite(outScale)) {
+      for (let i = 0; i < m; i++) out[i] /= outScale;
+    }
+  }
+  return out;
+}
+
+/** |p(z)| by Horner without allocating intermediate tuples. */
+function polyEvalAbs(c: number[], zr: number, zi: number): number {
+  let pr = c[0], pi = 0;
+  for (let i = 1; i < c.length; i++) {
+    const npr = pr * zr - pi * zi + c[i];
+    pi = pr * zi + pi * zr;
+    pr = npr;
+  }
+  return Math.hypot(pr, pi);
 }
 
 /** Σ|c_i|·r^k: the size of the terms, for judging when p(z) is zero up to rounding. */
@@ -1062,75 +1326,214 @@ export function polyRoots(coeffs: number[]): C2[] {
   const center = -c[1] / n;
   let radius = 0;
   for (let i = 1; i <= n; i++) radius = Math.max(radius, Math.pow(Math.abs(c[i]), 1 / i));
-  const z: C2[] = Array.from({ length: n }, (_, k): C2 => {
+  const zRe = new Float64Array(n);
+  const zIm = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
     const th = (2 * Math.PI * k) / n + 0.4;
-    return [center + radius * Math.cos(th), radius * Math.sin(th)];
-  });
+    zRe[k] = center + radius * Math.cos(th);
+    zIm[k] = radius * Math.sin(th);
+  }
+  const c0 = c[0];
+  const convTol = 4 * Number.EPSILON;
+  const convTol2 = convTol * convTol;
   for (let iter = 0; iter < 1000; iter++) {
     chargeWork(n * n);
-    let moved = 0;
+    let converged = true;
     for (let k = 0; k < n; k++) {
-      const [p, dp] = hornerC(c, z[k]);
-      if (p[0] === 0 && p[1] === 0) continue;
-      const ratio = cdiv(p, dp);
-      let s: C2 = [0, 0];
+      const zr = zRe[k], zi = zIm[k];
+      let pr = c0, pi = 0, dpr = 0, dpi = 0;
+      for (let i = 1; i <= n; i++) {
+        const ndpr = dpr * zr - dpi * zi + pr;
+        dpi = dpr * zi + dpi * zr + pi;
+        dpr = ndpr;
+        const npr = pr * zr - pi * zi + c[i];
+        pi = pr * zi + pi * zr;
+        pr = npr;
+      }
+      if (pr === 0 && pi === 0) continue;
+      // Overflow-safe complex division ratio = p / dp.
+      let rr: number, ri: number;
+      const adpr = Math.abs(dpr), adpi = Math.abs(dpi);
+      if (adpr > 1e150 || adpi > 1e150 || (adpr < 1e-150 && adpi < 1e-150)) {
+        if (adpr >= adpi) {
+          const t = dpi / dpr;
+          const denom = dpr + dpi * t;
+          rr = (pr + pi * t) / denom;
+          ri = (pi - pr * t) / denom;
+        } else {
+          const t = dpr / dpi;
+          const denom = dpi + dpr * t;
+          rr = (pr * t + pi) / denom;
+          ri = (pi * t - pr) / denom;
+        }
+      } else {
+        const d = dpr * dpr + dpi * dpi;
+        rr = (pr * dpr + pi * dpi) / d;
+        ri = (pi * dpr - pr * dpi) / d;
+      }
+      let sr = 0, si = 0;
       for (let j = 0; j < n; j++) {
         if (j === k) continue;
-        const inv = cdiv([1, 0], [z[k][0] - z[j][0], z[k][1] - z[j][1]]);
-        s = [s[0] + inv[0], s[1] + inv[1]];
+        const dzr = zr - zRe[j];
+        const dzi = zi - zIm[j];
+        const invD = 1 / (dzr * dzr + dzi * dzi);
+        sr += dzr * invD;
+        si -= dzi * invD;
       }
-      const rs = cmul(ratio, s);
-      const w = cdiv(ratio, [1 - rs[0], -rs[1]]);
-      if (!Number.isFinite(w[0]) || !Number.isFinite(w[1])) continue;
-      z[k] = [z[k][0] - w[0], z[k][1] - w[1]];
-      moved = Math.max(moved, cabs(w) / Math.max(1, cabs(z[k])));
+      const denR = 1 - (rr * sr - ri * si);
+      const denI = -(rr * si + ri * sr);
+      const den2 = denR * denR + denI * denI;
+      const wr = (rr * denR + ri * denI) / den2;
+      const wi = (ri * denR - rr * denI) / den2;
+      if (!Number.isFinite(wr) || !Number.isFinite(wi)) continue;
+      const nzr = zr - wr;
+      const nzi = zi - wi;
+      zRe[k] = nzr;
+      zIm[k] = nzi;
+      if (converged) {
+        const z2 = nzr * nzr + nzi * nzi;
+        const w2 = wr * wr + wi * wi;
+        if (z2 > 1e-290 && z2 < 1e290 && w2 < 1e290) {
+          if (w2 > convTol2 * z2) converged = false;
+        } else if (Math.hypot(wr, wi) > convTol * Math.max(1e-300, Math.hypot(nzr, nzi))) {
+          converged = false;
+        }
+      }
     }
-    if (moved < 1e-16) break;
+    if (converged) break;
   }
-  // Newton polish; keep a step only when it lowers |p|.
+  // Newton polish directly on flat buffers; keep a step only when it lowers |p|.
   for (let k = 0; k < n; k++) {
+    let zr = zRe[k], zi = zIm[k];
     for (let it = 0; it < 4; it++) {
-      const [p, dp] = hornerC(c, z[k]);
-      if (cabs(dp) === 0) break;
-      const step = cdiv(p, dp);
-      const next: C2 = [z[k][0] - step[0], z[k][1] - step[1]];
-      if (cabs(hornerC(c, next)[0]) < cabs(p)) z[k] = next; else break;
+      let pr = c0, pi = 0, dpr = 0, dpi = 0;
+      for (let i = 1; i <= n; i++) {
+        const ndpr = dpr * zr - dpi * zi + pr;
+        dpi = dpr * zi + dpi * zr + pi;
+        dpr = ndpr;
+        const npr = pr * zr - pi * zi + c[i];
+        pi = pr * zi + pi * zr;
+        pr = npr;
+      }
+      const dp2 = dpr * dpr + dpi * dpi;
+      if (dp2 === 0 || !Number.isFinite(dp2)) break;
+      const stepR = (pr * dpr + pi * dpi) / dp2;
+      const stepI = (pi * dpr - pr * dpi) / dp2;
+      const nzr = zr - stepR, nzi = zi - stepI;
+      let npr = c0, npi = 0;
+      for (let i = 1; i <= n; i++) {
+        const t = npr * nzr - npi * nzi + c[i];
+        npi = npr * nzi + npi * nzr;
+        npr = t;
+      }
+      if (npr * npr + npi * npi < pr * pr + pi * pi) {
+        zr = nzr;
+        zi = nzi;
+      } else {
+        break;
+      }
     }
+    zRe[k] = zr;
+    zIm[k] = zi;
   }
   // Merge clusters that are really one multiple root. An m-fold root of p is a simple root of its (m−1)th
-  // derivative, so Newton on that derivative, started from the cluster's average, pins it down to full precision.
-  const used = new Array<boolean>(n).fill(false);
+  // derivative, so Newton on that derivative pins it down to full precision, and every lower derivative
+  // p, p', ..., p^(m-1) must vanish at m (not just p(m), which can be accidentally small for distinct close roots).
+  let derivs: number[][] | null = null;
+  const getDeriv = (d: number): number[] => {
+    if (!derivs) derivs = [c];
+    while (derivs.length <= d) derivs.push(derivCoeffs(derivs[derivs.length - 1]));
+    return derivs[d];
+  };
+  const isMultipleRoot = (m: C2, mult: number): boolean => {
+    const mr = m[0], mi = m[1];
+    if (!Number.isFinite(mr) || !Number.isFinite(mi)) return false;
+    const rad = Math.hypot(mr, mi);
+    if (!Number.isFinite(rad)) return false;
+    for (let d = 0; d < mult; d++) {
+      const tol = d === 0 ? 1e-13 : 1e-12;
+      const dc = getDeriv(d);
+      const scale = polyScale(dc, rad);
+      if (!Number.isFinite(scale) || !(polyEvalAbs(dc, mr, mi) <= tol * scale)) return false;
+    }
+    return true;
+  };
+  const used = new Uint8Array(n);
+  // A well-conditioned simple root (p(z) ≈ 0 and p'(z) far from 0) can never belong to a multiple root,
+  // so mark it up front and skip O(n^2) clustering on dense simple-root configurations like x^400 - 1.
+  const d1 = getDeriv(1);
+  for (let k = 0; k < n; k++) {
+    const zr = zRe[k], zi = zIm[k];
+    const rad = Math.hypot(zr, zi);
+    if (!Number.isFinite(rad)) continue;
+    const pScale = polyScale(c, rad);
+    const dScale = polyScale(d1, rad);
+    if (
+      Number.isFinite(pScale) && Number.isFinite(dScale) &&
+      polyEvalAbs(c, zr, zi) <= 1e-12 * pScale &&
+      polyEvalAbs(d1, zr, zi) > 1e-4 * dScale
+    ) {
+      used[k] = 1;
+    }
+  }
   for (let k = 0; k < n; k++) {
     if (used[k]) continue;
-    const group = [k];
-    for (let j = k + 1; j < n; j++) {
-      if (!used[j] && cabs([z[j][0] - z[k][0], z[j][1] - z[k][1]]) < 1e-3 * Math.max(1, cabs(z[k]))) group.push(j);
-    }
-    if (group.length > 1) {
-      let m: C2 = [0, 0];
-      for (const g of group) { m[0] += z[g][0] / group.length; m[1] += z[g][1] / group.length; }
-      let dc = c;
-      for (let j = 1; j < group.length; j++) dc = derivCoeffs(dc);
-      for (let it = 0; it < 30; it++) {
-        const [p, dp] = hornerC(dc, m);
-        if (cabs(dp) === 0) break;
-        const step = cdiv(p, dp);
-        m = [m[0] - step[0], m[1] - step[1]];
-        if (cabs(step) <= 1e-16 * Math.max(1, cabs(m))) break;
-      }
-      if (cabs(hornerC(c, m)[0]) <= 1e-13 * polyScale(c, cabs(m))) {
-        for (const g of group) { z[g] = [m[0], m[1]]; used[g] = true; }
+    const cand = [k];
+    const inCand = new Uint8Array(n);
+    inCand[k] = 1;
+    for (let idx = 0; idx < cand.length; idx++) {
+      const a = cand[idx];
+      const ar = zRe[a], ai = zIm[a];
+      const tol = 0.06 * Math.max(1, Math.hypot(ar, ai));
+      const tol2 = tol * tol;
+      for (let j = 0; j < n; j++) {
+        if (!used[j] && !inCand[j]) {
+          const dx = zRe[j] - ar, dy = zIm[j] - ai;
+          if (dx * dx + dy * dy < tol2) {
+            inCand[j] = 1;
+            cand.push(j);
+          }
+        }
       }
     }
-    used[k] = true;
+    if (cand.length > 1) {
+      const kr = zRe[k], ki = zIm[k];
+      cand.sort((a, b) => Math.hypot(zRe[a] - kr, zIm[a] - ki) - Math.hypot(zRe[b] - kr, zIm[b] - ki));
+      for (let size = cand.length; size >= 2; size--) {
+        const group = cand.slice(0, size);
+        let m: C2 = [0, 0];
+        const invSize = 1 / size;
+        for (const g of group) { m[0] += zRe[g] * invSize; m[1] += zIm[g] * invSize; }
+        const dc = getDeriv(size - 1);
+        for (let it = 0; it < 30; it++) {
+          const [p, dp] = hornerC(dc, m);
+          const dpa = cabs(dp);
+          if (dpa === 0 || !Number.isFinite(dpa)) break;
+          const step = cdiv(p, dp);
+          if (!Number.isFinite(step[0]) || !Number.isFinite(step[1])) break;
+          m = [m[0] - step[0], m[1] - step[1]];
+          if (cabs(step) <= convTol * Math.max(1e-300, cabs(m))) break;
+        }
+        if (isMultipleRoot(m, size)) {
+          for (const g of group) { zRe[g] = m[0]; zIm[g] = m[1]; used[g] = 1; }
+          break;
+        }
+      }
+    }
+    used[k] = 1;
   }
   // Noise is relative to the largest root: a fixed 1 here zeroed the roots of x² − 1e-36.
+  // Zero roots were already stripped at the top (c[n] !== 0), so never zero a real root's real part.
   let big = 0;
-  for (const r of z) big = Math.max(big, cabs(r));
+  for (let k = 0; k < n; k++) big = Math.max(big, Math.hypot(zRe[k], zIm[k]));
   const unit = Math.min(1, big);
-  for (const r of z) {
-    if (Math.abs(r[1]) <= 1e-10 * Math.max(unit, Math.abs(r[0]))) r[1] = 0;
-    if (Math.abs(r[0]) <= 1e-14 * Math.max(unit, Math.abs(r[1]))) r[0] = 0;
+  const out: C2[] = new Array(n + zeros.length);
+  for (let k = 0; k < n; k++) {
+    let re = zRe[k], im = zIm[k];
+    if (Math.abs(im) <= 1e-10 * Math.max(unit, Math.abs(re))) im = 0;
+    if (im !== 0 && Math.abs(re) <= 1e-14 * Math.abs(im)) re = 0;
+    out[k] = [re * rootScale, im * rootScale];
   }
-  return [...z.map(([re, im]): C2 => [re * rootScale, im * rootScale]), ...zeros];
+  for (let k = 0; k < zeros.length; k++) out[n + k] = zeros[k];
+  return out;
 }

@@ -95,8 +95,7 @@ export function resolveCall(name: string, argCount: number, env: Env, locals: re
  */
 export function rewritePower(base: Node, exp: Node, env: Env, locals: readonly string[]): Node | null {
   if (inParens(base)) return null;
-  const isValue = (name: string) => callsValue(name, env, locals) && !env.hasFunc(name);
-  if (base.k === 'call' && !base.base && base.args.length === 1 && isValue(base.name)) {
+  if (base.k === 'call' && !base.base && base.args.length === 1 && callsValue(base.name, env, locals)) {
     return { k: 'bin', op: '*', a: { k: 'id', name: base.name, pos: base.pos }, b: { k: 'bin', op: '^', a: base.args[0], b: exp } };
   }
   if (base.k === 'id' && !isKnownName(base.name, env, locals) && !readsAsValue(base.name)) {

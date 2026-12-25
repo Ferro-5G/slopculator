@@ -3,13 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Slopculator: a graphing calculator where numbers have names</title>
-    <meta name="description" content="Name a number and reuse it on later lines or equations. Change it once and every answer and curve updates, free and open source in your browser." />
+    <title>Slopculator</title>
+    <meta name="description" content="Slopculator wires your lines, sliders, 2D and 3D graphs, and tables together in one fast, offline sheet. Free and open source." />
     <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Slopculator" />
-    <meta property="og:description" content="Name a number and reuse it on later lines or equations. Change it once and every answer and curve updates, free and open source in your browser." />
+    <meta property="og:description" content="Slopculator wires your lines, sliders, 2D and 3D graphs, and tables together in one fast, offline sheet. Free and open source." />
     <meta name="twitter:card" content="summary_large_image" />
     {{head}}
     {{icon}}
@@ -34,9 +34,9 @@
     <main id="main-content" tabindex="-1">
       <section class="hero wrap" aria-labelledby="hero-title">
         <div class="intro">
-          <h1 id="hero-title">Name a number. Change it and every line updates.</h1>
+          <h1 id="hero-title">Every number is live.</h1>
           <div class="pitch">
-            <p class="lead">Write <code>price = 24.99</code> once and reuse it in later lines or equations. Free in your browser with no account, and it works offline.</p>
+            <p class="lead">Slopculator wires your lines, sliders, 2D and 3D graphs, and tables together in one fast, offline sheet. Free and open source.</p>
             <div class="cta">
               <a class="btn primary" href="app">Open app</a>
               <a class="btn" href="https://github.com/Ferro-5G/slopculator/releases/latest">Download HTML</a>
@@ -44,111 +44,35 @@
           </div>
         </div>
 
-        <div class="demo" role="group" aria-label="Working example">
-          <div class="sheet">
-            <svg class="wires" viewBox="0 0 88 352" preserveAspectRatio="none" aria-hidden="true">
-              <path data-reads="price" d="M22 30V200Q22 212 34 212H44" />
-              <path data-reads="qty" d="M22 122V200Q22 212 34 212H44" />
-              <path data-reads="price qty" d="M44 212V256Q44 268 56 268H66" />
-              <path data-reads="price qty" d="M44 212V312Q44 324 56 324H88" />
-              <path data-reads="price qty" d="M66 268V312Q66 324 78 324H88" />
-            </svg>
-            <div class="line number">
-              <label for="demo-price">price = <b data-value="price">24.99</b></label>
-              <input id="demo-price" type="range" min="0.99" max="39.99" step="0.5" value="24.99" style="--fill: 61.538%" disabled />
-            </div>
-            <div class="line number">
-              <label for="demo-qty">qty = <b data-value="qty">3</b></label>
-              <input id="demo-qty" type="range" min="1" max="6" step="1" value="3" style="--fill: 40%" disabled />
-            </div>
-            <div class="line l1"><span>subtotal = price * qty</span><b data-value="subtotal" data-reads="price qty">74.97</b></div>
-            <div class="line l2"><span>tax = subtotal * 8%</span><b data-value="tax" data-reads="price qty">5.9976</b></div>
-            <div class="line l3"><span>bill = subtotal + tax</span><output for="demo-price demo-qty" data-value="bill" data-reads="price qty">80.9676</output></div>
-          </div>
-          <div class="graph">
-            <div class="legend">
-              <span class="key-curve">y = 1.08 * price * x</span>
-              <span class="key-point">(qty, bill) = (<i data-value="qty">3</i>, <i data-value="bill">80.9676</i>)</span>
-            </div>
-            <div class="plot" role="img" aria-label="Graph of bill against qty, with a point at (3, 80.9676).">
-              <svg viewBox="0 0 650 300" preserveAspectRatio="none" aria-hidden="true">
-                <path class="grid" d="M100 0V300M200 0V300M300 0V300M400 0V300M500 0V300M600 0V300M0 50H650M0 100H650M0 150H650M0 200H650M0 250H650" />
-                <path class="axes" d="M0 0V300H650" />
-                <path class="guides" d="M0 219.0324H300V300" />
-                <path class="curve" d="M0 300L650 124.5702" />
-              </svg>
-              <span class="point" style="left: 46.1538%; top: 73.0108%"></span>
-              <span class="tick y" style="top: 66.6667%">100</span>
-              <span class="tick y" style="top: 33.3333%">200</span>
-              <span class="tick x" style="left: 15.3846%">1</span>
-              <span class="tick x" style="left: 30.7692%">2</span>
-              <span class="tick x" style="left: 46.1538%">3</span>
-              <span class="tick x" style="left: 61.5385%">4</span>
-              <span class="tick x" style="left: 76.9231%">5</span>
-              <span class="tick x" style="left: 92.3077%">6</span>
-            </div>
-          </div>
-        </div>
-        <p class="demo-foot">
-          <span class="hint" data-live="Drag price or qty. Every line below and the graph update.">Every line below calculates from price and qty.</span>
-          <a class="open-sheet" href="app#q=price%20%3D%2024.99&amp;q=qty%20%3D%203&amp;q=subtotal%20%3D%20price%20*%20qty&amp;q=tax%20%3D%20subtotal%20*%208%25&amp;q=bill%20%3D%20subtotal%20%2B%20tax">Open these lines in the app</a>
-        </p>
-        <script>{{demo}}</script>
-      </section>
-
-      <section class="wrap split" aria-labelledby="exact-title">
-        <div class="copy">
-          <h2 id="exact-title">0.1 + 0.2 is 0.3</h2>
-          <p>Despite the name, it takes decimals seriously. Most software calculates in floating point and leaves rounding noise behind. Slopculator keeps typed decimals and fractions exact, and shows only proven digits for roots, powers, logs, and trig.</p>
-        </div>
-        <table class="compare" role="table">
-          <thead role="rowgroup">
-            <tr role="row"><th role="columnheader" scope="col">You type</th><th role="columnheader" scope="col">Slopculator</th><th role="columnheader" scope="col">Floating point</th></tr>
-          </thead>
-          <tbody role="rowgroup">
-            <tr role="row"><th role="rowheader" scope="row">0.1 + 0.2</th><td role="cell">0.3</td><td role="cell">0.30000000000000004</td></tr>
-            <tr role="row"><th role="rowheader" scope="row">1.1 * 1.1</th><td role="cell">1.21</td><td role="cell">1.2100000000000002</td></tr>
-            <tr role="row"><th role="rowheader" scope="row">0.1 + 0.2 - 0.3</th><td role="cell">0</td><td role="cell">5.551115123125783e-17</td></tr>
-            <tr role="row"><th role="rowheader" scope="row">10^20 + 1 - 10^20</th><td role="cell">1</td><td role="cell">0</td></tr>
-          </tbody>
-        </table>
-        <div class="digits">
-          <p><code>100!</code> <span>All 158 digits of it.</span></p>
-          <p class="number-wall" aria-hidden="true">93326215443944152681699238856266700490715968264381621468592963895217599993229915608941463976156518286253697920827223758251185210916864000000000000000000000000</p>
-        </div>
-      </section>
-
-      <section class="wrap" aria-labelledby="graph-title">
-        <div class="copy">
-          <h2 id="graph-title">Type an equation, get a graph</h2>
-          <p>Write <code>a = 3</code> to get a slider, then use <code>a</code> in a curve and drag it live. Plot implicit curves, inequalities, data tables with regressions, and 3D surfaces from the same sheet.</p>
-        </div>
         <picture class="shots">
           <source media="(max-width: 720px)" srcset="app-phone.webp" width="390" height="844" />
-          <img class="shot" src="app-desktop.webp" width="1440" height="900" loading="lazy" decoding="async" alt="Slopculator showing slider variables wired to sine and parabola curves on a dark graph, with zeros and intersections marked." />
+          <img class="shot" src="app-desktop.webp" width="1440" height="900" decoding="async" fetchpriority="high" alt="Slopculator showing Liquid Glass slider cards wired to sine and parabola curves on a dark graph, with curve labels, zeros, and intersections." />
         </picture>
-        <dl class="examples">
-          <div><dt>solve(x^2 = 2, x)</dt><dd>{−1.414213562, 1.414213562}</dd></div>
-          <div><dt>72 degF to degC</dt><dd>22.2222222222</dd></div>
-          <div><dt>mean({2, 4, 4, 5})</dt><dd>3.75</dd></div>
-          <div><dt>10% of 50</dt><dd>5</dd></div>
-          <div><dt>x^2 + y^2 = 25</dt><dd class="says">draws a circle</dd></div>
-          <div><dt>y &gt; x^2 - 4</dt><dd class="says">shades the region</dd></div>
-        </dl>
-        <p class="more">297 built-in functions cover statistics, matrices, calculus, units, and HVAC. <a href="https://github.com/Ferro-5G/slopculator/blob/main/docs/functions.md">Browse all 297 functions</a></p>
       </section>
 
-      <section class="wrap split" aria-labelledby="private-title">
-        <div class="copy">
-          <h2 id="private-title">Your math stays on your device</h2>
-          <p>Sheets save in your browser storage and nowhere else. <a href="privacy">Read the privacy policy</a></p>
-        </div>
-        <dl class="facts">
-          <div><dt>No account</dt><dd>Open the page and start typing.</dd></div>
-          <div><dt>No ads or analytics</dt><dd>Nothing tracks how you use the app, and the hosted calculator&#8217;s page is blocked from sending data anywhere.</dd></div>
-          <div><dt>Works offline</dt><dd>Load the app once and it reopens without a connection, or <a href="https://github.com/Ferro-5G/slopculator/releases/latest">download it</a> as a single HTML file.</dd></div>
-          <div><dt>Open source</dt><dd>MIT licensed. Inspect the code on GitHub or host your own copy.</dd></div>
+      <section class="wrap features" aria-labelledby="features-title">
+        <h2 id="features-title" class="sr-only">Highlights</h2>
+        <dl class="highlights">
+          <div>
+            <dt>Drag anything, watch it ripple</dt>
+            <dd>Scrub any number or slider inline and see every linked line, table, and curve respond in real time.</dd>
+          </div>
+          <div>
+            <dt>2D graphs, 3D surfaces &amp; tables</dt>
+            <dd>Plot equations, inequalities, and interactive 3D surfaces, or paste CSV and spreadsheet data to fit curves.</dd>
+          </div>
+          <div>
+            <dt>Everyday to engineering</dt>
+            <dd>Handles mixed fractions (<code>2 1/4</code>), compound units (<code>5 ft 11 in to cm</code>), statistics, matrices, calculus, and HVAC without floating-point clutter.</dd>
+          </div>
+          <div>
+            <dt>Yours, offline forever</dt>
+            <dd>No account, no ads, no tracking. Runs in your browser or from one standalone HTML file.</dd>
+          </div>
         </dl>
+        <p class="more">
+          <a href="https://github.com/Ferro-5G/slopculator/blob/main/docs/functions.md">Browse all built-in functions</a>
+        </p>
       </section>
     </main>
 

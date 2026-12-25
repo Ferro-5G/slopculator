@@ -5,9 +5,8 @@ import { inParens, type Node } from './parser';
 import { compile, type Env, type Fn } from './evaluator';
 import { BUILTINS, CONSTANTS, readsAsValue } from './builtins';
 import { isGraphVar } from './ast';
-import { BudgetError, fail } from './errors';
+import { BudgetError, chargeWork, fail } from './errors';
 import { leastSquares } from './fit';
-import { maxOf, minOf } from './numeric';
 import { anyCase } from './resolve';
 import { type Value, record, tidy } from './values';
 
@@ -15,7 +14,7 @@ type Rel = Extract<Node, { k: 'rel' }>;
 
 export const isFitNode = (n: Node): n is Rel => n.k === 'rel' && n.ops.includes('~');
 
-interface FitOutcome {
+export interface FitOutcome {
   value: Value;
   params: Map<string, number>;
   /** The fitted model as a function of its one data name, when it has exactly one. */
@@ -29,6 +28,8 @@ export interface FitPlan {
   params: string[];
   /** A tree that differs whenever the line or a table column it reads does, for telling one fit from another. */
   key: Node;
+  /** Which referenced data names are already drawn by a table, so cross-eval caches don't drop or invent point overlays. */
+  drawnTag: string;
   run(): FitOutcome;
 }
 
@@ -50,6 +51,14 @@ const LETTER = /^\p{L}(_[\p{L}\p{N}]+)?$/u;
  * @param column a table column headed x or y, for a line that reads them: y ~ m x + b
  * @param drawn whether the sheet already draws the points a name holds, as a table does its columns
  */
+function fitCurve(R: Fn, blank: Value[], theta: number[], slot: number): Fn {
+  return (s) => {
+    const sc = [...blank, ...theta];
+    sc[slot] = s[0];
+    return R(sc);
+  };
+}
+
 export function planFit(ast: Rel, row: number, env: Env, column: (name: string) => Node | null, drawn: (name: string) => boolean): FitPlan {
   let problem: string | null = ast.ops.length === 1 ? null : 'A regression has one ~ and stands alone, like y1 ~ m x1 + b';
   const params: string[] = [];
@@ -176,65 +185,216 @@ export function planFit(ast: Rel, row: number, env: Env, column: (name: string) 
 
     const locals = [...names, ...params];
     const L = compile(lhs, env, locals, row), R = compile(rhs, env, locals, row);
-    const slots = kept.map((i) => names.map((n) => data.get(n)![i] as Value));
-    const sides = (theta: number[]): [number, number][] | null => {
-      const out: [number, number][] = [];
-      for (const point of slots) {
-        const s = [...point, ...theta];
+    const m = kept.length, nData = names.length, k = params.length;
+    const cols = names.map((n) => {
+      const src = data.get(n)!;
+      const arr = new Float64Array(m);
+      for (let i = 0; i < m; i++) arr[i] = src[kept[i]];
+      return arr;
+    });
+    const s = new Array<Value>(nData + k);
+    const fillResiduals = (theta: ArrayLike<number>, out: Float64Array): boolean => {
+      chargeWork(m * 64);
+      for (let j = 0; j < k; j++) s[nData + j] = theta[j];
+      for (let i = 0; i < m; i++) {
+        for (let d = 0; d < nData; d++) s[d] = cols[d][i];
         let a: Value, b: Value;
         try {
           a = L(s);
           b = R(s);
         } catch (e) {
           if (e instanceof BudgetError) throw e;
-          return null;
+          return false;
         }
-        if (typeof a !== 'number' || typeof b !== 'number') return null;
-        out.push([a, b]);
+        if (typeof a !== 'number' || typeof b !== 'number') return false;
+        const diff = a - b;
+        if (!Number.isFinite(diff)) return false;
+        out[i] = diff;
       }
-      return out;
+      return true;
     };
-    const fit = leastSquares((theta) => sides(theta)?.map(([a, b]) => a - b) ?? null, params.length);
+    const fillSides = (theta: ArrayLike<number>, outL: Float64Array, outDiff: Float64Array): boolean => {
+      chargeWork(m * 64);
+      for (let j = 0; j < k; j++) s[nData + j] = theta[j];
+      for (let i = 0; i < m; i++) {
+        for (let d = 0; d < nData; d++) s[d] = cols[d][i];
+        let a: Value, b: Value;
+        try {
+          a = L(s);
+          b = R(s);
+        } catch (e) {
+          if (e instanceof BudgetError) throw e;
+          return false;
+        }
+        if (typeof a !== 'number' || typeof b !== 'number') return false;
+        outL[i] = a;
+        outDiff[i] = a - b;
+      }
+      return true;
+    };
+    const leftName = ast.items[0].k === 'id' && lhs.k === 'id' && data.has(lhs.name) ? lhs.name : null;
+    const rightNames = names.filter((n) => rhsNames.has(n));
+    let sstHint: number | undefined;
+    if (leftName) {
+      const ys = cols[names.indexOf(leftName)];
+      let mean = 0;
+      for (let i = 0; i < m; i++) mean += ys[i];
+      mean /= m;
+      let acc = 0;
+      for (let i = 0; i < m; i++) {
+        const dy = ys[i] - mean;
+        acc += dy * dy;
+      }
+      sstHint = acc;
+    }
+    // Log-linear initial guesses for exponential models (a b^x, a e^(k x), shifted forms like p q^(x-1950))
+    // so year-scale data doesn't overflow or get trapped at a negative base or zero.
+    const extraStarts: number[][] = [];
+    if (leftName && rightNames.length === 1 && rightNames[0] !== leftName && (k === 2 || k === 3)) {
+      const xs = cols[names.indexOf(rightNames[0])];
+      const ys = cols[names.indexOf(leftName)];
+      let allPos = true;
+      for (let i = 0; i < m; i++) if (!(ys[i] > 0)) { allPos = false; break; }
+      if (allPos && m > 0) {
+        let mx = 0, minX = Infinity, mly = 0;
+        const lys = new Float64Array(m);
+        for (let i = 0; i < m; i++) {
+          const x = xs[i];
+          mx += x;
+          if (x < minX) minX = x;
+          const ly = Math.log(ys[i]);
+          lys[i] = ly;
+          mly += ly;
+        }
+        mx /= m;
+        mly /= m;
+        let sxx = 0, sxy = 0;
+        for (let i = 0; i < m; i++) {
+          const dx = xs[i] - mx;
+          sxx += dx * dx;
+          sxy += dx * (lys[i] - mly);
+        }
+        if (sxx > 0) {
+          const kEst = sxy / sxx;
+          const bEst = Math.exp(kEst);
+          const aRaw = Math.exp(mly - kEst * mx);
+          const aMin = Math.exp(mly + kEst * (minX - mx));
+          const aMid = Math.exp(mly);
+          const aCandidates = [aRaw, aMin, aMid].filter((a) => Number.isFinite(a) && a > 0);
+          const rateCandidates = [bEst, kEst].filter(Number.isFinite);
+          for (const a of aCandidates) {
+            for (const rate of rateCandidates) {
+              if (k === 2) {
+                extraStarts.push([a, rate], [rate, a]);
+              } else {
+                extraStarts.push([a, rate, 0]);
+              }
+            }
+          }
+        }
+      }
+    }
+    const fit = leastSquares(
+      (theta) => {
+        const out = new Float64Array(m);
+        return fillResiduals(theta, out) ? Array.from(out) : null;
+      },
+      k,
+      extraStarts,
+      { n: m, fill: fillResiduals, sst: sstHint },
+    );
     // The solve leaves rounding in the last few of a double's 16 digits: 0.15000000000000058 for 0.15, and 3e-15 for an
     // unknown the data puts at 0. Twelve digits is what an answer shows, and an unknown that moves no point is 0.
     // "Moves" is against how far the data itself ranges, so a small slope on a large baseline is kept.
-    const here = sides(fit.params);
-    const lefts = (here ?? []).map(([a]) => a);
-    // maxOf, not Math.max(...): spreading 200,000 points overflowed the call stack.
-    const spread = lefts.length ? maxOf(lefts) - minOf(lefts) : 0;
-    const big = spread > 0 ? spread : Math.max(maxOf(lefts.map(Math.abs)), 0);
-    const theta = fit.params.map((x, j) => {
-      const without = fit.params.slice();
+    const hereL = new Float64Array(m);
+    const hereDiff = new Float64Array(m);
+    const hasHere = fillSides(fit.params, hereL, hereDiff);
+    let big = 0;
+    let baseRss = Infinity;
+    if (hasHere) {
+      baseRss = 0;
+      let lo = Infinity, hi = -Infinity, maxAbs = 0;
+      for (let i = 0; i < m; i++) {
+        const v = hereL[i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+        const av = Math.abs(v);
+        if (av > maxAbs) maxAbs = av;
+        const d = hereDiff[i];
+        baseRss += d * d;
+      }
+      if (m > 0) {
+        const spread = hi - lo;
+        big = spread > 0 ? spread : maxAbs;
+      }
+    }
+    const trialL = new Float64Array(m);
+    const trialDiff = new Float64Array(m);
+    const rssOf = (candidate: number[]): number => {
+      if (!fillSides(candidate, trialL, trialDiff)) return Infinity;
+      let acc = 0;
+      for (let i = 0; i < m; i++) acc += trialDiff[i] * trialDiff[i];
+      return Number.isFinite(acc) ? acc : Infinity;
+    };
+    const rssLimit = baseRss * (1 + 1e-6) + 1e-22 * big * big;
+    const without = fit.params.slice();
+    const tol = 1e-11 * big;
+    const clean = fit.params.map((x, j) => {
       without[j] = 0;
-      const moved = sides(without);
-      const none = moved && here && moved.every(([a, b], i) => Math.abs(a - b - (here[i][0] - here[i][1])) <= 1e-11 * big);
-      return none ? 0 : Number(x.toPrecision(12));
+      const ok = hasHere && fillSides(without, trialL, trialDiff);
+      without[j] = x;
+      let none = ok;
+      if (none) {
+        for (let i = 0; i < m; i++) {
+          if (!Number.isFinite(trialDiff[i]) || !(Math.abs(trialDiff[i] - hereDiff[i]) <= tol)) { none = false; break; }
+        }
+      }
+      return none ? 0 : x;
     });
-    const at = sides(theta);
+    // Round to 12 significant digits only when doing so preserves the fit quality (e.g. data far from zero
+    // like spreadsheet dates or millisecond timestamps can lose R² if truncated to 12 digits).
+    const allRounded = clean.map((x) => Number(x.toPrecision(12)));
+    let theta: number[];
+    if (rssOf(allRounded) <= rssLimit) {
+      theta = allRounded;
+    } else {
+      theta = clean.slice();
+      for (let j = 0; j < theta.length; j++) {
+        const candidate = theta.slice();
+        candidate[j] = Number(theta[j].toPrecision(12));
+        if (rssOf(candidate) <= rssLimit) theta[j] = candidate[j];
+      }
+    }
     const rows: { label: string; value: Value; key?: string }[] = params.map((label, j) => ({ label, value: theta[j] as Value }));
-    if (at) {
-      const mean = at.reduce((s, [a]) => s + a, 0) / at.length;
-      const sst = at.reduce((s, [a]) => s + (a - mean) ** 2, 0);
-      const rss = at.reduce((s, [a, b]) => s + (a - b) ** 2, 0);
+    if (fillSides(theta, hereL, hereDiff)) {
+      let mean = 0;
+      for (let i = 0; i < m; i++) mean += hereL[i];
+      mean /= m;
+      let sst = 0, rss = 0;
+      for (let i = 0; i < m; i++) {
+        const da = hereL[i] - mean;
+        sst += da * da;
+        rss += hereDiff[i] * hereDiff[i];
+      }
       if (sst > 0) rows.push({ label: 'R²', value: tidy(Math.max(0, 1 - rss / sst), 1), key: 'R2' });
     }
     // Fitted values are estimates, so Exact mode leaves them as decimals: m is 1.94, not 97/50.
     done = { value: { ...record('Best fit', rows), decimal: true }, params: new Map(params.map((p, j) => [p, theta[j]])) };
 
     // y1 ~ f(x1) draws f: one data name on the right, another alone on the left.
-    const left = ast.items[0].k === 'id' && lhs.k === 'id' && data.has(lhs.name) ? lhs.name : null;
-    const right = names.filter((n) => rhsNames.has(n));
-    if (left && right.length === 1 && right[0] !== left) {
-      const slot = names.indexOf(right[0]);
+    if (leftName && rightNames.length === 1 && rightNames[0] !== leftName) {
+      const slot = names.indexOf(rightNames[0]);
       const blank = names.map(() => NaN as Value);
-      done.curve = (s) => {
-        const sc = [...blank, ...theta];
-        sc[slot] = s[0];
-        return R(sc);
-      };
-      if (!(drawn(left) && drawn(right[0]))) done.points = kept.map((i) => [data.get(right[0])![i], data.get(left)![i]]);
+      done.curve = fitCurve(R, blank, theta, slot);
+      if (!(drawn(leftName) && drawn(rightNames[0]))) {
+        const rx = cols[slot], ly = cols[names.indexOf(leftName)];
+        const pts: number[][] = new Array(m);
+        for (let i = 0; i < m; i++) pts[i] = [rx[i], ly[i]];
+        done.points = pts;
+      }
     }
     return done;
   };
-  return { params, key, run };
+  const drawnTag = [...freeNames(lhs, none, freeNames(rhs, none, new Set()))].filter(drawn).sort().join(',');
+  return { params, key, drawnTag, run };
 }

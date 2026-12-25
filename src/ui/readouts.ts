@@ -5,7 +5,7 @@
 import type { RecordV } from '../engine/values';
 import type { RowResult } from '../engine/document';
 import type { CanvasRow } from './canvas';
-import { figureData, type FigureScope } from './figures';
+import { figureData, type FigureData, type FigureScope } from './figures';
 import { R2_PORT, rowPorts } from './ports';
 import { unitsOf } from './psych';
 import { tagNumber } from './wiretags';
@@ -41,7 +41,7 @@ function airReadouts(v: RecordV): Readout[] {
  * A row's readouts, in the order its block shows them, or null for a row that has none: a named moist-air state, a
  * list of numbers (a stats block), and paired data (a fit, linreg, or a list of points).
  */
-export function rowReadouts(scope: FigureScope): Readout[] | null {
+export function rowReadouts(scope: FigureScope, precomputed?: FigureData | null): Readout[] | null {
   const k = scope.rows.findIndex((r) => r.id === scope.id);
   const row: CanvasRow | undefined = scope.rows[k], result: RowResult | undefined = scope.results[k];
   if (!row || row.kind !== 'expr' || !result || result.error) return null;
@@ -49,7 +49,7 @@ export function rowReadouts(scope: FigureScope): Readout[] | null {
   if (typeof v === 'object' && v.t === 'record' && v.kind === 'air') return airReadouts(v);
   const ports = rowPorts(row, result);
   const has = (p: string) => (ports?.ports.includes(p) ? p : null);
-  const data = figureData(scope);
+  const data = precomputed !== undefined ? precomputed : figureData(scope);
   if (data?.kind === 'stats') {
     const s = data.sum;
     return [

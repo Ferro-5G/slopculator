@@ -2,6 +2,7 @@
 // base = (x + off) · k, so temperatures (affine) and plain scale factors share one formula.
 import { fail, failOverflow, MAX_EXPR_LENGTH } from './errors';
 import { VULGAR_FRACTIONS } from './lexer';
+import { Lru } from './memo';
 import { binaryExponent, timesPowerOfTwo } from './numeric';
 import { isMixed, parse } from './parser';
 
@@ -51,6 +52,7 @@ function add(dim: string, k: number, names: string[], off = 0): Unit {
 // Length (meters)
 add('length', 1, ['m', 'meter', 'meters', 'metre', 'metres']);
 add('length', 1000, ['km', 'kilometer', 'kilometers', 'kilometre', 'kilometres']);
+add('length', 1e6, ['Mm', 'megameter', 'megameters', 'megametre', 'megametres']);
 add('length', 0.01, ['cm', 'centimeter', 'centimeters']);
 add('length', 0.001, ['mm', 'millimeter', 'millimeters']);
 add('length', 1e-6, ['μm', 'µm', 'um', 'micron', 'microns']);
@@ -68,7 +70,7 @@ add('mass', 1, ['kg', 'kilogram', 'kilograms']);
 add('mass', 0.001, ['g', 'gram', 'grams']);
 add('mass', 1e-6, ['mg', 'milligram', 'milligrams']);
 add('mass', 1e-9, ['μg', 'µg', 'ug', 'mcg', 'microgram', 'micrograms']);
-add('mass', 1000, ['t', 'tonne', 'tonnes', 'metric ton', 'metric tons']);
+add('mass', 1000, ['t', 'tonne', 'tonnes', 'metric ton', 'metric tons', 'Mg', 'megagram', 'megagrams']);
 add('mass', 0.45359237, ['lb', 'lbs', 'pound', 'pounds']);
 add('mass', 0.028349523125, ['oz', 'ounce', 'ounces']);
 add('mass', 6.35029318, ['st', 'stone', 'stones']);
@@ -90,6 +92,7 @@ add('time', 31557600, ['yr', 'yrs', 'year', 'years']);
 add('volume', 1, ['m3', 'm³', 'cubic meter', 'cubic meters']);
 add('volume', 1e-3, ['L', 'l', 'liter', 'liters', 'litre', 'litres']);
 add('volume', 1e-6, ['mL', 'ml', 'milliliter', 'milliliters', 'cm3', 'cm³', 'cc']);
+add('volume', 1e3, ['ML', 'megaliter', 'megaliters', 'megalitre', 'megalitres']);
 add('volume', 0.003785411784, ['gal', 'gallon', 'gallons']);
 add('volume', 0.000946352946, ['qt', 'quart', 'quarts']);
 add('volume', 0.000473176473, ['pt', 'pint', 'pints']);
@@ -153,6 +156,7 @@ add('angle', Math.PI / 648000, ['arcsec', 'arcsecond', 'arcseconds']);
 
 // Unqualified pressure units keep the reading's reference. Two explicit references use standard atmosphere.
 add('pressure', 1, ['Pa', 'pascal', 'pascals']);
+add('pressure', 1e-3, ['mPa', 'millipascal', 'millipascals']);
 add('pressure', 100, ['hPa']);
 add('pressure', 1000, ['kPa']);
 add('pressure', 1e6, ['MPa']);
@@ -184,18 +188,21 @@ const TON_OF_COOLING = add('power', (1055.05585262 / 3600) * 12000, ['TR', 'tonr
 
 // Energy (joules)
 add('energy', 1, ['J', 'joule', 'joules']);
+add('energy', 1e-3, ['mJ', 'millijoule', 'millijoules']);
 add('energy', 1000, ['kJ', 'kilojoule', 'kilojoules']);
 add('energy', 1e6, ['MJ', 'megajoule', 'megajoules']);
 add('energy', 1e9, ['GJ', 'gigajoule', 'gigajoules']);
 add('energy', 3600, ['Wh', 'watt hour', 'watt hours']);
+add('energy', 3.6, ['mWh', 'milliwatt hour', 'milliwatt hours']);
 add('energy', 3.6e6, ['kWh', 'kilowatt hour', 'kilowatt hours']);
 add('energy', 3.6e9, ['MWh', 'megawatt hour', 'megawatt hours']);
 add('energy', 4.184, ['cal', 'calorie', 'calories']);
-add('energy', 4184, ['kcal', 'kilocalorie', 'kilocalories']);
+add('energy', 4184, ['kcal', 'Cal', 'kilocalorie', 'kilocalories', 'Calorie', 'Calories']);
 add('energy', 1055.05585262, ['Btu', 'BTU', 'btu']);
 add('energy', 105505585.262, ['therm', 'therms']);
 
 add('force', 1, ['N', 'newton', 'newtons']);
+add('force', 1000, ['kN', 'kilonewton', 'kilonewtons']);
 add('force', 4.4482216152605, ['lbf', 'pound-force']);
 add('current', 1, ['A', 'amp', 'ampere', 'amperes']);
 add('voltage', 1, ['V', 'volt', 'volts']);
@@ -234,11 +241,20 @@ add('thermal resistance', 0.17611018, ['R-value', 'Rvalue', 'R-IP']);
 add('thermal transmittance', 1, ['USI', 'W/m2K', 'W/m²K']);
 add('thermal transmittance', 5.6782633, ['U-value', 'Uvalue', 'U-IP', 'Btu/hft2F']);
 
+// Mixed-case short symbols (mJ, Ms, kN, pA, Cal) carry case-sensitive SI prefixes or unit meanings,
+// so case-insensitive fallback applies only to all-lower, all-upper, multi-word, or plain Title Case words.
+const TITLE_WORD = /^[A-Z][a-z]{3,}$/;
+function allowCaseFallback(s: string): boolean {
+  if (!/[a-z]/.test(s) || !/[A-Z]/.test(s)) return true;
+  return s.includes(' ') || TITLE_WORD.test(s);
+}
+
 function candidates(raw: string): Unit[] {
   const s = raw.trim().replace(/\s+/g, ' ');
   if (s in UNITS) return [UNITS[s]];
   const squeezed = s.replace(/ /g, '').replace(/\^2$/, '2').replace(/\^3$/, '3');
   if (squeezed in UNITS) return [UNITS[squeezed]];
+  if (!allowCaseFallback(s)) return [];
   return LOWER[s.toLowerCase()] ?? LOWER[squeezed.toLowerCase()] ?? [];
 }
 
@@ -325,7 +341,12 @@ export function isUnit(raw: string): boolean {
   return findUnit(raw) !== null;
 }
 
+const converterCache = new Lru<string, (x: number) => number>(256);
+
 export function unitConverter(from: string, to: string): (x: number) => number {
+  const key = `${from.length}:${from}:${to}`;
+  const cached = converterCache.get(key);
+  if (cached) return cached;
   let a = lookup(from), b = lookup(to);
   // "ton" is mass until the other side is power, like convert(36000, "Btu/h", "ton").
   if (isTon(b) && compatible(a, TON_OF_COOLING)) b = TON_OF_COOLING;
@@ -337,26 +358,37 @@ export function unitConverter(from: string, to: string): (x: number) => number {
   const scale = timesPowerOfTwo(ratio, exponent);
   const changeReference = a.pressureReference && b.pressureReference && a.pressureReference !== b.pressureReference;
   const offsetInTarget = changeReference ? (a.pressureReference === 'gauge' ? 101325 : -101325) / b.k : -b.off;
-  return (x) => {
+  const isTemp = a.dim === 'temperature';
+  const sameUnit = a === b;
+  const minTemp = -a.off;
+  const fromName = a.name, toName = b.name, aOff = a.off;
+  const normalScale = Number.isFinite(scale) && scale >= 2 ** -1022;
+  const fn = (x: number): number => {
     if (!Number.isFinite(x)) fail('The value to convert must be finite');
-    if (a.dim === 'temperature' && x < -a.off) fail(`Temperature can't be below absolute zero (${-a.off} ${a.name})`);
-    if (a === b) return x;
-    const offset = x + a.off;
+    if (isTemp && x < minTemp) fail(`Temperature can't be below absolute zero (${minTemp} ${fromName})`);
+    if (sameUnit) return x;
+    const offset = x + aOff;
     let mid = 0;
     if (offset !== 0) {
-      if (Number.isFinite(scale) && scale >= 2 ** -1022) mid = offset * scale;
+      if (normalScale) mid = offset * scale;
       else {
         const shift = binaryExponent(offset);
         mid = timesPowerOfTwo((offset / 2 ** shift) * ratio, shift + exponent);
       }
     }
     const result = mid + offsetInTarget;
-    if (!Number.isFinite(result)) failOverflow(`The result in ${b.name} is too large to calculate`);
+    if (!Number.isFinite(result)) failOverflow(`The result in ${toName} is too large to calculate`);
     return snap(result, Math.abs(mid));
   };
+  converterCache.set(key, fn);
+  return fn;
 }
 
 const isTon = (u: Unit): boolean => u === UNITS.ton;
+
+const POW10_OFFSET = 300;
+const POW10 = new Float64Array(601);
+for (let i = -POW10_OFFSET; i <= POW10_OFFSET; i++) POW10[i + POW10_OFFSET] = Number(`1e${i}`);
 
 /**
  * Round away float noise measured against the size of the intermediate value, not the result:
@@ -364,13 +396,33 @@ const isTon = (u: Unit): boolean => u === UNITS.ton;
  */
 function snap(r: number, scale: number): number {
   if (!Number.isFinite(r) || r === 0) return r;
-  const tol = Math.max(Math.abs(r), scale) * (Number.EPSILON * 8);
-  if (Math.abs(r) <= tol) return 0;
-  for (let p = 1; p <= 13; p++) {
+  const ar = Math.abs(r);
+  const tol = Math.max(ar, scale) * (Number.EPSILON * 8);
+  if (ar <= tol) return 0;
+  // Whole numbers below 1e13 with sub-half tolerance cannot snap to any distinct shorter decimal.
+  if (tol < 0.5 && ar < 1e13 && Number.isInteger(r)) return r;
+  // Fast arithmetic path: for normal scales, at most one 13-digit decimal can fall within tol.
+  if (ar > 1e-285 && ar < 1e285) {
+    const k = 12 - Math.floor(Math.log10(ar));
+    if (k >= -22 && k <= 22 && scale <= 20 * ar) {
+      const p10 = k >= 0 ? POW10[k + POW10_OFFSET] : POW10[-k + POW10_OFFSET];
+      const q = k >= 0 ? Math.round(ar * p10) / p10 : Math.round(ar / p10) * p10;
+      const err = Math.abs(q - ar);
+      if (err <= tol) return r < 0 ? -q : q;
+      if (err > tol + ar * (Number.EPSILON * 32)) return r;
+    } else if (k >= -285 && k <= 285) {
+      const p10 = k >= 0 ? POW10[k + POW10_OFFSET] : POW10[-k + POW10_OFFSET];
+      const q = k >= 0 ? Math.round(ar * p10) / p10 : Math.round(ar / p10) * p10;
+      if (Math.abs(q - ar) > tol + ar * (Number.EPSILON * 32)) return r;
+    }
+  }
+  const s13 = Number(r.toPrecision(13));
+  if (!(Math.abs(s13 - r) <= tol)) return r;
+  for (let p = 1; p < 13; p++) {
     const s = Number(r.toPrecision(p));
     if (Math.abs(s - r) <= tol) return s;
   }
-  return r;
+  return s13;
 }
 
 /** 1/2, 2 1/2 and 2½, or a plain number with its digits grouped by spaces or commas. */

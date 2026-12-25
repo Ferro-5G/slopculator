@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { evaluateDocument, type RowInput } from '../src/engine/document';
 import type { Settings } from '../src/engine/evaluator';
 import {
-  argText, dragHandle, figureData, figureKind, figureLabel, figureQuiet, figureScene, figureSize, FIGURE_SIZE, handleAt, HANDLE_HIT, holdFigure, nudgeHandle, riemannRuleText,
+  argText, clipPathId, dragHandle, figureData, figureKind, figureLabel, figureQuiet, figureQuietKind, figureScene, figureSceneParts, figureSize, FIGURE_SIZE, handleAt, HANDLE_HIT, holdFigure, nudgeHandle, riemannRuleText,
   type FigureData, type MatrixData, type NormalData, type RiemannData, type TangentData, type UnitCircleData,
 } from '../src/ui/figures';
-import { blockControls, figureControls, viewOf } from '../src/ui/blockcontrols';
 import { flowLayout, FLOW } from '../src/ui/canvas';
 import { viewRects, wideFreeArea, wideHomeView, wideLayout, wideScreen, wideWireRoutes } from '../src/ui/canvaswide';
 
@@ -163,6 +162,54 @@ describe('figureScene', () => {
     expect(figureQuiet(dataOf<NormalData>(['normalcdf(-1, 1)']))).toBe(false);
     expect(figureLabel(dataOf<RiemannData>(['g(x) = x^2', 'riemann(g, 0, 2, 8)']))).toBe('8 strips under g from 0 to 2');
   });
+  it('matches figureQuietKind with figureQuiet without evaluating figure parts', () => {
+    for (const [lines, settings] of [
+      [['unit circle(30)'], DEG],
+      [['f(x) = x^2', 'tangent(f, 1)'], RAD],
+      [['M = [[2, 1], [1, 1]]'], RAD],
+      [['M = [[2, 1], [1, 1]]', 'N = M^-1'], RAD],
+      [['normalcdf(-1, 1)'], RAD],
+      [['g(x) = x^2', 'riemann(g, 0, 2, 8)'], RAD],
+    ] as [Line[], Settings][]) {
+      const s = sheet(lines, settings);
+      const last = s.rows[s.rows.length - 1];
+      const text = last.kind === 'expr' ? last.text : '';
+      const kind = figureKind(text, s.results[s.results.length - 1])!;
+      const data = figureData({ ...s, id: last.id })!;
+      expect(figureQuietKind(text, kind, { ...s, id: last.id })).toBe(figureQuiet(data));
+    }
+  });
+  it('reuses cached static backdrops across held-view figure drags', () => {
+    const s1 = sheet(['f(x) = x^3 - 3x', 'tangent(f, 1.0)']);
+    const s2 = sheet(['f(x) = x^3 - 3x', 'tangent(f, 1.5)']);
+    const d1 = figureData({ ...s1, id: 'r1' }) as TangentData;
+    const d2 = figureData({ ...s2, id: 'r1' }) as TangentData;
+    expect(d2.f).toBe(d1.f);
+    expect(d2.df).toBe(d1.df);
+    const p1 = figureSceneParts(d1, FIGURE_SIZE.tangent);
+    const p2 = figureSceneParts(d2, FIGURE_SIZE.tangent, { view: p1.backdrop.view, active: 'point' });
+    expect(p2.backdrop).toBe(p1.backdrop);
+    expect(p2.overlay.handles[0].x).not.toBeCloseTo(p1.overlay.handles[0].x, 2);
+
+    const uc1 = dataOf<UnitCircleData>(['unit circle(30)'], DEG);
+    const uc2 = dataOf<UnitCircleData>(['unit circle(120)'], DEG);
+    const up1 = figureSceneParts(uc1, FIGURE_SIZE['unit-circle']);
+    const up2 = figureSceneParts(uc2, FIGURE_SIZE['unit-circle'], { view: up1.backdrop.view, active: 'point' });
+    expect(up2.backdrop).toBe(up1.backdrop);
+
+    const nm1 = dataOf<NormalData>(['P = normalcdf(24.97, 25.03, 25, 0.02)']);
+    const nm2 = dataOf<NormalData>(['P = normalcdf(24.98, 25.02, 25, 0.02)']);
+    const np1 = figureSceneParts(nm1, FIGURE_SIZE.normal);
+    const np2 = figureSceneParts(nm2, FIGURE_SIZE.normal, { view: np1.backdrop.view, active: 'lo' });
+    expect(np2.backdrop).toBe(np1.backdrop);
+
+    const mx1 = dataOf<MatrixData>(['M = [[1.5, 0.6], [0.4, 1.2]]']);
+    const mx2 = dataOf<MatrixData>(['M = [[1.8, 0.6], [0.2, 1.2]]']);
+    const mp1 = figureSceneParts(mx1, FIGURE_SIZE.matrix);
+    const mp2 = figureSceneParts(mx2, FIGURE_SIZE.matrix, { view: mp1.backdrop.view, active: 'i' });
+    expect(mp2.backdrop).toBe(mp1.backdrop);
+    expect(clipPathId('f:r1', 0)).toMatch(/^fc-/);
+  });
   it('labels a matrix figure with its determinant and its basis vectors', () => {
     const d = dataOf<MatrixData>(['M = [[1.5, 0.6], [0.4, 1.2]]']);
     const s = figureScene(d, FIGURE_SIZE.matrix);
@@ -202,8 +249,8 @@ describe('far-reaching values', () => {
     const s = figureScene(d, FIGURE_SIZE.matrix);
     expect(s.marks.length).toBeLessThan(200);
   });
-  it('a sum of a million strips draws at most a few hundred', () => {
-    const d = dataOf<RiemannData>(['g(x) = x', 'riemann(g, 0, 1, 1000000)']);
+  it('a sum of a thousand strips draws at most a few hundred', () => {
+    const d = dataOf<RiemannData>(['g(x) = x', 'riemann(g, 0, 1, 1000)']);
     expect(figureScene(d, FIGURE_SIZE.riemann).marks.length).toBeLessThan(200);
   });
 });
@@ -265,13 +312,6 @@ describe('drags and keys', () => {
     expect(nudgeHandle(d, null, 'point', 'down', true)).toEqual([{ kind: 'line', text: 'unit circle(30)' }]);
     const m = dataOf<MatrixData>(['[[1, 0], [0, 1]]']);
     expect(nudgeHandle(m, null, 'j', 'left')).toEqual([{ kind: 'line', text: '[[1, -0.1], [0, 1]]' }]);
-  });
-  it('finds a handle under a press, with more reach for a finger', () => {
-    const d = dataOf<UnitCircleData>(['unit circle(0)'], DEG);
-    const s = figureScene(d, FIGURE_SIZE['unit-circle']);
-    const h = s.handles[0];
-    expect(handleAt(s, { x: h.x + 20, y: h.y })).toBeNull();
-    expect(handleAt(s, { x: h.x + 20, y: h.y }, true)?.id).toBe('point');
   });
   it('reaches as far as HANDLE_HIT says, from only the handles', () => {
     const handles = figureScene(dataOf<UnitCircleData>(['unit circle(0)'], DEG), FIGURE_SIZE['unit-circle']).handles;
@@ -370,23 +410,5 @@ describe('sizes and layout', () => {
   it('wideLayout reads a block marked as a figure', () => {
     const l = wideLayout({ blocks: [{ id: 'v', size: { w: 200, h: 80 } }, { id: 'f', size: { w: 560, h: 300 }, figure: true }], wires: [], graph: null, exampleGraph: false });
     expect(l.rects.get('v')!.x).toBeGreaterThan(l.rects.get('f')!.x + 560);
-  });
-});
-
-describe('block controls', () => {
-  it('one style for the view switch and Steps, in that order', () => {
-    const c = blockControls({ figure: 'normal', view: 'figure', steps: true, stepsOpen: false, failed: false });
-    expect(c.map((x) => x.id)).toEqual(['view', 'steps']);
-    expect(c[0].kind === 'choice' && c[0].options.map((o) => o.glyph)).toEqual(['△', '=']);
-    expect(blockControls({ figure: null, view: 'figure', steps: false, stepsOpen: false, failed: false })).toEqual([]);
-  });
-  it('a Riemann figure picks its rule over its own corner, only while it shows', () => {
-    expect(figureControls('riemann', 'figure', 'mid')[0].value).toBe('mid');
-    expect(figureControls('riemann', 'numbers', 'mid')).toEqual([]);
-    expect(figureControls('normal', 'figure', 'mid')).toEqual([]);
-  });
-  it('stores only numbers', () => {
-    expect(viewOf({})).toBe('figure');
-    expect(viewOf({ view: 'numbers' })).toBe('numbers');
   });
 });

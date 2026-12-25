@@ -1,4 +1,4 @@
-import { evaluateDocument, type RowInput } from '../engine/document';
+import { evaluateDocument, type RowInput, type RowResult } from '../engine/document';
 import { paletteCurve, paletteFor } from '../ui/palettes';
 import { newTableColumns } from '../ui/tables';
 import type { Settings } from '../engine/evaluator';
@@ -80,6 +80,45 @@ export function isSameSheet(mine: readonly DocRow[], theirs: readonly DocRow[], 
   const ids = new Set(theirs.map((r) => r.id));
   const own = filledRows(mine).filter((r) => !isExampleRow(r));
   return !own.length || (named ? own.every((r) => ids.has(r.id)) : own.some((r) => ids.has(r.id)));
+}
+
+/** Fast structural check for whether two row lists are identical, avoiding JSON.stringify on cross-tab events. */
+export function sameRows(a: readonly DocRow[], b: readonly DocRow[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ra = a[i], rb = b[i];
+    if (ra === rb) continue;
+    if (
+      ra.kind !== rb.kind ||
+      ra.id !== rb.id ||
+      ra.color !== rb.color ||
+      ra.hidden !== rb.hidden ||
+      ra.note !== rb.note ||
+      ra.example !== rb.example ||
+      ra.open !== rb.open ||
+      ra.view !== rb.view ||
+      Boolean(ra.at) !== Boolean(rb.at) ||
+      (ra.at && rb.at && (ra.at.x !== rb.at.x || ra.at.y !== rb.at.y))
+    ) return false;
+    if (ra.kind === 'expr') {
+      const eb = rb as Extract<DocRow, { kind: 'expr' }>;
+      if (ra.text !== eb.text) return false;
+      if (Boolean(ra.slider) !== Boolean(eb.slider)) return false;
+      if (ra.slider && eb.slider && (ra.slider.min !== eb.slider.min || ra.slider.max !== eb.slider.max || ra.slider.step !== eb.slider.step)) return false;
+      if (Boolean(ra.dist) !== Boolean(eb.dist)) return false;
+      if (ra.dist && eb.dist && (ra.dist.cdf !== eb.dist.cdf || ra.dist.min !== eb.dist.min || ra.dist.max !== eb.dist.max)) return false;
+    } else {
+      const tb = rb as Extract<DocRow, { kind: 'table' }>;
+      if (ra.columns.length !== tb.columns.length) return false;
+      for (let c = 0; c < ra.columns.length; c++) {
+        const ca = ra.columns[c], cb = tb.columns[c];
+        if (ca.header !== cb.header || ca.cells.length !== cb.cells.length) return false;
+        for (let k = 0; k < ca.cells.length; k++) if (ca.cells[k] !== cb.cells[k]) return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** localStorage as it is: a write that fails (full, or turned off) throws, and the callers below say so. */
@@ -245,29 +284,28 @@ export function loadSavedSheets(): WebSavedSheet[] {
   return sessionsApi.load();
 }
 
-export function writeSavedSheet(name: string, doc: WebDoc, drop?: string): boolean {
+export function writeSavedSheet(name: string, doc: WebDoc, drop?: string): WebSavedSheet[] | null {
   try {
-    return (drop === undefined ? sessionsApi.write(name, doc) : sessionsApi.update(name, doc, drop)) !== null;
+    return drop === undefined ? sessionsApi.write(name, doc) : sessionsApi.update(name, doc, drop);
   } catch {
-    return false;
+    return null;
   }
 }
 
 export function updateSavedSheet(name: string, doc: WebDoc): 'saved' | 'missing' | 'failed' {
   try {
-    return sessionsApi.update(name, doc) ? 'saved' : 'missing';
+    return sessionsApi.updateExisting(name, doc) ? 'saved' : 'missing';
   } catch {
     return 'failed';
   }
 }
 
-export function deleteSavedSheet(name: string): boolean {
+export function deleteSavedSheet(name: string): WebSavedSheet[] | null {
   try {
-    sessionsApi.remove(name);
-    return true;
+    return sessionsApi.remove(name);
   } catch {
     reportTrouble(SAVED_SHEETS_FAILED);
-    return false;
+    return null;
   }
 }
 
@@ -307,11 +345,21 @@ export function loadHistoryEntries(): HistoryEntry[] {
   return histApi.load() ?? [];
 }
 
-export function recordHistoryEntry(rows: RowInput[], settings: Settings, rowId: string, sheetName: string | null): HistoryEntry[] {
+export function recordHistoryEntry(
+  rows: RowInput[],
+  settings: Settings,
+  rowId: string,
+  sheetName: string | null,
+  precomputed?: RowResult | readonly RowResult[],
+): HistoryEntry[] {
   const row = rows.find((r) => r.id === rowId);
   if (!row || row.kind !== 'expr') return loadHistoryEntries();
   const text = row.text.trim();
-  const res = evaluateDocument(rows, settings).find((x) => x.id === rowId);
+  const res = precomputed
+    ? Array.isArray(precomputed)
+      ? precomputed.find((x) => x.id === rowId)
+      : precomputed
+    : evaluateDocument(rows, settings).find((x) => x.id === rowId);
   if (!shouldRecord(text, res)) return loadHistoryEntries();
   const entry: HistoryEntry = {
     text,

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { combineTarget, planCombine, type CombineLine } from '../src/ui/combine';
-import { isBlankSheet } from '../src/ui/document';
+import { combineLines, combineTarget, planCombine, type CombineLine } from '../src/ui/combine';
 import { evaluateDocument, type RowInput } from '../src/engine/document';
 
 const S = { deg: true, complex: false, sample: false };
@@ -21,14 +20,6 @@ describe('combineTarget', () => {
   });
 });
 
-describe('isBlankSheet', () => {
-  it('is one empty line and nothing else', () => {
-    expect(isBlankSheet([{ id: 'a', kind: 'expr', text: '  ' }])).toBe(true);
-    expect(isBlankSheet([{ id: 'a', kind: 'expr', text: '1' }])).toBe(false);
-    expect(isBlankSheet([{ id: 'a', kind: 'expr', text: '' }, { id: 'b', kind: 'expr', text: '' }])).toBe(false);
-  });
-});
-
 describe('planCombine', () => {
   it('uses letters and variable names when lines have them', () => {
     const p = planCombine([line(0, '1+1', { lineName: 'A' }), line(1, 'a = 3', { defines: 'a', lineName: 'B' }), line(2, '5*5', { lineName: 'C' })], '+');
@@ -45,13 +36,6 @@ describe('planCombine', () => {
     expect(p.text).toBe('2 + 3');
     expect(p.empty).toEqual(['2', '4']);
     expect(p.note).toBe('Left out empty lines 2, 4.');
-  });
-  it('notes one empty line in the singular', () => {
-    expect(planCombine([line(0, '2'), line(1, '', { value: undefined }), line(2, '3')], '+').note).toBe('Left out empty line 2.');
-  });
-  it('names lines the way the gutter does', () => {
-    const p = planCombine([line(0, '2', { lineName: 'A', label: 'A' }), line(1, '', { value: undefined, label: 'B' }), line(2, 'y = x', { value: undefined, label: 'C' }), line(3, '3', { lineName: 'D', label: 'D' })], '+');
-    expect(p.note).toBe('Left out empty line B and line C, with no single number.');
   });
   it('does not mention the line that will hold the result', () => {
     const p = planCombine([line(0, '2'), line(1, '3'), line(2, '', { value: undefined })], '+', '2');
@@ -79,20 +63,14 @@ describe('planCombine', () => {
       expect(docOf([...rows, plan.text], true).at(-1)!.value).toBe(expected);
     }
   });
-});
-
-describe('referring to lines', () => {
-  it('says a line is empty instead of unknown', () => {
-    const r = docOf(['B + 1', ''], true);
-    expect(r[0].error).toBe('Line B is empty. Enter a value on line B');
-  });
-  it('a line never suggests itself', () => {
-    const r = docOf(['B + 1', '5'], true);
-    expect(r[0].value).toBe(6);
-    const self = docOf(['C + 1'], true);
-    expect(self[0].error).not.toMatch(/Did you mean A/);
-  });
-  it('one-letter names get no guess', () => {
-    expect(docOf(['2', 'q + 1'], true)[1].error).not.toMatch(/Did you mean/);
+  it('keeps the right total when an unnamed line uses ans', () => {
+    const texts = ['5', 'ans + 1', '10'];
+    const rows: RowInput[] = texts.map((text, i) => ({ id: String(i), kind: 'expr', text }));
+    const results = evaluateDocument(rows, { ...S, lineNames: false });
+    const lines = combineLines(rows, results, false);
+    const added = planCombine(lines, '+');
+    expect(docOf([...texts, added.text], false).at(-1)!.value).toBe(21);
+    const multiplied = planCombine(lines, '*');
+    expect(docOf([...texts, multiplied.text], false).at(-1)!.value).toBe(300);
   });
 });

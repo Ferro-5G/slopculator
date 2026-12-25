@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateDocument, type RowInput } from '../src/engine/document';
 import { moistAir } from '../src/engine/hvac';
-import { dragPsych, holdPsych, nudgePsych, psychColumn, psychHosts, psychScene, psychSize, psychStates, psychView, PSYCH_BLOCK, PSYCH_SIZE, unitsOf } from '../src/ui/psych';
+import { dragPsych, holdPsych, nudgePsych, psychBackdrop, psychColumn, psychForeground, psychHosts, psychOverlay, psychScene, psychSize, psychStates, psychView, PSYCH_BLOCK, PSYCH_SIZE, unitsOf } from '../src/ui/psych';
 
 const settings = { deg: true, complex: false, sample: false };
 type Line = string | { text: string; slider: { min: number; max: number; step: number } };
@@ -73,6 +73,28 @@ describe('psychScene', () => {
   it('fits a phone’s column', () => {
     expect(psychSize(358)).toEqual({ w: 358, h: 286 });
     expect(psychSize()).toEqual(PSYCH_SIZE);
+  });
+  it('reuses the cached static backdrop across held-view drags while updating overlay marks and handles', () => {
+    const st1 = psychStates(scope(COIL_C));
+    const st2 = psychStates(scope([COIL_C[0], COIL_C[1], 'A = psych(30, 60, "SI")', COIL_C[3], COIL_C[4]]));
+    const v = psychView(st1);
+    const b1 = psychBackdrop(v, PSYCH_SIZE);
+    const b2 = psychBackdrop(v, PSYCH_SIZE);
+    expect(b2).toBe(b1);
+    const o1 = psychOverlay(st1, v, PSYCH_SIZE);
+    const o2 = psychOverlay(st2, v, PSYCH_SIZE);
+    expect(o1.handles[0].x).not.toBeCloseTo(o2.handles[0].x, 2);
+    const full = psychScene(st2, PSYCH_SIZE, { view: v });
+    expect(full.marks).toEqual([...b2.marks, ...o2.marks]);
+    expect(full.handles).toEqual(o2.handles);
+  });
+  it('splits static backdrop and dynamic foreground without altering psychScene output', () => {
+    const st = psychStates(scope(COIL_C));
+    const sc = psychScene(st, PSYCH_SIZE);
+    const bg = psychBackdrop(sc.view, PSYCH_SIZE);
+    const fg = psychForeground(st, PSYCH_SIZE, sc.view);
+    expect([...bg.marks, ...fg.marks]).toEqual(sc.marks);
+    expect(fg.handles).toEqual(sc.handles);
   });
 });
 

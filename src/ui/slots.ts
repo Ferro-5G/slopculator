@@ -1,5 +1,5 @@
-import { callFunction, callNameBefore, callsIn, CLOSERS, OPENERS, pieces, usageForms } from './brackets';
-import { charBefore, escapeRegExp } from './text';
+import { callFunction, callNameBefore, CLOSERS, OPENERS, pieces, usageForms } from './brackets';
+import { charBefore } from './text';
 
 export type FnInfo = (name: string) => { usage?: string; min?: number } | undefined;
 
@@ -46,12 +46,19 @@ const slotAt = (text: string, [a, b]: [number, number]) => { let i = a; while (i
 function matrixAt(text: string, caret: number): { outer: number; close: number; rows: [number, number][] } | null {
   const row = enclosing(text, caret);
   if (row < 0 || text[row] !== '[') return null;
+  // An index like y1[1] or L[] inside a list/matrix has an identifier or closer before '[', not '[' or ','.
+  const beforeRow = text.slice(0, row).trimEnd();
+  const prevRow = beforeRow[beforeRow.length - 1];
+  if (prevRow !== '[' && prevRow !== ',') return null;
   const outer = enclosing(text, row);
   if (outer < 0 || text[outer] !== '[') return null;
+  if (outer > 0 && /[\p{L}\p{N}_)\]}⟩]/u.test(text[outer - 1])) return null;
   const close = closing(text, outer);
-  const rows = pieces(text, outer + 1, close).map(([a, b]): [number, number] => {
+  const parts = pieces(text, outer + 1, close);
+  if (!parts.length || !parts.every(([a, b]) => text.slice(a, b).trimStart().startsWith('['))) return null;
+  const rows = parts.map(([a]): [number, number] => {
     const o = text.indexOf('[', a);
-    return o >= 0 && o < b ? [o + 1, closing(text, o)] : [a, b];
+    return [o + 1, closing(text, o)];
   });
   return { outer, close, rows };
 }
@@ -75,11 +82,35 @@ function formFor(lists: string[][], n: number): string[] | undefined {
   return longer.length === 1 && longer[0].slice(first.length).every((p) => OPTIONAL.has(p)) ? longer[0] : first;
 }
 
+const FORM_LIST_CACHE = new Map<string, string[][]>();
+
+function parseFormParams(name: string, form: string): string[] | undefined {
+  if (!form.startsWith(name) || form[name.length] !== '(') return undefined;
+  const start = name.length + 1;
+  let end = start;
+  while (end < form.length && form[end] !== '(' && form[end] !== ')') end++;
+  if (end >= form.length || form[end] !== ')') return undefined;
+  return form.slice(start, end).split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+function formListsFor(name: string, usage: string): string[][] {
+  const key = `${name.length}:${name}:${usage}`;
+  const hit = FORM_LIST_CACHE.get(key);
+  if (hit) return hit;
+  const lists: string[][] = [];
+  for (const f of usageForms(usage)) {
+    const parsed = parseFormParams(name, f);
+    if (parsed !== undefined) lists.push(parsed);
+  }
+  if (FORM_LIST_CACHE.size >= 512) FORM_LIST_CACHE.clear();
+  FORM_LIST_CACHE.set(key, lists);
+  return lists;
+}
+
 function paramsFor(name: string, info: FnInfo, n: number): { params: string[]; needed: (i: number) => boolean } | null {
   const { usage, min } = info(name) ?? {};
   if (!usage) return null;
-  const forms = usageForms(usage).map((f) => new RegExp(`^${escapeRegExp(name)}\\(([^()]*)\\)`).exec(f)?.[1]).filter((f): f is string => f !== undefined);
-  const lists = forms.map((f) => f.split(',').map((x) => x.trim()).filter(Boolean));
+  const lists = formListsFor(name, usage);
   const params = formFor(lists, n);
   return params ? { params, needed: (i) => i < (min ?? params.length) || (lists.length === 1 && !OPTIONAL.has(params[i])) } : null;
 }
@@ -137,18 +168,91 @@ export function slots(text: string, caret: number, info: FnInfo): Slots {
   return { hints: merged, pending };
 }
 
+const isAsciiLetterCode = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isAsciiWordCode = (c: number) => isAsciiLetterCode(c) || (c >= 48 && c <= 57) || c === 95;
+const isSpaceCode = (text: string, i: number, c: number) => c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(text[i]));
+
+interface CallFrame {
+  name: string;
+  blanks: boolean[];
+  hasContent: boolean;
+}
+
 export function unfilled(text: string, info: FnInfo): number {
   let n = 0;
-  for (const call of callsIn(text)) {
-    const name = callFunction(call.name);
-    const open = call.index + call.name.length;
-    const args = pieces(text, open + 1, closing(text, open));
-    const got = paramsFor(name, info, args.length);
-    if (!got) continue;
-    args.forEach((span, i) => { if (blank(text, span) && i < got.params.length && (args.length > 1 || got.needed(i))) n++; });
-    for (let i = args.length; i < got.params.length; i++) if (got.needed(i)) n++;
+  const stack: (CallFrame | null)[] = [];
+  const finish = (frame: CallFrame) => {
+    frame.blanks.push(!frame.hasContent);
+    const got = paramsFor(callFunction(frame.name), info, frame.blanks.length);
+    if (!got) return;
+    const count = frame.blanks.length;
+    const limit = Math.min(count, got.params.length);
+    for (let k = 0; k < limit; k++) {
+      if (frame.blanks[k] && (count > 1 || got.needed(k))) n++;
+    }
+    for (let k = count; k < got.params.length; k++) {
+      if (got.needed(k)) n++;
+    }
+  };
+
+  let wordFirstLetter = -1;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    const ch = text[i];
+    if (quoted) {
+      if (c === 34 || ch === '“' || ch === '”') quoted = false;
+      continue;
+    }
+    if (isAsciiWordCode(c)) {
+      if (wordFirstLetter < 0 && isAsciiLetterCode(c)) wordFirstLetter = i;
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      if (top) top.hasContent = true;
+      continue;
+    }
+    const callStart = wordFirstLetter;
+    wordFirstLetter = -1;
+    if (c === 34 || ch === '“' || ch === '”') {
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      if (top) top.hasContent = true;
+      quoted = true;
+      continue;
+    }
+    if (c === 40 || c === 91 || c === 123 || ch === '⟨') {
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      if (top) top.hasContent = true;
+      stack.push(c === 40 && callStart >= 0 ? { name: text.slice(callStart, i), blanks: [], hasContent: false } : null);
+      continue;
+    }
+    if (c === 41 || c === 93 || c === 125 || ch === '⟩') {
+      if (stack.length > 0) {
+        const frame = stack.pop();
+        if (frame) finish(frame);
+      }
+      continue;
+    }
+    if (c === 44) {
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      if (top) {
+        top.blanks.push(!top.hasContent);
+        top.hasContent = false;
+      }
+      continue;
+    }
+    if (!isSpaceCode(text, i, c)) {
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      if (top) top.hasContent = true;
+    }
   }
-  for (const m of text.matchAll(/\[\[[^]*?\]\]/g)) n += (m[0].match(/[[,]\s*(?=[,\]])/g) ?? []).length;
+  while (stack.length > 0) {
+    const frame = stack.pop();
+    if (frame) finish(frame);
+  }
+  const lastMatrixClose = text.lastIndexOf(']]');
+  if (lastMatrixClose >= 0) {
+    const slice = lastMatrixClose + 2 === text.length ? text : text.slice(0, lastMatrixClose + 2);
+    for (const m of slice.matchAll(/\[\[[^]*?\]\]/g)) n += (m[0].match(/[[,]\s*(?=[,\]])/g) ?? []).length;
+  }
   return n;
 }
 

@@ -55,4 +55,4 @@ node scripts/app-cli.mjs state --seed "a = 2" --seed "y = a x"
 node scripts/app-cli.mjs run --type "1/3 + 1/6" --press Enter --shot .shots/check.png
 ```
 
-Add `--phone` for a 390 x 844 touch screen and `--dark` for the dark color scheme. The scripts look for Chrome; set `BROWSER=msedge` to use Edge.
+Add `--phone` for a 390 x 844 touch screen and `--dark` for the dark color scheme. The scripts look for Chrome; set `BROWSER=msedge` to use Edge. If the machine's graphics driver has hung, `BROWSER_ANGLE=swiftshader` draws on the processor.

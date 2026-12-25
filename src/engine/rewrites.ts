@@ -5,6 +5,7 @@ import { BUILTINS } from './builtins';
 import { nodeSpan } from './diagnostics';
 import { warningNote } from './errors';
 import { tokenize, withoutThousands } from './lexer';
+import { Lru } from './memo';
 import { inParens, isMixed, parseSpanned, type Node, type Spanned } from './parser';
 
 export interface Rewrite {
@@ -72,6 +73,8 @@ function percentSums(n: Node, defined: Definition, worth: Worth, bound: readonly
   return out;
 }
 
+const spannedCache = new Lru<string, Spanned>(256);
+
 /**
  * bill + tip, with tip = 18%: 84.50 + 18% adds 18% of 84.50, but a name holds the number 0.18, so this adds 0.18. The
  * rewrite is bill * (1 + tip).
@@ -80,12 +83,15 @@ function percentSums(n: Node, defined: Definition, worth: Worth, bound: readonly
  */
 export function percentRewrite(ast: Node, text: string, defined: Definition, worth: Worth, params: readonly string[] = []): Rewrite | null {
   if (!percentSums(ast, defined, worth, params).length) return null;
-  let read: Spanned;
-  try {
-    // A bracket may go round part of the line, where 1,200 would be a point.
-    read = parseSpanned(withoutThousands(text));
-  } catch {
-    return null;
+  let read = spannedCache.get(text);
+  if (!read) {
+    try {
+      // A bracket may go round part of the line, where 1,200 would be a point.
+      read = parseSpanned(withoutThousands(text));
+    } catch {
+      return null;
+    }
+    spannedCache.set(text, read);
   }
   const sums = percentSums(read.tree, defined, worth, params);
   const rewritten = new Set<Node>(sums.map((s) => s.sum));

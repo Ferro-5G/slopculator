@@ -57,6 +57,19 @@ describe('grey slots', () => {
     expect(unfilled('det([[1, 2], [3, 4]])', info)).toBe(0);
     expect(unfilled('2+3', info)).toBe(0);
   });
+
+  it('handles deeply nested calls, quoted commas, unclosed calls and unclosed brackets in linear time', () => {
+    const nestedFilled = `${'max(1, '.repeat(200)}2${')'.repeat(200)}`;
+    const nestedMissing = `${'binompdf(10, 0.5, '.repeat(200)}${')'.repeat(200)}`;
+    expect(unfilled(nestedFilled, info)).toBe(0);
+    expect(unfilled(nestedMissing, info)).toBe(1);
+    expect(unfilled('max(1, binompdf(10, 0.5, ', info)).toBe(1);
+    expect(unfilled('superheat("R134a, alt", 30, 40)', info)).toBe(0);
+    expect(unfilled('log_2(1, )', info)).toBe(1);
+    expect(unfilled('['.repeat(4000), info)).toBe(0);
+    expect(unfilled('[['.repeat(2000), info)).toBe(0);
+    expect(unfilled(`${'[['.repeat(500)}1, ]]${'[['.repeat(500)}`, info)).toBe(1);
+  });
   it('names empty slots after the caret, never before it', () => {
     expect(shown('deriv(|, x, )')).toBe('expression / a');
     expect(at('deriv(|, x, )').pending).toBe(2);

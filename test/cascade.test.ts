@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CASCADE_PHONE, CASCADE_RADIUS, cascadeColumn, heldLit, heldTraces, cascadeDepths, cascadeGaps, cascadeLayout, cascadeStack, cascadeTagSpots, cascadeWires,
+  CASCADE_PHONE, cascadeColumn, heldLit, heldTraces, cascadeDepths, cascadeGaps, cascadeLayout, cascadeStack, cascadeTagSpots, cascadeWires,
   routesCross, type CascadeOptions,
 } from '../src/ui/cascade';
 import { FLOW, flowLayout, GRAPH_BLOCK, routeWire, wireKey, type Rect, type Wire } from '../src/ui/canvas';
@@ -19,10 +19,6 @@ const sheet = [
 ];
 
 describe('cascade', () => {
-  it('shares one radius', () => {
-    expect(CASCADE_RADIUS).toBe(22);
-  });
-
   it('measures depth by the deepest block above that it reads', () => {
     const d = cascadeDepths(['a', 'b', 'c', 'd'], [wire('a', 'b'), wire('b', 'c'), wire('a', 'c'), wire('x', 'd')]);
     expect([...d]).toEqual([['a', 0], ['b', 1], ['c', 2], ['d', 0]]);

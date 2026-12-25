@@ -105,29 +105,54 @@ function record(title: string, r: RecordRow[]): RecordV {
   return { ...plainRecord(title, r), decimal: true };
 }
 
+const MOIST_RANGE_SI: [number, number] = [-100, 200];
+const MOIST_RANGE_IP: [number, number] = [-148, 392];
+
 /** The temperatures the moist-air equations cover. */
-const moistAirRange = (si: boolean): [number, number] => (si ? [-100, 200] : [-148, 392]);
+const moistAirRange = (si: boolean): [number, number] => (si ? MOIST_RANGE_SI : MOIST_RANGE_IP);
 
 function checkDb(t: number, si: boolean): void {
   const [lo, hi] = moistAirRange(si);
   if (!(t >= lo && t <= hi)) fail(`Temperature must be from ${lo} to ${hi} ${si ? '°C' : '°F'} for moist air, got ${t}`);
 }
 
-/** Saturation pressure of water: psia, or kPa in SI. Over ice below the triple point. */
-function satPressure(t: number, si: boolean): number {
-  checkDb(t, si);
+const LN_1000 = Math.log(1000);
+
+/** Natural log of saturation pressure of water (psia, or kPa in SI), without range check. */
+function lnSatPressureRaw(t: number, si: boolean): number {
   if (si) {
     const T = t + 273.15;
     const ln = t <= 0.01
-      ? -5.6745359e3 / T + 6.3925247 - 9.677843e-3 * T + 6.2215701e-7 * T ** 2 + 2.0747825e-9 * T ** 3 - 9.484024e-13 * T ** 4 + 4.1635019 * Math.log(T)
-      : -5.8002206e3 / T + 1.3914993 - 4.8640239e-2 * T + 4.1764768e-5 * T ** 2 - 1.4452093e-8 * T ** 3 + 6.5459673 * Math.log(T);
-    return Math.exp(ln) / 1000;
+      ? -5.6745359e3 / T + 6.3925247 - 9.677843e-3 * T + 6.2215701e-7 * T * T + 2.0747825e-9 * T * T * T - 9.484024e-13 * T * T * T * T + 4.1635019 * Math.log(T)
+      : -5.8002206e3 / T + 1.3914993 - 4.8640239e-2 * T + 4.1764768e-5 * T * T - 1.4452093e-8 * T * T * T + 6.5459673 * Math.log(T);
+    return ln - LN_1000;
   }
   const T = t + 459.67;
-  const ln = t <= 32.018
-    ? -1.0214165e4 / T - 4.8932428 - 5.3765794e-3 * T + 1.9202377e-7 * T ** 2 + 3.5575832e-10 * T ** 3 - 9.0344688e-14 * T ** 4 + 4.1635019 * Math.log(T)
-    : -1.0440397e4 / T - 1.129465e1 - 2.7022355e-2 * T + 1.289036e-5 * T ** 2 - 2.4780681e-9 * T ** 3 + 6.5459673 * Math.log(T);
-  return Math.exp(ln);
+  return t <= 32.018
+    ? -1.0214165e4 / T - 4.8932428 - 5.3765794e-3 * T + 1.9202377e-7 * T * T + 3.5575832e-10 * T * T * T - 9.0344688e-14 * T * T * T * T + 4.1635019 * Math.log(T)
+    : -1.0440397e4 / T - 1.129465e1 - 2.7022355e-2 * T + 1.289036e-5 * T * T - 2.4780681e-9 * T * T * T + 6.5459673 * Math.log(T);
+}
+
+/** Derivative d(ln psat)/dt for safeguarded Newton inversion. */
+function dLnSatPressureRaw(t: number, si: boolean): number {
+  if (si) {
+    const T = t + 273.15;
+    const invT = 1 / T;
+    return t <= 0.01
+      ? 5.6745359e3 * invT * invT - 9.677843e-3 + 1.24431402e-6 * T + 6.2243475e-9 * T * T - 3.7936096e-12 * T * T * T + 4.1635019 * invT
+      : 5.8002206e3 * invT * invT - 4.8640239e-2 + 8.3529536e-5 * T - 4.3356279e-8 * T * T + 6.5459673 * invT;
+  }
+  const T = t + 459.67;
+  const invT = 1 / T;
+  return t <= 32.018
+    ? 1.0214165e4 * invT * invT - 5.3765794e-3 + 3.8404754e-7 * T + 1.06727496e-9 * T * T - 3.61378752e-13 * T * T * T + 4.1635019 * invT
+    : 1.0440397e4 * invT * invT - 2.7022355e-2 + 2.578072e-5 * T - 7.4342043e-9 * T * T + 6.5459673 * invT;
+}
+
+/** Saturation pressure of water: psia, or kPa in SI. Over ice below the triple point. */
+function satPressure(t: number, si: boolean): number {
+  checkDb(t, si);
+  return Math.exp(lnSatPressureRaw(t, si));
 }
 
 /** Standard-atmosphere pressure at an altitude in ft (psia), or m in SI (kPa). */
@@ -160,18 +185,55 @@ const densityOf = (t: number, w: number, p: number, si: boolean): number => (1 +
 
 const dryBulbFrom = (h: number, w: number, si: boolean): number => (si ? (h - 2501 * w) / (1.006 + 1.86 * w) : (h - 1061 * w) / (0.24 + 0.444 * w));
 
-function dewPointOf(vp: number, si: boolean): number {
+const LN_PSAT_MIN_SI = lnSatPressureRaw(-100, true);
+const LN_PSAT_MIN_IP = lnSatPressureRaw(-148, false);
+const LN_PSAT_TRIPLE_SI = lnSatPressureRaw(0.01, true);
+const LN_PSAT_TRIPLE_IP = lnSatPressureRaw(32.018, false);
+const LN_PSAT_MAX_SI = lnSatPressureRaw(200, true);
+const LN_PSAT_MAX_IP = lnSatPressureRaw(392, false);
+
+function dewPointFromLnVp(lnVp: number, si: boolean): number {
   const [lo, hi] = moistAirRange(si);
-  if (vp < satPressure(lo, si)) fail(`There is too little water vapor for a dew point above ${lo} ${si ? '°C' : '°F'}`);
-  const ln = Math.log(vp);
-  // Bisection on a monotonic curve. Each step halves the bracket, and 50 steps reach far below a displayed digit.
-  let a = lo, b = hi;
+  const lnMin = si ? LN_PSAT_MIN_SI : LN_PSAT_MIN_IP;
+  if (!(lnVp >= lnMin)) fail(`There is too little water vapor for a dew point above ${lo} ${si ? '°C' : '°F'}`);
+  if (lnVp === lnMin) return lo;
+  const lnMax = si ? LN_PSAT_MAX_SI : LN_PSAT_MAX_IP;
+  if (lnVp >= lnMax) return hi;
+  const tTriple = si ? 0.01 : 32.018;
+  const lnTriple = si ? LN_PSAT_TRIPLE_SI : LN_PSAT_TRIPLE_IP;
+  if (lnVp === lnTriple) return tTriple;
+  const off = si ? 273.15 : 459.67;
+  let a: number, b: number, lnA: number, lnB: number;
+  if (lnVp < lnTriple) {
+    a = lo; b = tTriple; lnA = lnMin; lnB = lnTriple;
+  } else {
+    a = tTriple; b = hi; lnA = lnTriple; lnB = lnMax;
+  }
+  // Clausius–Clapeyron initial guess: ln(pws) is nearly linear in 1/T.
+  const frac = (lnVp - lnA) / (lnB - lnA);
+  const invT = (1 / (a + off)) * (1 - frac) + (1 / (b + off)) * frac;
+  let t = 1 / invT - off;
+  if (!(t > a && t < b)) t = (a + b) / 2;
   for (let k = 0; k < 60; k++) {
-    const m = (a + b) / 2;
-    if (Math.log(satPressure(m, si)) < ln) a = m;
-    else b = m;
+    const f = lnSatPressureRaw(t, si) - lnVp;
+    if (f < 0) a = t;
+    else b = t;
+    if (Math.abs(f) <= 1e-13 || b - a <= 1e-12) return t;
+    const df = dLnSatPressureRaw(t, si);
+    let next = t - f / df;
+    if (!(next > a && next < b)) next = (a + b) / 2;
+    if (Math.abs(next - t) <= 1e-12) return next;
+    t = next;
   }
   return (a + b) / 2;
+}
+
+function dewPointOf(vp: number, si: boolean): number {
+  const [lo] = moistAirRange(si);
+  const pMin = satPressure(lo, si);
+  if (!(vp > 0) || vp < pMin) fail(`There is too little water vapor for a dew point above ${lo} ${si ? '°C' : '°F'}`);
+  if (vp === pMin) return lo;
+  return dewPointFromLnVp(Math.log(vp), si);
 }
 
 const dewPointFromVp = (t: number, vp: number, si: boolean): number => Math.min(dewPointOf(vp, si), t);
@@ -196,17 +258,51 @@ function humRatioFromWb(t: number, wb: number, p: number, si: boolean): number {
   return w;
 }
 
-function wetBulbInRange(t: number, w: number, p: number, si: boolean): number | null {
+function wetBulbInRange(t: number, w: number, p: number, si: boolean, knownDp?: number | null): number | null {
   const [min] = moistAirRange(si);
-  const vp = vaporPressure(w, p);
-  let lo = vp < satPressure(min, si) ? min : dewPointFromVp(t, vp, si), hi = t;
-  if (satPressure(lo, si) >= p || humRatioFromWb(t, lo, p, si) > w + 1e-12) return null;
-  for (let k = 0; k < 60 && hi - lo > 1e-10; k++) {
-    const m = (lo + hi) / 2;
-    if (satPressure(m, si) >= p || humRatioFromWb(t, m, p, si) > w) hi = m;
-    else lo = m;
+  let lo: number;
+  if (knownDp !== undefined) {
+    lo = knownDp === null ? min : knownDp;
+  } else {
+    const vp = vaporPressure(w, p);
+    const lnMin = si ? LN_PSAT_MIN_SI : LN_PSAT_MIN_IP;
+    lo = vp <= 0 || Math.log(vp) < lnMin ? min : Math.min(dewPointFromLnVp(Math.log(vp), si), t);
   }
-  return (lo + hi) / 2;
+  let hi = t;
+  const lnP = Math.log(p);
+  if (lnSatPressureRaw(lo, si) >= lnP) return null;
+  const fLo = humRatioFromWb(t, lo, p, si) - w;
+  if (fLo > 1e-12) return null;
+  if (fLo >= 0 || hi - lo <= 1e-10) return lo;
+  // Cap upper bracket strictly below boiling so humRatioFromWb is finite and monotone on [lo, hi].
+  if (lnSatPressureRaw(hi, si) >= lnP) {
+    hi = Math.min(t, dewPointFromLnVp(lnP - 1e-9, si));
+    if (hi <= lo) return lo;
+  }
+  let fHi = humRatioFromWb(t, hi, p, si) - w;
+  if (fHi <= 0) return hi;
+  // Safeguarded secant on the monotone wet-bulb curve; converges in 3–5 iterations.
+  let a = lo, b = hi, fa = fLo, fb = fHi;
+  let xPrev = a, fPrev = fa;
+  let x = a + (b - a) * (-fa / (fb - fa));
+  for (let k = 0; k < 60 && b - a > 1e-10; k++) {
+    if (!(x > a && x < b)) x = (a + b) / 2;
+    const fx = humRatioFromWb(t, x, p, si) - w;
+    if (Math.abs(fx) <= 1e-13 * Math.max(1e-4, w)) return x;
+    if (fx > 0) { b = x; fb = fx; }
+    else { a = x; fa = fx; }
+    let next = (a + b) / 2;
+    const df = fx - fPrev;
+    if (df !== 0) {
+      const sec = x - fx * ((x - xPrev) / df);
+      if (Math.abs(sec - x) <= 1e-10 && sec >= a && sec <= b) return sec;
+      const margin = 1e-4 * (b - a);
+      if (sec > a + margin && sec < b - margin) next = sec;
+    }
+    xPrev = x; fPrev = fx;
+    x = next;
+  }
+  return (a + b) / 2;
 }
 
 function wetBulbFromW(t: number, w: number, p: number, si: boolean): number {
@@ -223,8 +319,10 @@ function airRecord(title: string, t: number, w: number, p: number, si: boolean):
   const vp = vaporPressure(w, p);
   const rh = vp / satPressure(t, si);
   const [min] = moistAirRange(si);
-  const wb = rh > 1 ? t : wetBulbInRange(t, w, p, si);
-  const dp = vp < satPressure(min, si) ? null : rh > 1 ? dewPointOf(vp, si) : dewPointFromVp(t, vp, si);
+  const lnMin = si ? LN_PSAT_MIN_SI : LN_PSAT_MIN_IP;
+  const lnVp = vp > 0 ? Math.log(vp) : -Infinity;
+  const dp = lnVp < lnMin ? null : rh > 1 ? dewPointFromLnVp(lnVp, si) : Math.min(dewPointFromLnVp(lnVp, si), t);
+  const wb = rh > 1 ? t : wetBulbInRange(t, w, p, si, dp);
   const below = text(`Below ${min} ${si ? '°C' : '°F'}`);
   const r: RecordRow[] = [
     { key: 'Tdb', label: `Dry bulb (${si ? '°C' : '°F'})`, value: round(t, 2) },
@@ -337,18 +435,28 @@ const AIR_NU = 1.516e-5; // m²/s
 const GALV_ROUGHNESS = 9e-5; // m, galvanized steel with longitudinal seams
 const IN_WC = 249.089; // Pa
 
+const TWO_OVER_LN10 = 2 / Math.LN10;
+
 /** Pressure loss in Pa/m for air in a round duct, by Darcy and Colebrook. */
 function darcyLoss(flowM3: number, dM: number, rho: number): number {
   if (flowM3 === 0) return 0;
   const v = (flowM3 / dM) / ((Math.PI / 4) * dM);
   const re = (v * dM) / AIR_NU;
   if (re < 2300) return ((32 * rho * AIR_NU * v) / dM) / dM;
-  let f = 0.02;
-  for (let k = 0; k < 40; k++) {
-    const next = (-2 * Math.log10(GALV_ROUGHNESS / dM / 3.7 + 2.51 / (re * Math.sqrt(f)))) ** -2;
-    if (Math.abs(next - f) < 1e-12) { f = next; break; }
-    f = next;
+  // Solve x + (2/ln 10) ln(A + B x) = 0 for x = 1/√f by Newton (converges to 1e-13 in 2–3 steps).
+  const A = GALV_ROUGHNESS / (3.7 * dM);
+  const B = 2.51 / re;
+  let x = -TWO_OVER_LN10 * Math.log(A + 12 / re);
+  if (!(x > 0)) x = 1;
+  for (let k = 0; k < 8; k++) {
+    const u = A + B * x;
+    const g = x + TWO_OVER_LN10 * Math.log(u);
+    const dg = 1 + (TWO_OVER_LN10 * B) / u;
+    const dx = g / dg;
+    x -= dx;
+    if (Math.abs(dx) <= 1e-13 * x) break;
   }
+  const f = 1 / (x * x);
   return ((f / dM) * rho * v * v) / 2;
 }
 
@@ -394,31 +502,43 @@ function cubicFour(t: number, a: number, b: number, c: number, d: number): numbe
   );
 }
 
-function cubicAt(xs: number[], y: number[], x: number): number {
+// Precomputed inverse Lagrange denominators for every 4-point stencil of REF_SUPERHEATS.
+const SH_STENCIL_COUNT = REF_SUPERHEATS.length - 3;
+const SH_INV = Array.from({ length: SH_STENCIL_COUNT }, (_, i) => {
+  const x0 = REF_SUPERHEATS[i], x1 = REF_SUPERHEATS[i + 1], x2 = REF_SUPERHEATS[i + 2], x3 = REF_SUPERHEATS[i + 3];
+  return [
+    1 / ((x0 - x1) * (x0 - x2) * (x0 - x3)),
+    1 / ((x1 - x0) * (x1 - x2) * (x1 - x3)),
+    1 / ((x2 - x0) * (x2 - x1) * (x2 - x3)),
+    1 / ((x3 - x0) * (x3 - x1) * (x3 - x2)),
+  ] as const;
+});
+
+function shStencil(sh: number): number {
   let i = 0;
-  while (i < xs.length - 4 && x > xs[i + 2]) i++;
-  let r = 0;
-  for (let j = i; j < i + 4; j++) {
-    let l = y[j];
-    for (let k = i; k < i + 4; k++) if (k !== j) l *= (x - xs[k]) / (xs[j] - xs[k]);
-    r += l;
-  }
-  return r;
+  const max = SH_STENCIL_COUNT - 1;
+  while (i < max && sh > REF_SUPERHEATS[i + 2]) i++;
+  return i;
 }
 
 const canonicalRef = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/^r(?=\d)/, '');
 
 const REF_INDEX = new Map<string, (typeof REFRIGERANTS)[number]>();
+const REF_EXACT = new Map<string, (typeof REFRIGERANTS)[number]>();
 for (const r of REFRIGERANTS) {
+  REF_EXACT.set(r.name, r);
   REF_INDEX.set(canonicalRef(r.name), r);
-  for (const a of r.aka) REF_INDEX.set(canonicalRef(a), r);
+  for (const a of r.aka) {
+    REF_EXACT.set(a, r);
+    REF_INDEX.set(canonicalRef(a), r);
+  }
 }
 
 const refNames = (): string => REFRIGERANTS.map((r) => r.name).join(', ');
 
 function refArg(v: Value): RefData {
   if (typeof v !== 'object' || v.t !== 'text') fail(`Enter the refrigerant first in quotes, like "R410A"`);
-  const r = REF_INDEX.get(canonicalRef(v.s));
+  const r = REF_EXACT.get(v.s) ?? REF_INDEX.get(canonicalRef(v.s));
   if (!r) fail(`No table for refrigerant "${v.s}". Available: ${refNames()}`);
   return r.data();
 }
@@ -434,13 +554,44 @@ function satPos(r: RefData, f: number): number {
   return (Math.min(f, r.top) - REF_T_MIN) / REF_SAT_STEP;
 }
 
+function cubicFourDeriv(t: number, a: number, b: number, c: number, d: number): number {
+  const t2 = 3 * t * t;
+  return (
+    (a * -(t2 - 12 * t + 11)) / 6 +
+    (b * (t2 - 10 * t + 6)) / 2 -
+    (c * (t2 - 8 * t + 3)) / 2 +
+    (d * (t2 - 6 * t + 2)) / 6
+  );
+}
+
+interface RefLogs {
+  logPb: number[];
+  logPd: number[];
+  logVv: number[];
+  logGv: number[][];
+}
+const refLogsCache = new WeakMap<RefData, RefLogs>();
+
+function refLogs(r: RefData): RefLogs {
+  let logs = refLogsCache.get(r);
+  if (!logs) {
+    const logPb = r.pb.map(Math.log);
+    logs = {
+      logPb,
+      logPd: r.pd ? r.pd.map(Math.log) : logPb,
+      logVv: r.vv.map(Math.log),
+      logGv: r.gv.map((row) => row.map(Math.log)),
+    };
+    refLogsCache.set(r, logs);
+  }
+  return logs;
+}
+
 /** Absolute saturation pressure in kPa. Log pressure is close to a straight line in temperature, so it interpolates well. */
 function satKpa(r: RefData, f: number, dew: boolean): number {
-  const y = dew && r.pd ? r.pd : r.pb;
-  logCache.set(y, logCache.get(y) ?? y.map(Math.log));
-  return Math.exp(cubic(logCache.get(y)!, satPos(r, f)));
+  const logs = refLogs(r);
+  return Math.exp(cubic(dew ? logs.logPd : logs.logPb, satPos(r, f)));
 }
-const logCache = new Map<number[], number[]>();
 
 /** The saturation temperature in °F at an absolute pressure in kPa. */
 function satF(r: RefData, kpa: number, dew: boolean): number {
@@ -453,13 +604,32 @@ function satF(r: RefData, kpa: number, dew: boolean): number {
   }
   if (kpa <= lo) return REF_T_MIN;
   if (kpa >= hi) return r.top;
-  let a = REF_T_MIN, b = r.top;
-  for (let k = 0; k < 50; k++) {
-    const m = (a + b) / 2;
-    if (satKpa(r, m, dew) < kpa) a = m;
-    else b = m;
+  const logs = refLogs(r);
+  const lp = dew ? logs.logPd : logs.logPb;
+  const target = Math.log(kpa);
+  // Binary search the sorted log-pressure grid to isolate the exact cell [i, i + 1].
+  let loIdx = 0, hiIdx = lp.length - 1;
+  while (hiIdx - loIdx > 1) {
+    const mid = (loIdx + hiIdx) >> 1;
+    if (lp[mid] <= target) loIdx = mid;
+    else hiIdx = mid;
   }
-  return (a + b) / 2;
+  const start = Math.max(0, Math.min(lp.length - 4, loIdx - 1));
+  const y0 = lp[start], y1 = lp[start + 1], y2 = lp[start + 2], y3 = lp[start + 3];
+  let a = loIdx - start, b = a + 1;
+  let t = a + (target - lp[loIdx]) / (lp[loIdx + 1] - lp[loIdx]);
+  for (let k = 0; k < 60; k++) {
+    const f = cubicFour(t, y0, y1, y2, y3) - target;
+    if (f < 0) a = t;
+    else b = t;
+    if (Math.abs(f) <= 1e-13 || b - a <= 1e-13) break;
+    const df = cubicFourDeriv(t, y0, y1, y2, y3);
+    let next = df !== 0 ? t - f / df : (a + b) / 2;
+    if (!(next > a && next < b)) next = (a + b) / 2;
+    if (Math.abs(next - t) <= 1e-13) { t = next; break; }
+    t = next;
+  }
+  return REF_T_MIN + (start + t) * REF_SAT_STEP;
 }
 
 /** Local atmosphere in kPa, so gauge pressures work at altitude. */
@@ -470,11 +640,12 @@ const absToGauge = (kpa: number, atm: number, si: boolean): number => (si ? kpa 
 /** Saturation at a temperature: pressures, then liquid and vapor properties in table units. */
 function satState(r: RefData, f: number) {
   const pos = satPos(r, f);
+  const logs = refLogs(r);
   return {
-    pb: satKpa(r, f, false), pd: satKpa(r, f, true),
+    pb: Math.exp(cubic(logs.logPb, pos)), pd: Math.exp(cubic(logs.logPd, pos)),
     hl: cubic(r.hl, pos), hv: cubic(r.hv, pos),
     sl: cubic(r.sl, pos), sv: cubic(r.sv, pos),
-    dl: cubic(r.dl, pos), vv: Math.exp(cubic(r.vv.map(Math.log), pos)),
+    dl: cubic(r.dl, pos), vv: Math.exp(cubic(logs.logVv, pos)),
   };
 }
 
@@ -485,16 +656,83 @@ const MAX_SUPERHEAT = REF_SUPERHEATS[REF_SUPERHEATS.length - 1];
 /** A superheated vapor property from a table, at a dew point (°F) and the °F above it. */
 function gas(table: number[][], dewF: number, sh: number): number {
   const pos = (dewF - REF_T_MIN) / REF_GAS_STEP, i = cubicStart(table.length, pos);
-  const sample = (j: number) => cubicAt(REF_SUPERHEATS, table[j], sh);
-  return cubicFour(pos - i, sample(i), sample(i + 1), sample(i + 2), sample(i + 3));
+  const s = shStencil(sh);
+  const x0 = REF_SUPERHEATS[s], x1 = REF_SUPERHEATS[s + 1], x2 = REF_SUPERHEATS[s + 2], x3 = REF_SUPERHEATS[s + 3];
+  const d0 = sh - x0, d1 = sh - x1, d2 = sh - x2, d3 = sh - x3;
+  const inv = SH_INV[s];
+  const c0 = d1 * d2 * d3 * inv[0];
+  const c1 = d0 * d2 * d3 * inv[1];
+  const c2 = d0 * d1 * d3 * inv[2];
+  const c3 = d0 * d1 * d2 * inv[3];
+  const r0 = table[i], r1 = table[i + 1], r2 = table[i + 2], r3 = table[i + 3];
+  return cubicFour(
+    pos - i,
+    c0 * r0[s] + c1 * r0[s + 1] + c2 * r0[s + 2] + c3 * r0[s + 3],
+    c0 * r1[s] + c1 * r1[s + 1] + c2 * r1[s + 2] + c3 * r1[s + 3],
+    c0 * r2[s] + c1 * r2[s + 1] + c2 * r2[s + 2] + c3 * r2[s + 3],
+    c0 * r3[s] + c1 * r3[s + 1] + c2 * r3[s + 2] + c3 * r3[s + 3],
+  );
 }
 
-function superheatWhere(table: number[][], dewF: number, target: number): number {
-  let a = 0, b = MAX_SUPERHEAT;
-  for (let k = 0; k < 50; k++) {
-    const m = (a + b) / 2;
-    if (gas(table, dewF, m) < target) a = m;
-    else b = m;
+const superheatProfileS = new Float64Array(REF_SUPERHEATS.length);
+const superheatProfileH = new Float64Array(REF_SUPERHEATS.length);
+
+function projectGasRow(table: number[][], dewF: number, out: Float64Array): void {
+  const pos = (dewF - REF_T_MIN) / REF_GAS_STEP, i = cubicStart(table.length, pos);
+  const t = pos - i;
+  const w0 = (-(t - 1) * (t - 2) * (t - 3)) / 6;
+  const w1 = (t * (t - 2) * (t - 3)) / 2;
+  const w2 = (-t * (t - 1) * (t - 3)) / 2;
+  const w3 = (t * (t - 1) * (t - 2)) / 6;
+  const r0 = table[i], r1 = table[i + 1], r2 = table[i + 2], r3 = table[i + 3];
+  const n = REF_SUPERHEATS.length;
+  for (let c = 0; c < n; c++) {
+    out[c] = w0 * r0[c] + w1 * r1[c] + w2 * r2[c] + w3 * r3[c];
+  }
+}
+
+function evalProfile(profile: Float64Array, sh: number): number {
+  const s = shStencil(sh);
+  const x0 = REF_SUPERHEATS[s], x1 = REF_SUPERHEATS[s + 1], x2 = REF_SUPERHEATS[s + 2], x3 = REF_SUPERHEATS[s + 3];
+  const d0 = sh - x0, d1 = sh - x1, d2 = sh - x2, d3 = sh - x3;
+  const inv = SH_INV[s];
+  return (
+    profile[s] * (d1 * d2 * d3 * inv[0]) +
+    profile[s + 1] * (d0 * d2 * d3 * inv[1]) +
+    profile[s + 2] * (d0 * d1 * d3 * inv[2]) +
+    profile[s + 3] * (d0 * d1 * d2 * inv[3])
+  );
+}
+
+function solveProfile(profile: Float64Array, target: number): number {
+  const n = REF_SUPERHEATS.length;
+  if (target <= profile[0]) return 0;
+  if (target >= profile[n - 1]) return MAX_SUPERHEAT;
+  let cell = 0;
+  while (cell < n - 2 && profile[cell + 1] < target) cell++;
+  let a = REF_SUPERHEATS[cell], b = REF_SUPERHEATS[cell + 1];
+  const s = Math.max(0, Math.min(SH_STENCIL_COUNT - 1, cell - 1));
+  const x0 = REF_SUPERHEATS[s], x1 = REF_SUPERHEATS[s + 1], x2 = REF_SUPERHEATS[s + 2], x3 = REF_SUPERHEATS[s + 3];
+  const inv = SH_INV[s];
+  const p0 = profile[s] * inv[0];
+  const p1 = profile[s + 1] * inv[1];
+  const p2 = profile[s + 2] * inv[2];
+  const p3 = profile[s + 3] * inv[3];
+  let x = a + (b - a) * ((target - profile[cell]) / (profile[cell + 1] - profile[cell]));
+  for (let k = 0; k < 60 && b - a > 1e-11; k++) {
+    const d0 = x - x0, d1 = x - x1, d2 = x - x2, d3 = x - x3;
+    const fx = p0 * d1 * d2 * d3 + p1 * d0 * d2 * d3 + p2 * d0 * d1 * d3 + p3 * d0 * d1 * d2 - target;
+    if (fx < 0) a = x;
+    else b = x;
+    if (Math.abs(fx) <= 1e-13 * Math.max(1, Math.abs(target))) return x;
+    const df = p0 * (d2 * d3 + d1 * d3 + d1 * d2)
+      + p1 * (d2 * d3 + d0 * d3 + d0 * d2)
+      + p2 * (d1 * d3 + d0 * d3 + d0 * d1)
+      + p3 * (d1 * d2 + d0 * d2 + d0 * d1);
+    let next = df !== 0 ? x - fx / df : (a + b) / 2;
+    if (!(next > a && next < b)) next = (a + b) / 2;
+    if (Math.abs(next - x) <= 1e-11) return next;
+    x = next;
   }
   return (a + b) / 2;
 }
@@ -515,21 +753,24 @@ function cycle(r: RefData, te: number, tc: number, sh: number, sc: number, eta: 
   if (tc > r.top - 3) fail(`${r.name} condensing at ${round(tc, 1)} °F is too close to the end of its table (${r.top} °F, critical ${r.tc} °F)`);
   if (dewC > gasTop(r) || te > gasTop(r)) fail(`${r.name}'s vapor table stops at ${gasTop(r)} °F, below this condensing temperature`);
   if (sh > MAX_SUPERHEAT) fail(`Superheat is limited to ${MAX_SUPERHEAT} °F, got ${sh}`);
-  const h1 = gas(r.gh, te, sh), s1 = gas(r.gs, te, sh), v1 = Math.exp(gas(r.gv.map((row) => row.map(Math.log)), te, sh));
+  const h1 = gas(r.gh, te, sh), s1 = gas(r.gs, te, sh), v1 = Math.exp(gas(refLogs(r).logGv, te, sh));
   const h3 = cubic(r.hl, satPos(r, tc - sc));
-  const satS = gas(r.gs, dewC, 0), satH = gas(r.gh, dewC, 0);
+  projectGasRow(r.gs, dewC, superheatProfileS);
+  projectGasRow(r.gh, dewC, superheatProfileH);
+  const last = REF_SUPERHEATS.length - 1;
+  const satS = superheatProfileS[0], satH = superheatProfileH[0];
   let h2s: number;
   if (s1 >= satS) {
-    if (s1 > gas(r.gs, dewC, MAX_SUPERHEAT)) dischargeTooHigh(r);
-    h2s = gas(r.gh, dewC, superheatWhere(r.gs, dewC, s1));
+    if (s1 > superheatProfileS[last]) dischargeTooHigh(r);
+    h2s = evalProfile(superheatProfileH, solveProfile(superheatProfileS, s1));
   } else {
     // Fluids like R-600a can finish compression still wet: follow entropy back from saturated vapor.
     h2s = satH - ((dewC + 459.67) * 5 / 9) * (satS - s1);
   }
   const w = (h2s - h1) / eta;
   const h2 = h1 + w;
-  if (h2 > gas(r.gh, dewC, MAX_SUPERHEAT)) dischargeTooHigh(r);
-  const dischargeF = dewC + (h2 > satH ? superheatWhere(r.gh, dewC, h2) : 0);
+  if (h2 > superheatProfileH[last]) dischargeTooHigh(r);
+  const dischargeF = dewC + (h2 > satH ? solveProfile(superheatProfileH, h2) : 0);
   return { pe: satKpa(r, te, true), pc, h1, h3, h2, w, q: h1 - h3, v1, dischargeF };
 }
 
@@ -675,15 +916,38 @@ export function registerHvac(register: Def): void {
   def('ductsize', withUnits(2, 2, 'ductsize(cfm, loss): round duct in inches for a friction rate, in. w.c. per 100 ft. Last input "SI" for L/s, Pa/m and mm', (a, si) => {
     const q = toM3(pos(num(a[0], 'Airflow'), 'Airflow'), si);
     const target = pos(num(a[1], 'Friction rate'), 'Friction rate');
-    let lo = 1e-3, hi = 100;
-    const loss = (d: number) => lossOut(darcyLoss(q, d, rhoFor(si)), si);
-    if (!(loss(lo) >= target && loss(hi) <= target)) fail('No duct diameter in the sizing range gives that friction rate');
-    for (let k = 0; k < 80; k++) {
-      const m = Math.sqrt(lo * hi);
-      if (loss(m) > target) lo = m;
-      else hi = m;
+    const rho = rhoFor(si);
+    const targetPa = si ? target : (target * IN_WC) / 30.48;
+    const lo = 1e-3, hi = 100;
+    const fLoVal = darcyLoss(q, lo, rho), fHiVal = darcyLoss(q, hi, rho);
+    if (!(fLoVal >= targetPa && fHiVal <= targetPa)) fail('No duct diameter in the sizing range gives that friction rate');
+    if (fLoVal === targetPa) return si ? lo * 1000 : lo / 0.0254;
+    if (fHiVal === targetPa) return si ? hi * 1000 : hi / 0.0254;
+    // ln(loss) is nearly linear in ln(d) with slope ≈ −5, so safeguarded log-space secant converges in ~4 steps.
+    const lnTarget = Math.log(targetPa);
+    let ua = Math.log(lo), ub = Math.log(hi);
+    let fa = Math.log(fLoVal) - lnTarget, fb = Math.log(fHiVal) - lnTarget;
+    const qOverA = (4 * q) / Math.PI;
+    let u = 0.2 * Math.log((0.02 * rho * qOverA * qOverA) / (2 * targetPa));
+    if (!(u > ua && u < ub)) u = ua + (ub - ua) * (fa / (fa - fb));
+    let uPrev = ua, fPrev = fa;
+    for (let k = 0; k < 60 && ub - ua > 1e-13; k++) {
+      if (!(u > ua && u < ub)) u = (ua + ub) / 2;
+      const fu = Math.log(darcyLoss(q, Math.exp(u), rho)) - lnTarget;
+      if (Math.abs(fu) <= 1e-13) { ua = ub = u; break; }
+      if (fu > 0) { ua = u; fa = fu; }
+      else { ub = u; fb = fu; }
+      let next = (ua + ub) / 2;
+      const df = fu - fPrev;
+      if (df !== 0) {
+        const sec = u - fu * ((u - uPrev) / df);
+        const margin = 1e-4 * (ub - ua);
+        if (sec > ua + margin && sec < ub - margin) next = sec;
+      }
+      uPrev = u; fPrev = fu;
+      u = next;
     }
-    const d = Math.sqrt(lo * hi);
+    const d = Math.exp((ua + ub) / 2);
     return si ? d * 1000 : d / 0.0254;
   }));
   def('ductdia', withUnits(2, 2, 'ductdia(cfm, fpm): round duct in inches for an air velocity. Last input "SI" for L/s, m/s and mm', (a, si) =>
@@ -694,14 +958,27 @@ export function registerHvac(register: Def): void {
   def('eqdia', { min: 2, max: 2, usage: 'eqdia(w, h) = 1.30(wh)^0.625/(w + h)^0.25, the round duct with the same friction', fn: (a) => eqDiameter(pos(num(a[0], 'Width'), 'Width'), pos(num(a[1], 'Height'), 'Height')) });
   def('rectduct', { min: 2, max: 2, usage: 'rectduct(d, w): the other side of a rectangular duct equal to round size d', fn: (a) => {
     const d = pos(num(a[0], 'Diameter'), 'Diameter'), w = pos(num(a[1], 'Width'), 'Width');
-    let lo = Number.MIN_VALUE, hi = Number.MAX_VALUE;
-    if (!(eqDiameter(w, lo) <= d && eqDiameter(w, hi) >= d)) fail('No representable duct height gives that diameter');
-    for (let k = 0; k < 120; k++) {
-      const m = Math.sqrt(lo) * Math.sqrt(hi);
-      if (eqDiameter(w, m) < d) lo = m;
-      else hi = m;
+    // Solve 0.625 u − 0.25 ln(1 + e^u) = ln(d / (1.3 w)) for u = ln(h / w). Derivative is strictly in [0.375, 0.625].
+    const lnW = Math.log(w);
+    const target = Math.log(d) - lnW - Math.log(1.3);
+    let u = target <= 0 ? target / 0.625 : target / 0.375;
+    for (let k = 0; k < 12; k++) {
+      const log1pExp = u > 0 ? u + Math.log1p(Math.exp(-u)) : Math.log1p(Math.exp(u));
+      const g = 0.625 * u - 0.25 * log1pExp - target;
+      const sig = u > 0 ? 1 / (1 + Math.exp(-u)) : Math.exp(u) / (1 + Math.exp(u));
+      const step = g / (0.625 - 0.25 * sig);
+      u -= step;
+      if (Math.abs(step) <= 1e-14 * Math.max(1, Math.abs(u))) break;
     }
-    return Math.sqrt(lo) * Math.sqrt(hi);
+    const lnH = lnW + u;
+    const h = Math.exp(lnH);
+    if (!(h > 0 && Number.isFinite(h))) {
+      if (!(eqDiameter(w, Number.MIN_VALUE) <= d && eqDiameter(w, Number.MAX_VALUE) >= d)) {
+        fail('No representable duct height gives that diameter');
+      }
+      return lnH > 0 ? Number.MAX_VALUE : Number.MIN_VALUE;
+    }
+    return h;
   } });
   def('velpressure', withUnits(1, 1, 'velpressure(fpm) = (V/4005)², in. w.c., standard air. Last input "SI": 0.602·V² in Pa, V in m/s', (a, si) =>
     mapNum(a[0], (v) => (si ? 0.602 * v * v : (v / 4005) ** 2), 'velpressure')));

@@ -14,6 +14,16 @@
  * What sits inside the glass, a control, a well or a key, is a tint of it, so these colours let the glass through.
  */
 
+/* @fontsource-variable/inter ships no latin-only CSS entry; inline only the Latin wght subset (~228 KB smaller than all 7 subsets). */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
 /* The app's exponents (10⁶⁰, 10⁻⁵, sin⁻¹) come from one tight set, built by scripts/build-fonts.py. The Latin
    subsets only have ¹²³, so an exponent on the graph's labels would otherwise mix faces and space out. */
 @font-face {
@@ -242,12 +252,14 @@ html, body, #app {
   min-width: 0;
 }
 
+.row-card { contain: layout style; }
 .row-card:focus-within > .row-actions { transition: none !important; }
 /* One line's actions at a time: those of the line under the pointer, unless the keyboard is in the others. */
-:root:has(.row-card:hover) .row-card:not(:hover) > .row-actions:not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
+.sheet-col[data-card-hover] .row-card[data-editing]:not(:hover) > .row-actions:not([data-kb-focus]),
+.sheet-col[data-card-hover] .row-card:focus-within:not(:hover) > .row-actions:not([data-kb-focus]) { opacity: 0; pointer-events: none; }
 /* A line that was only pressed with a mouse keeps the focus. Its actions go with the pointer all the same. */
 @media (hover: hover) {
-  .row-card:not(:hover, :has(:focus-visible)) > .row-actions:not([data-editing]) { opacity: 0; pointer-events: none; }
+  .row-card:focus-within:not(:hover, [data-kb-focus]) > .row-actions:not([data-editing]) { opacity: 0; pointer-events: none; }
 }
 
 .row-card .math-view {
@@ -274,10 +286,10 @@ html, body, #app {
 .row-card:hover .m-drag, .row-main:focus-visible .m-drag, .ph-block[data-selected] .m-drag { text-decoration-color: var(--muted-foreground); }
 .m-drag:hover, .m-drag[data-picked] { color: var(--accent-ink); text-decoration: underline 1.5px solid var(--accent-ink); }
 .m-drag[data-picked] { background: color-mix(in srgb, var(--accent-ink) 16%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-ink) 16%, transparent); }
-.row-main:has([data-picked]) { cursor: ew-resize; }
+.row-main[data-picked-number] { cursor: ew-resize; }
 /* A finger drags a number sideways, and still scrolls the sheet up and down. A picked phone line takes a finger that lands
    near a number too, so its whole formula gives up its own sideways scrolling, which it has again once let go. */
-.m-drag, .ph-block[data-selected] .row-main:has([data-at]), .ph-block[data-selected] .row-main:has([data-at]) .math-view { touch-action: pan-y; }
+.m-drag, .ph-block[data-selected] .row-main[data-has-numbers], .ph-block[data-selected] .row-main[data-has-numbers] .math-view { touch-action: pan-y; }
 /* What the drag did to an answer. Its width is set, so the line doesn't jump as the digits change. */
 .row-delta { min-width: 6.5ch; text-align: right; font: 600 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
 .m-str { font-family: var(--font-mono); font-size: 0.85em; color: var(--math-string); }
@@ -631,7 +643,6 @@ html, body, #app {
   --ph-header-space: calc(62px + var(--safe-top));
   background: var(--ph-bg);
   color: var(--ph-ink);
-  transition: --ph-deck-tint 360ms cubic-bezier(.2, .8, .2, 1), --ph-deck-partner 360ms cubic-bezier(.2, .8, .2, 1);
   --foreground: var(--ph-ink);
   --muted-foreground: var(--ph-ink3);
   --border: var(--ph-rule);
@@ -659,6 +670,10 @@ html, body, #app {
   --glass-fill-hover: var(--ph-card-fill);
   --glass-edge: var(--ph-card-edge);
   --glass-shadow: var(--ph-card-shadow);
+}
+
+.ph-air, .ph-dock {
+  transition: --ph-deck-tint 360ms cubic-bezier(.2, .8, .2, 1), --ph-deck-partner 360ms cubic-bezier(.2, .8, .2, 1);
 }
 
 /* The air behind the lines: two soft clouds of the chosen deck tint and its analogous shade, matched to iOS Skia's deep OLED falloff. */
@@ -704,7 +719,7 @@ html, body, #app {
   cursor: pointer;
   outline: none;
 }
-.ph-glass:focus-visible { box-shadow: 0 0 0 2px var(--ph-accent); }
+.ph-glass:focus-visible { outline: 2px solid var(--ph-accent); outline-offset: 0; }
 .ph-glass:active { background: color-mix(in srgb, var(--ph-ink) 18%, transparent); }
 /* 34px to the eye, as on the phone app; a finger gets 44. */
 .ph-glass::after { content: ''; position: absolute; inset: -6px -2px; }
@@ -807,7 +822,7 @@ html, body, #app {
 .ph .ph-block .row-right { gap: 7px; }
 .ph .ph-block .math-view { font-size: 20px; line-height: 1.3; }
 /* A line with an answer is the small print beside it: the answer is what the eye came for. */
-.ph .ph-block[data-kind='line'] .row-main:has(.row-answer) .math-view { font-size: 15px; color: var(--ph-ink2); }
+.ph .ph-block[data-kind='line'] .row-main[data-has-answer] .math-view { font-size: 15px; color: var(--ph-ink2); }
 .ph .ph-eq { color: var(--ph-ink3); font: 400 18px/1 var(--font-sans); }
 .ph .ph-block .row-answer {
   max-width: 210px;
@@ -1077,7 +1092,7 @@ html, body, #app {
 }
 .ph[data-plain] .ph-enter { box-shadow: none; }
 .ph-enter:active { scale: 0.96; }
-.ph-enter:focus-visible { box-shadow: 0 0 0 2px var(--ph-bg), 0 0 0 4px var(--ph-accent); }
+.ph-enter:focus-visible { outline: 2px solid var(--ph-accent); outline-offset: 2px; }
 
 /* iOS ToastHost pill: dark frosted glass with plain bold accent Undo text, no boxed button inside the pill. */
 .ph-toast {
@@ -1202,7 +1217,7 @@ html, body, #app {
   outline: none;
   transition: color 200ms ease, border-color 180ms ease;
 }
-.ph-tab:focus-visible { box-shadow: 0 0 0 2px var(--ph-accent); }
+.ph-tab:focus-visible { outline: 2px solid var(--ph-accent); outline-offset: 0; }
 .ph-tab[aria-checked='true'], .ph-tab[aria-pressed='true'] {
   padding: 0 clamp(8px, 2.4vw, 11px);
   color: var(--tab-on, var(--ph-on-accent));
@@ -1260,7 +1275,7 @@ html, body, #app {
 .ph-key:nth-child(-n+6) { height: var(--key-top-h); border-radius: 11px; font-size: 18px; }
 .ph-key:active { scale: 0.95; filter: brightness(1.35); }
 .ph[data-light] .ph-key:active { filter: brightness(0.93); }
-.ph-key:focus-visible { box-shadow: 0 0 0 2px var(--ph-accent); }
+.ph-key:focus-visible { outline: 2px solid var(--ph-accent); outline-offset: 0; }
 .ph-key[data-tone='num'] {
   background: var(--ph-key-num);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 11%), 0 2px 0 #0a0a0c, 0 3px 6px rgb(0 0 0 / 42%);
@@ -1627,8 +1642,18 @@ html, body, #app {
     --fig-ink2: #484852;
     --fig-muted: #696974;
     --fig-accent: #21549a;
+    --fig-coral: #e11d48;
     --fig-amber: #8c4909;
     --fig-teal: #08796d;
+    --fig-violet: #9333ea;
+    --fig-c0: #2563eb;
+    --fig-c1: #e11d48;
+    --fig-c2: #059669;
+    --fig-c3: #7c3aed;
+    --fig-c4: #0891b2;
+    --fig-c5: #c26b00;
+    --fig-c6: #db2777;
+    --fig-c7: #18181b;
   }
   .app-shell .ph {
     --ph-ink: #18181b !important;
@@ -1676,6 +1701,7 @@ html, body, #app {
   .print-graph-image[src] { display: block; width: 100%; height: 100%; object-fit: contain; }
 
   .row-card, .ph-graph, .table-cells tr { break-inside: avoid; }
+  .row-card { contain: none; }
   .row-card .row-answer { max-width: none; white-space: normal; overflow-wrap: anywhere; }
   .app-shell :is([data-row-id], .ph-block):is(.glass, .ph-graph) {
     background: #fff;
@@ -1697,8 +1723,12 @@ html, body, #app {
 }
 
 
-[data-row-drop="before"] { box-shadow: 0 -2px var(--accent); }
-[data-row-drop="after"] { box-shadow: 0 2px var(--accent); }
+:is([data-row-drop="before"], :root .glass[data-lg-entered][data-row-drop="before"], :root[data-contrast='true'] .glass[data-row-drop="before"]) {
+  box-shadow: 0 -2px var(--accent);
+}
+:is([data-row-drop="after"], :root .glass[data-lg-entered][data-row-drop="after"], :root[data-contrast='true'] .glass[data-row-drop="after"]) {
+  box-shadow: 0 2px var(--accent);
+}
 
 @keyframes ph-fade-in {
   from { opacity: 0; }
@@ -1725,6 +1755,6 @@ html, body, #app {
   50%, 100% { opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ph, .ph-aurora-rim, .ph-tab-ink { transition: none !important; }
+  .ph-air, .ph-dock, .ph-aurora-rim, .ph-tab-ink { transition: none !important; }
   .ph-empty-say, .ph-empty .ph-word, .ph-placeholder, .ph-live, .ph-toast, .ph-deck, .ph-tiles, .ph-line .composer-caret { animation: none !important; }
 }

@@ -162,7 +162,7 @@ function wAt(t: number, rh: number, v: PsychView): number {
 /** The dry bulb on saturation at a humidity ratio (the dew point), by bisection on the engine's saturation curve. */
 function tSat(w: number, v: PsychView): number {
   let a = moistAir.range(v.si)[0], b = v.t1 + 60;
-  for (let k = 0; k < 60; k++) {
+  for (let k = 0; k < 60 && b - a > 1e-7; k++) {
     const m = (a + b) / 2;
     const ws = wAt(m, 1, v);
     if (!(ws < w)) b = m;
@@ -175,16 +175,32 @@ function tSat(w: number, v: PsychView): number {
 const H_STEP = { si: 10, ip: 5 } as const;
 const fmt1 = (x: number) => String(Math.round(x * 10) / 10).replace('-', '−');
 
+/** The static chart backdrop: grid, enthalpy lines, RH curves, saturation curve, and axes. Depends only on view + size. */
+export interface PsychBackdrop { size: Size; panes: Rect[]; marks: FigMark[]; view: PsychView; units: PsychUnits }
+/** The dynamic chart foreground: process legs, dew-point guides, state labels, and draggable handles. */
+export interface PsychOverlay { marks: FigMark[]; handles: FigHandle[] }
 /** The chart as marks, in draw order. `view` holds it still while a point is held (pass the one the drag began with). */
 export interface PsychScene { size: Size; panes: Rect[]; marks: FigMark[]; handles: FigHandle[]; view: PsychView; units: PsychUnits }
 
-export function psychScene(states: readonly PsychState[], size: Size, opts: { view?: PsychView | null; active?: string | null; measure?: MeasureText } = {}): PsychScene {
-  const v = opts.view ?? psychView(states);
+const BACKDROP_CACHE_MAX = 8;
+const backdropCache = new Map<string, PsychBackdrop>();
+
+function psychBackdropKey(v: PsychView, size: Size): string {
+  return `${v.si ? 1 : 0}|${v.t0}|${v.t1}|${v.w1}|${v.p}|${size.w}|${size.h}`;
+}
+
+/**
+ * The static backdrop for a psychrometric chart at `(view, size)`. Cached in a small bounded map so handle drags with
+ * a held view reuse the exact same backdrop marks without recomputing enthalpy, RH, or saturation curves.
+ */
+export function psychBackdrop(v: PsychView, size: Size): PsychBackdrop {
+  const key = psychBackdropKey(v, size);
+  const cached = backdropCache.get(key);
+  if (cached) return cached;
   const u = unitsOf(v.si);
   const { plot, X, Y } = frame(size, v);
-  const marks: FigMark[] = [], handles: FigHandle[] = [];
+  const marks: FigMark[] = [];
   const pane: Rect = { x: 0, y: 0, ...size };
-  const widthOf = (s: string, sz: number, guess: number) => (opts.measure ? opts.measure(s, sz, 600, false) : guess);
   const text = (x: number, y: number, s: string, tone: FigTone, o: Partial<Extract<FigMark, { t: 'text' }>> = {}) =>
     marks.push({ t: 'text', pane: 0, x, y, s, tone, size: 10.5, weight: 500, anchor: 'middle', base: 'middle', ...o });
   const bottom = plot.y + plot.h, right = plot.x + plot.w;
@@ -206,13 +222,15 @@ export function psychScene(states: readonly PsychState[], size: Size, opts: { vi
   // Enthalpy lines, from saturation down to dry air, dashed; labelled at saturation.
   const hStep = v.si ? H_STEP.si : H_STEP.ip;
   const hLo = Math.ceil(moistAir.enthalpy(v.t0, 0, v.si) / hStep) * hStep, hHi = moistAir.enthalpy(v.t1, sat(v.t1), v.si);
+  const hTol = Math.max(1e-9, v.w1 * 1e-7);
   let labelled = 0;
   for (let hv = hLo; hv <= hHi; hv += hStep) {
     // Where the line meets saturation: the humidity ratio at which the line's dry bulb is that ratio's dew point.
     let a = 0, b = v.w1 * 1.5;
-    for (let k = 0; k < 50; k++) {
+    for (let k = 0; k < 50 && b - a > hTol; k++) {
       const m = (a + b) / 2;
-      if (sat(moistAir.dryBulbAt(hv, m, v.si)) > m || !Number.isFinite(sat(moistAir.dryBulbAt(hv, m, v.si)))) a = m;
+      const ws = sat(moistAir.dryBulbAt(hv, m, v.si));
+      if (ws > m || !Number.isFinite(ws)) a = m;
       else b = m;
     }
     const wTop = Math.min((a + b) / 2, v.w1);
@@ -232,6 +250,7 @@ export function psychScene(states: readonly PsychState[], size: Size, opts: { vi
   }
 
   // RH curves, every 10%; 20, 40, 60 and 80% labelled where each leaves the chart.
+  const rhTol = (v.t1 - v.t0) * 1e-6;
   for (let rh = 10; rh <= 90; rh += 10) {
     let d = '', last: Point | null = null, out = false, prev = v.t0;
     for (let t = v.t0; t <= v.t1 + 1e-9; t += (v.t1 - v.t0) / 120) {
@@ -240,7 +259,11 @@ export function psychScene(states: readonly PsychState[], size: Size, opts: { vi
       if (w > v.w1) {
         // Up to the top edge, and no further.
         let a = prev, b = t;
-        for (let k = 0; k < 40; k++) { const m = (a + b) / 2; if (wAt(m, rh / 100, v) > v.w1) b = m; else a = m; }
+        for (let k = 0; k < 40 && b - a > rhTol; k++) {
+          const m = (a + b) / 2;
+          if (wAt(m, rh / 100, v) > v.w1) b = m;
+          else a = m;
+        }
         last = { x: X(a), y: Y(v.w1) };
         d += `${d ? 'L' : 'M'}${last.x.toFixed(1)},${last.y.toFixed(1)}`;
         out = true;
@@ -282,6 +305,24 @@ export function psychScene(states: readonly PsychState[], size: Size, opts: { vi
   }
   text(right + 7, plot.y + 4, u.w, 'tick', { size: 11, anchor: 'start', base: 'middle' });
 
+  const out: PsychBackdrop = { size, panes: [pane], marks, view: v, units: u };
+  if (backdropCache.size >= BACKDROP_CACHE_MAX) {
+    const oldest = backdropCache.keys().next().value;
+    if (oldest !== undefined) backdropCache.delete(oldest);
+  }
+  backdropCache.set(key, out);
+  return out;
+}
+
+/** Dynamic foreground marks (process legs, dew-point guides, state labels) and drag handles for a psychrometric chart. */
+export function psychForeground(states: readonly PsychState[], size: Size, v: PsychView, opts: { active?: string | null; measure?: MeasureText } = {}): PsychOverlay {
+  const { plot, X, Y } = frame(size, v);
+  const marks: FigMark[] = [], handles: FigHandle[] = [];
+  const right = plot.x + plot.w;
+  const widthOf = (s: string, sz: number, guess: number) => (opts.measure ? opts.measure(s, sz, 600, false) : guess);
+  const text = (x: number, y: number, s: string, tone: FigTone, o: Partial<Extract<FigMark, { t: 'text' }>> = {}) =>
+    marks.push({ t: 'text', pane: 0, x, y, s, tone, size: 10.5, weight: 500, anchor: 'middle', base: 'middle', ...o });
+
   // The process line, joining the states in sheet order with an arrow along each leg.
   const pts = states.map((s) => ({ s, x: X(toUnits(s.T, s.si, v.si)), y: Y(s.W), xd: X(toUnits(s.Tdp, s.si, v.si)) }));
   for (let k = 1; k < pts.length; k++) {
@@ -313,7 +354,24 @@ export function psychScene(states: readonly PsychState[], size: Size, opts: { vi
       value: `${fmt1(s.T)} ${unitsOf(s.si).t}, ${fmt1(s.RH)}% RH`,
     });
   }
-  return { size, panes: [pane], marks, handles, view: v, units: u };
+  return { marks, handles };
+}
+
+/** The dynamic foreground marks and handles for the sheet's moist-air states at `(view, size)`. */
+export function psychOverlay(
+  states: readonly PsychState[],
+  v: PsychView,
+  size: Size,
+  opts: { active?: string | null; measure?: MeasureText } = {},
+): PsychOverlay {
+  return psychForeground(states, size, v, opts);
+}
+
+export function psychScene(states: readonly PsychState[], size: Size, opts: { view?: PsychView | null; active?: string | null; measure?: MeasureText } = {}): PsychScene {
+  const v = opts.view ?? psychView(states);
+  const bg = psychBackdrop(v, size);
+  const fg = psychForeground(states, size, v, opts);
+  return { size, panes: bg.panes, marks: [...bg.marks, ...fg.marks], handles: fg.handles, view: v, units: bg.units };
 }
 
 // ---------- drags and keys ----------
@@ -361,6 +419,35 @@ function secondOf(s: PsychState): number {
   }
 }
 
+/** Allowed [lo, hi] range for the state's second input at dry-bulb temperature `t`. */
+function secondBounds(s: PsychState, t: number): [number, number] | null {
+  try {
+    const wMax = moistAir.humRatio(t, 1, s.p, s.si);
+    switch (s.fn) {
+      case 'psych': return [s.fraction ? 0.01 : 1, s.fraction ? 1 : 100];
+      case 'psychw': return [0, wMax];
+      case 'psychh': return [moistAir.enthalpy(t, 0, s.si), moistAir.enthalpy(t, wMax, s.si)];
+      case 'psychwb': return [moistAir.wetBulb(t, 0, s.p, s.si), t];
+      case 'psychdp': return [-Infinity, t];
+      default: return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Round `v` to `step` while staying inside `[lo, hi]` (inward rounding at the ends). */
+function quantizeInside(v: number, step: number, lo: number, hi: number): number {
+  const q = quantize(Math.max(lo, Math.min(hi, v)), step);
+  if (q <= hi && q >= lo) return q;
+  const hiStep = Number.isFinite(hi) ? quantize(Math.floor(hi / step + 1e-9) * step, step) : Infinity;
+  const loStep = Number.isFinite(lo) ? quantize(Math.ceil(lo / step - 1e-9) * step, step) : -Infinity;
+  const clampedHi = hiStep > hi ? quantize(hiStep - step, step) : hiStep;
+  const clampedLo = loStep < lo ? quantize(loStep + step, step) : loStep;
+  if (clampedLo > clampedHi) return Math.max(lo, Math.min(hi, v));
+  return Math.max(clampedLo, Math.min(clampedHi, q));
+}
+
 /**
  * A state's point dragged to `p` (in the chart's pixels, at the drawing `size`): the edits that put the state there,
  * its dry bulb and its second input (RH, wet bulb, dew point, W or h, whichever its call takes), each rewritten in the
@@ -377,10 +464,11 @@ export function dragPsych(state: PsychState, size: Size, hold: PsychHold, p: Poi
   let w = Math.max(1e-6, Math.min(v.w1, iW(p.y)));
   try {
     w = Math.min(w, moistAir.humRatio(t, 1, state.p, state.si));
+    const bounds = secondBounds(state, t);
+    if (!bounds) return [];
     let second = secondAt(state, t, w);
-    if (state.refs[1].k === 'text') second = quantize(second, ws);
-    if (state.fn === 'psych') second = Math.max(state.fraction ? 0.01 : 1, Math.min(state.fraction ? 1 : 100, second));
-    if (state.fn === 'psychwb' || state.fn === 'psychdp') second = Math.min(second, t);
+    if (state.refs[1].k === 'text') second = quantizeInside(second, ws, bounds[0], bounds[1]);
+    else second = Math.max(bounds[0], Math.min(bounds[1], second));
     return figureEdits(state.text, [{ ref: state.refs[0], v: t }, { ref: state.refs[1], v: second }], hold);
   } catch {
     return [];
@@ -400,8 +488,17 @@ export function nudgePsych(state: PsychState, hold: Pick<PsychHold, 'ranges'> | 
   const step = ref.k === 'slider' ? (hold?.ranges.get(ref.id) ?? ref.range).step : across ? ts : ws;
   const at = across ? state.T : secondOf(state);
   let next = at + step * (big ? 10 : 1) * sign;
-  if (ref.k === 'text') next = quantize(next, step);
-  if (!across && state.fn === 'psych') next = Math.max(state.fraction ? 0.01 : 1, Math.min(state.fraction ? 1 : 100, next));
+  if (!across) {
+    const bounds = secondBounds(state, state.T);
+    if (!bounds) return [];
+    next = ref.k === 'text' ? quantizeInside(next, step, bounds[0], bounds[1]) : Math.max(bounds[0], Math.min(bounds[1], next));
+  } else {
+    if (ref.k === 'text') next = quantize(next, step);
+    const fixed = secondOf(state);
+    if (state.fn === 'psychwb' || state.fn === 'psychdp') next = Math.max(fixed, next);
+    const bounds = secondBounds(state, next);
+    if (!bounds || fixed < bounds[0] || fixed > bounds[1]) return [];
+  }
   return figureEdits(state.text, [{ ref, v: next }], hold);
 }
 

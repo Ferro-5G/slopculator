@@ -1,22 +1,27 @@
 import { inParens, type Node } from './parser';
-import { NO_ROW, type Env } from './evaluator';
+import { type Env } from './evaluator';
 import { lettersOf, namesIn } from './ast';
 import { Lru } from './memo';
 import { CalcError, TOO_BIG } from './errors';
 import { MAX_CALL_DEPTH } from './resolve';
 
+/** Built-ins that pull from the sheet's sequential PRNG stream, whose draws change if an earlier random line changes. */
+const RANDOM_NAMES = new Set(['random', 'rand', 'randint', 'randnorm', 'randbin', 'shuffle']);
+
 /**
  * key is equal for two evaluations exactly when the expression and every definition it can reach are the same.
  * reachesAns is set when it reaches ans, whose meaning depends on how far the sheet has been evaluated, not only on
- * text: such a key is only good for this moment.
+ * text: such a key is only good for this moment. reachesRandom is set when it reaches a random built-in, whose
+ * draws shift when an earlier random row on the sheet changes.
  */
 export interface Fingerprint {
   key: string;
   reachesAns: boolean;
+  reachesRandom: boolean;
 }
 
 export class Fingerprints {
-  private sigs = new Map<string, string>();
+  private sigs = new Map<string, Fingerprint>();
 
   /**
    * Names whose signature is being worked out, or is worked out but belongs to a cycle that isn't closed yet, by visit
@@ -32,50 +37,58 @@ export class Fingerprints {
   private reached = Infinity;
   private depth = 0;
 
-  constructor(private env: Env) {}
+  constructor(private env: Env, private parent?: Fingerprints) {}
 
-  of(node: Node, row: number): Fingerprint {
-    const d = this.depends(node, row);
-    return { key: `${sig(node)}{${d.key}}`, reachesAns: d.reachesAns };
+  private cachedSig(name: string): Fingerprint | undefined {
+    return this.sigs.get(name) ?? (this.env.hasOwnName(name) ? undefined : this.parent?.cachedSig(name));
+  }
+
+  of(node: Node, _row: number): Fingerprint {
+    const d = this.depends(node);
+    const uncacheable = d.reachesAns || d.reachesRandom;
+    return { key: uncacheable ? '' : `${sig(node)}{${d.key}}`, reachesAns: d.reachesAns, reachesRandom: d.reachesRandom };
   }
 
   ofFunc(name: string): Fingerprint {
-    return this.nameSig(name, NO_ROW);
+    return this.nameSig(name);
   }
 
-  private depends(node: Node, row: number): Fingerprint {
+  private depends(node: Node): Fingerprint {
     const parts: string[] = [];
     let reachesAns = false;
+    let reachesRandom = false;
     for (const name of namesIn(node)) {
-      const d = this.nameSig(name, row);
+      const d = this.nameSig(name);
       if (d.key) parts.push(d.key);
       reachesAns ||= d.reachesAns;
+      reachesRandom ||= d.reachesRandom;
     }
-    return { key: parts.join(';'), reachesAns };
+    return { key: reachesAns || reachesRandom ? '' : parts.join(';'), reachesAns, reachesRandom };
   }
 
-  private nameSig(name: string, row: number): Fingerprint {
-    const key = name === 'ans' ? `ans@${row}` : name;
-    const hit = this.sigs.get(key);
-    if (hit !== undefined) return { key: hit, reachesAns: false };
-    const open = this.visiting.get(key);
+  private nameSig(name: string): Fingerprint {
+    const hit = this.cachedSig(name);
+    if (hit !== undefined) return hit;
+    const open = this.visiting.get(name);
     if (open) {
       this.reached = Math.min(this.reached, open.index);
       // The placeholder for ans counts as ans itself: tan can reach a = ans by letter splitting while ans is still being
       // worked out, and that view must not be kept either.
-      return open.sig ?? (name === 'ans' ? { key: `ans=cycle@${row}`, reachesAns: true } : { key: `${key}:cycle`, reachesAns: false });
+      return open.sig ?? (name === 'ans'
+        ? { key: '', reachesAns: true, reachesRandom: false }
+        : { key: `${name}:cycle`, reachesAns: false, reachesRandom: false });
     }
     // The signature also visits conditional branches. Bound its recursion even when the graph may never take them.
     if (this.depth >= 2 * MAX_CALL_DEPTH) throw new CalcError(TOO_BIG);
     const me: { index: number; sig?: Fingerprint } = { index: ++this.visitSeq };
-    this.visiting.set(key, me);
-    this.visitOrder.push(key);
+    this.visiting.set(name, me);
+    this.visitOrder.push(name);
     const outer = this.reached;
     this.reached = me.index;
     let out: Fingerprint;
     this.depth++;
     try {
-      out = this.signatureOf(name, row);
+      out = this.signatureOf(name);
     } catch (e) {
       // The outermost frame owns the unfinished component. Keep only the completed signatures.
       if (this.depth === 1) {
@@ -97,38 +110,41 @@ export class Fingerprints {
       k = this.visitOrder.pop()!;
       this.visiting.delete(k);
       members.push(k);
-    } while (k !== key);
-    if (!out.reachesAns) {
-      this.sigs.set(key, out.key);
-      for (const m of members) if (m !== key) this.sigs.set(m, intern(`${m}@${out.key}`));
+    } while (k !== name);
+    // Keep within-pass results even when reachesAns/reachesRandom is true so chains stay O(N); cross-sheet caches
+    // still check print.reachesAns || print.reachesRandom and refuse to store them.
+    this.sigs.set(name, out);
+    const uncacheable = out.reachesAns || out.reachesRandom;
+    for (const m of members) {
+      if (m !== name) this.sigs.set(m, uncacheable ? out : { key: intern(`${m}@${out.key}`), reachesAns: false, reachesRandom: false });
     }
     return out;
   }
 
-  private signatureOf(name: string, row: number): Fingerprint {
+  private signatureOf(name: string): Fingerprint {
     const env = this.env;
     const def = env.varDef(name);
     const fn = env.funcDef(name);
     let text = '';
     let reachesAns = false;
-    const withDeps = (head: string, node: Node, r: number): string => {
-      const d = this.depends(node, r);
+    let reachesRandom = !fn && RANDOM_NAMES.has(name.toLowerCase());
+    const withDeps = (head: string, node: Node): string => {
+      const d = this.depends(node);
       reachesAns ||= d.reachesAns;
-      return `${head}${sig(node)}{${d.key}}`;
+      reachesRandom ||= d.reachesRandom;
+      return reachesAns || reachesRandom ? '' : `${head}${sig(node)}{${d.key}}`;
     };
     // A variable holding a ready value has no text to compare, so its key never repeats.
-    if (def) text = def.node ? withDeps(`${name}=`, def.node, def.row) : `${name}=?${++uncached}`;
-    else if (fn) text = withDeps(`${name}(${fn.params.join(',')})=`, fn.body, NO_ROW);
-    else if (name === 'ans') {
-      reachesAns = true;
-      const src = env.answerBefore(row);
-      text = src ? withDeps(`ans=${src.row}:`, src.node, src.row) : 'ans=none';
-    } else {
-      const letters = (lettersOf(name) ?? []).map((ch) => this.nameSig(ch, row));
+    if (def) text = def.node ? withDeps(`${name}=`, def.node) : `${name}=?${++uncached}`;
+    else if (fn) text = withDeps(`${name}(${fn.params.join(',')})=`, fn.body);
+    else if (name === 'ans') return { key: '', reachesAns: true, reachesRandom: false };
+    else if (!reachesRandom) {
+      const letters = (lettersOf(name) ?? []).map((ch) => this.nameSig(ch));
       reachesAns = letters.some((l) => l.reachesAns);
-      text = letters.map((l) => l.key).filter(Boolean).join(',');
+      reachesRandom = letters.some((l) => l.reachesRandom);
+      text = reachesAns || reachesRandom ? '' : letters.map((l) => l.key).filter(Boolean).join(',');
     }
-    return { key: intern(text), reachesAns };
+    return { key: reachesAns || reachesRandom ? '' : intern(text), reachesAns, reachesRandom };
   }
 }
 
@@ -137,7 +153,7 @@ export class Fingerprints {
  * of definitions (a₂ = a₁ + b₁, b₂ = a₁ − b₁, …) doubled the text at every level: 56 one-line definitions ran out of
  * memory. Equal text still gets an equal id, and ids are never reused, so forgetting one only costs cache hits.
  */
-const interned = new Lru<string, string>(50_000);
+const interned = new Lru<string, string>(8_000);
 let internSeq = 0;
 function intern(signature: string): string {
   if (!signature) return signature;

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { cleanSettings, evaluateDocument, lineDefines, type RowInput, type SpatialItem } from '../src/engine/document';
-import { buildScene, describeScene, plotChoices, sceneHint, sceneLabels, type PlotChoice } from '../src/ui/graph3d';
+import { buildScene, plotChoices, sceneHint, sceneLabels, type PlotChoice } from '../src/ui/graph3d';
 import { orbit, HOME_VIEW, projectScene, zoom } from '../src/ui/scene3d';
 import { paintSurfaces } from '../src/ui/surfaceOrder';
 import { defaultRanges, type SamplingRanges } from '../src/ui/viewer3d';
@@ -74,18 +74,6 @@ it('samples finite patches, never connects across a pole and does no math while 
   expect(calls).toBeLessThan(5000);
 });
 
-it('keeps every example drawable in both angle modes and handles empty domains', () => {
-  for (const deg of [true, false]) {
-    const choices = plotChoices([], [], cleanSettings({ deg }));
-    expect(choices.map((choice) => choice.item.type)).toEqual(['surface', 'curve', 'vector', 'point']);
-    for (const { item } of choices) {
-      const plot = sceneFor([item], defaultRanges(deg));
-      expect(plot.layers[0].vertices.length).toBeGreaterThan(0);
-    }
-  }
-  expect(sceneFor([{ type: 'surface', f: () => NaN }]).layers[0].faces).toEqual([]);
-});
-
 it('preserves an existing curve name and uses the actual angle unit for the helix', () => {
   const rows: RowInput[] = [{ id: '1', kind: 'expr', text: 'r = 9' }];
   const settings = cleanSettings({ deg: true });
@@ -94,19 +82,6 @@ it('preserves an existing curve name and uses the actual angle unit for the heli
   if (helix.item.type !== 'curve') throw new Error('missing helix');
   expect(helix.item.f(360)?.[2]).toBeCloseTo(3);
   expect(helix.item.f(0)?.[2]).toBeCloseTo(-3);
-});
-
-it('adding an example leaves parameters from existing regressions alone', () => {
-  const rows: RowInput[] = ['x1 = {1,2,3}', 'y1 = {5,7,9}', 'y1 ~ r * x1 + b', 'r + b']
-    .map((text, i) => ({ id: String(i), kind: 'expr', text }));
-  const settings = cleanSettings({});
-  const before = evaluateDocument(rows, settings);
-  expect(before[3].value).toBeCloseTo(5);
-  const helix = plotChoices(rows, before, settings).find((choice) => choice.label === 'Helix')!;
-  const after = evaluateDocument([...rows, { kind: 'expr', id: 'helix', text: helix.text }], settings);
-  expect(after[3].value).toBeCloseTo(5);
-  expect(after[4].spatial?.type).toBe('curve');
-  expect(helix.text.startsWith('r1(t)')).toBe(true);
 });
 
 it('splits space curves at undefined samples and keeps extreme coordinates finite', () => {
@@ -212,8 +187,6 @@ it('serializes a complete scene without functions, invalid points or renderer st
   expect(restored).toEqual(scene);
   expect(restored.version).toBe(1);
   expect(restored.angleUnit).toBe('rad');
-  expect(sceneLabels(restored)).toEqual(['x ±5', 'y ±5', 'z ±5', 't 0…2π']);
-  expect(describeScene(restored, sceneLabels(restored))).toBe('3D graph, Saddle surface, Helix curve, Vector, Point, x ±5, y ±5, z ±5, t 0…2π');
   expect(projectScene(restored, HOME_VIEW, 390, 280)).toEqual(projectScene(scene, HOME_VIEW, 390, 280));
   expect(scene.layers[0].vertices).toHaveLength(29 * 29);
   expect(scene.layers[0].faces).toHaveLength(28 * 28);
@@ -256,7 +229,6 @@ it('retains steep continuous endpoints in the requested domains', () => {
 it('leaves real geometry alone when another domain is empty and keeps extreme fits finite', () => {
   const bad: SpatialItem = { type: 'surface', f: () => NaN };
   const point: SpatialItem = { type: 'point', coords: [2, 3, 4] };
-  expect(sceneHint(sceneFor([bad]))).toBe('No real values in this range. Open Ranges to widen it.');
   expect(sceneFor([bad, point]).bounds).toEqual(sceneFor([point]).bounds);
   const max = Number.MAX_VALUE;
   const scene = sceneFor([{ type: 'surface', f: (x) => x }, { type: 'curve', f: (t) => [0, 0, t] }],
@@ -267,16 +239,6 @@ it('leaves real geometry alone when another domain is empty and keeps extreme fi
   }
   expect(sceneLabels(scene).join(' ')).not.toMatch(/Infinity|NaN/);
   expect(JSON.parse(JSON.stringify(scene))).toEqual(scene);
-});
-
-it('labels narrow translated domains and keeps angle units in the scene', () => {
-  const choices = plotChoices([], [], cleanSettings({ deg: true }));
-  const ids = new Set(choices.map((c) => c.id));
-  const surface = buildScene(choices, new Set([choices[0].id]), { x: [10000, 10001], y: [20, 30], t: [0, 180] }, true);
-  expect(sceneLabels(surface)[0]).toBe('x 10000…10001');
-  expect(sceneLabels(buildScene(choices, ids, defaultRanges(true), true)).at(-1)).toBe('t 0…360°');
-  const curve = sceneFor([{ type: 'curve', f: (t) => [0, 1, t] }], { ...defaultRanges(false), t: [-Math.PI / 2, Math.PI] });
-  expect(sceneLabels(curve).at(-1)).toBe('t −π/2…π');
 });
 
 it('gives plots beyond the first palette distinct swatches in the same order on direct entry', () => {

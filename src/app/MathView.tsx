@@ -1,6 +1,6 @@
-import { Fragment, useMemo } from 'react';
-import { BLOCK_LIST_MAX, typeset, type MathBox, type SheetNames, NO_NAMES } from '../ui/typeset';
-import { composerRuns, splitRuns } from '../ui/composerline';
+import { Fragment, memo, useMemo } from 'react';
+import { BLOCK_LIST_MAX, BLOCK_MATRIX_MAX, typeset, type MathBox, type SheetNames, NO_NAMES } from '../ui/typeset';
+import { composerRuns, type InlineRun } from '../ui/composerline';
 
 const DELIM: Record<string, string> = {
   '(': 'M8.5 1C3 22 3 78 8.5 99',
@@ -102,7 +102,7 @@ function renderBox(b: MathBox, key: number, picked: number | null): React.ReactN
   }
 }
 
-export function MathView({ src, names = NO_NAMES, numbers = false, picked = null, className }: {
+export const MathView = memo(function MathView({ src, names = NO_NAMES, numbers = false, picked = null, className }: {
   src: string;
   names?: SheetNames;
   /** Mark the numbers that can be dragged (useNumberDrag.ts). */
@@ -113,27 +113,87 @@ export function MathView({ src, names = NO_NAMES, numbers = false, picked = null
   // A typesetting failure falls back to the plain text rather than throwing during render.
   const boxes = useMemo(() => {
     try {
-      return typeset(src, { names, listMax: BLOCK_LIST_MAX, numbers });
+      return typeset(src, { names, listMax: BLOCK_LIST_MAX, matrixMax: BLOCK_MATRIX_MAX, numbers });
     } catch {
       return null;
     }
   }, [src, names, numbers]);
   if (!boxes) return <span className={`math-view math-plain ${className ?? ''}`}>{src}</span>;
   return <span className={`math-view ${className ?? ''}`}>{boxes.map((b, k) => renderBox(b, k, picked))}</span>;
+});
+
+const COMPOSER_PLAIN_LIMIT = 400;
+
+/** Merges contiguous 1:1 splittable runs sharing role and raised state to trim span count without altering spacing or caret splits. */
+function coalesceRuns(runs: readonly InlineRun[]): InlineRun[] {
+  if (runs.length < 2) return runs as InlineRun[];
+  const out: InlineRun[] = [runs[0]];
+  for (let i = 1; i < runs.length; i++) {
+    const r = runs[i];
+    const prev = out[out.length - 1];
+    if (
+      prev.role === r.role &&
+      !!prev.raised === !!r.raised &&
+      (prev.role === 'num' || prev.role === 'name' || prev.role === 'fn' || prev.role === 'text') &&
+      prev.to === r.from &&
+      prev.s.length > 0 &&
+      r.s.length > 0 &&
+      prev.s.length === prev.to - prev.from &&
+      r.s.length === r.to - r.from
+    ) {
+      out[out.length - 1] = { ...prev, to: r.to, s: prev.s + r.s };
+    } else {
+      out.push(r);
+    }
+  }
+  return out;
 }
 
-export function ComposerMirror({ text, caret, names = NO_NAMES }: { text: string; caret: number; names?: SheetNames }) {
-  const runs = composerRuns(text, names);
-  const { before, after } = splitRuns(runs, caret);
+export const ComposerMirror = memo(function ComposerMirror({ text, caret, names = NO_NAMES }: { text: string; caret: number; names?: SheetNames }) {
+  const runs = useMemo(() => coalesceRuns(composerRuns(text, names)), [text, names]);
+
+  if (runs.length > COMPOSER_PLAIN_LIMIT) {
+    return (
+      <div className="composer-mirror" aria-hidden="true">
+        <span key="before" className="m-run m-text">{text.slice(0, caret)}</span>
+        <span key="caret" className="composer-caret" />
+        <span key="after" className="m-run m-text">{text.slice(caret)}</span>
+      </div>
+    );
+  }
+
+  const nodes: React.ReactNode[] = [];
+  let placed = false;
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i];
+    const cls = `m-run m-${r.role}${r.raised ? ' m-raised' : ''}`;
+    if (placed || r.to <= caret) {
+      nodes.push(<span key={r.from} className={cls}>{r.s}</span>);
+    } else if (r.from >= caret) {
+      nodes.push(<span key="caret" className="composer-caret" />);
+      placed = true;
+      nodes.push(<span key={r.from} className={cls}>{r.s}</span>);
+    } else if (r.role === 'num' || r.role === 'name' || r.role === 'fn' || r.role === 'text') {
+      const cut = caret - r.from;
+      nodes.push(<span key={r.from} className={cls}>{r.s.slice(0, cut)}</span>);
+      nodes.push(<span key="caret" className="composer-caret" />);
+      nodes.push(<span key={`${r.from}r`} className={cls}>{r.s.slice(cut)}</span>);
+      placed = true;
+    } else if (caret - r.from < r.to - caret) {
+      nodes.push(<span key="caret" className="composer-caret" />);
+      nodes.push(<span key={r.from} className={cls}>{r.s}</span>);
+      placed = true;
+    } else {
+      nodes.push(<span key={r.from} className={cls}>{r.s}</span>);
+      nodes.push(<span key="caret" className="composer-caret" />);
+      placed = true;
+    }
+  }
+  if (!placed) nodes.push(<span key="caret" className="composer-caret" />);
+
   return (
     <div className="composer-mirror" aria-hidden="true">
-      {before.map((r, i) => (
-        <span key={`b-${i}`} className={`m-run m-${r.role}${r.raised ? ' m-raised' : ''}`}>{r.s}</span>
-      ))}
-      <span key={`${text.length}:${caret}`} className="composer-caret" />
-      {after.map((r, i) => (
-        <span key={`a-${i}`} className={`m-run m-${r.role}${r.raised ? ' m-raised' : ''}`}>{r.s}</span>
-      ))}
+      {nodes}
     </div>
   );
-}
+});

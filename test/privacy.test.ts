@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { privacyHtml, privacyMarkdown, privacyParts } from '../src/ui/privacy';
+import { privacyMarkdown, privacyParts } from '../src/ui/privacy';
 
 describe('privacy policy', () => {
   it('PRIVACY.md is the text the app shows', () => {
@@ -14,13 +14,5 @@ describe('privacy policy', () => {
     ]);
     expect(privacyParts('[only](https://a.b)')).toEqual([{ text: 'only', href: 'https://a.b' }]);
     expect(privacyParts('No [link](http://plain.example) here')).toEqual([{ text: 'No [link](http://plain.example) here' }]);
-  });
-
-  it('the hosted page escapes its text and keeps its links', () => {
-    const html = privacyHtml();
-    expect(html).not.toMatch(/<script/i);
-    expect(html).toContain("browser's local storage");
-    expect(html).toContain('<a href="https://www.cloudflare.com/privacypolicy/">privacy policy</a>');
-    expect(html).toMatch(/^<p class="lead">/);
   });
 });

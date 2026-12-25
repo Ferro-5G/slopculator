@@ -41,10 +41,14 @@ export function setExactBudget(ms: number): void {
   budgetMs = ms;
 }
 let deadline = Infinity;
+let timedOut = false;
 let ticks = 0;
 
 function tick(): void {
-  if ((++ticks & 255) === 0 && Date.now() > deadline) give('out of time');
+  if ((++ticks & 255) === 0 && Date.now() > deadline) {
+    timedOut = true;
+    give('out of time');
+  }
 }
 
 interface Local { name: string; v: Precise }
@@ -64,27 +68,56 @@ export class PreciseState {
   private vars = new Map<string, Precise | null>();
   private active = new Set<string>();
   private finals = new Map<string, Precise | null>();
+  private rowValues = new Map<string, { node: Node; v: Precise | null }>();
+  private rowFinals = new Map<number, { node: Node; v: Precise | null }>();
+  timeoutCount = 0;
 
   private settingsId: string;
 
-  constructor(public env: Env, private prints: Fingerprints) {
+  constructor(public env: Env, private prints: Fingerprints, private parent?: PreciseState) {
     this.settingsId = settingsKey(env.settings);
   }
 
+  cachedVarFinal(name: string): Precise | null | undefined {
+    if (this.finals.has(name)) return this.finals.get(name);
+    return this.env.hasOwnName(name) ? undefined : this.parent?.cachedVarFinal(name);
+  }
+
+  rememberFinal(name: string, value: Precise | null): void {
+    if (!this.finals.has(name)) this.finals.set(name, value);
+  }
+
+  rememberRowFinal(row: number, node: Node, value: Precise | null): void {
+    if (!this.rowFinals.has(row)) this.rowFinals.set(row, { node, v: value });
+  }
+
+  copyForSession(env: Env, prints: Fingerprints): PreciseState {
+    const copy = new PreciseState(env, prints);
+    copy.vars = new Map(this.vars);
+    copy.finals = new Map(this.finals);
+    copy.rowValues = new Map(this.rowValues);
+    copy.rowFinals = new Map(this.rowFinals);
+    return copy;
+  }
+
   varFinal(name: string): Precise | null {
-    if (!this.finals.has(name)) {
-      const def = this.env.varDef(name);
-      this.finals.set(name, def?.node ? this.evaluate(def.node, def.row) : null);
-    }
-    return this.finals.get(name) ?? null;
+    const cached = this.cachedVarFinal(name);
+    if (cached !== undefined) return cached;
+    const def = this.env.varDef(name);
+    const val = def?.node ? this.evaluate(def.node, def.row) : null;
+    this.finals.set(name, val);
+    return val;
   }
 
   varAt(name: string, c: Ctx): Precise {
     // A rational already proved on this sheet is exact at every working precision.
-    const final = this.finals.get(name);
+    const final = this.cachedVarFinal(name);
     if (final && 'k' in final && final.k === 'q') return final;
     const key = `${c.p}|${name}`;
     if (this.vars.has(key)) return this.vars.get(key) ?? give('variable has no exact value');
+    if (!this.env.hasOwnName(name) && this.parent?.vars.has(key)) {
+      return this.parent.vars.get(key) ?? give('variable has no exact value');
+    }
     const def = this.env.varDef(name);
     if (!def?.node) return give('variable without an expression');
     if (this.active.has(key)) return give('cycle');
@@ -99,31 +132,60 @@ export class PreciseState {
     return v ?? give('variable has no exact value');
   }
 
+  ansAt(row: number, node: Node, c: Ctx): Precise {
+    const final = this.rowFinals.get(row) ?? this.parent?.rowFinals.get(row);
+    if (final && final.node === node && final.v && isNum(final.v) && final.v.k !== 'r') return final.v;
+    const key = `${c.p}|${row}`;
+    const hit = this.rowValues.get(key) ?? this.parent?.rowValues.get(key);
+    if (hit && hit.node === node) return hit.v ?? give('earlier answer has no exact value');
+    const v = orDouble(() => evalNode(node, [], new Ctx(this, c.p, row))) ?? null;
+    if (v !== null || Date.now() <= deadline) this.rowValues.set(key, { node, v });
+    return v ?? give('earlier answer has no exact value');
+  }
+
   evaluate(node: Node, row: number): Precise | null {
     if (!covered(node, this.env, [], new Set())) return null;
     const print = this.prints.of(node, row);
-    if (print.reachesAns) return this.compute(node, row);
+    if (print.reachesAns || print.reachesRandom) {
+      const v = this.compute(node, row);
+      if (!this.rowFinals.has(row)) this.rowFinals.set(row, { node, v });
+      return v;
+    }
     const key = `${this.settingsId}|${print.key}`;
     const hit = memo.get(key);
     if (hit instanceof ExactlyUndefined) throw hit;
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) {
+      if (!this.rowFinals.has(row)) this.rowFinals.set(row, { node, v: hit });
+      return hit;
+    }
+    const prevTimedOut = timedOut;
+    timedOut = false;
     try {
       const v = this.compute(node, row);
-      memo.set(key, v);
+      if (timedOut) this.timeoutCount++;
+      // Do not cache a transient timeout as a permanent "no exact value".
+      if (v !== null || !timedOut) {
+        memo.set(key, v);
+        if (!this.rowFinals.has(row)) this.rowFinals.set(row, { node, v });
+      }
       return v;
     } catch (e) {
       if (e instanceof ExactlyUndefined) memo.set(key, e);
       throw e;
+    } finally {
+      timedOut = prevTimedOut || timedOut;
     }
   }
 
   private compute(node: Node, row: number): Precise | null {
     const outer = deadline;
+    const prevTick = R.setRealTick(tick);
     if (outer === Infinity) deadline = Date.now() + budgetMs;
     try {
       return this.refine(node, row);
     } finally {
       deadline = outer;
+      R.setRealTick(prevTick);
     }
   }
 
@@ -132,6 +194,8 @@ export class PreciseState {
     for (const p of PRECISIONS) {
       const v = orDouble(() => evalNode(node, [], new Ctx(this, p, row)));
       if (v === undefined) break;
+      const key = `${p}|${row}`;
+      if (!this.rowValues.has(key)) this.rowValues.set(key, { node, v });
       last = v;
       if (tight(last)) break;
     }
@@ -140,7 +204,7 @@ export class PreciseState {
 }
 
 /** A line's exact value, null where exact math gave up, or its proof that the line has no value. */
-const memo = new Lru<string, Precise | null | ExactlyUndefined>(500);
+const memo = new Lru<string, Precise | null | ExactlyUndefined>(4000);
 
 /** Aim for 30 proven digits with guard bits. Zero-straddling balls keep refining until the last precision. */
 function tight(v: Precise): boolean {
@@ -241,7 +305,7 @@ function evalNode(n: Node, locals: Local[], c: Ctx): Precise {
   switch (n.k) {
     case 'num': return literal(n);
     case 'id': return evalId(n.name, locals, c);
-    case 'un': return negate(evalNode(n.a, locals, c));
+    case 'un': return negate(evalNode(n.a, locals, c), c);
     case 'bin': {
       if (n.op === '^') {
         const names = localNames(locals);
@@ -320,7 +384,7 @@ const localNames = (locals: Local[]): string[] => locals.map((l) => l.name);
 
 function ans(c: Ctx): Precise {
   const src = c.env.answerBefore(c.row);
-  return src ? evalNode(src.node, [], new Ctx(c.st, c.p, src.row)) : give('no earlier answer');
+  return src ? c.st.ansAt(src.row, src.node, c) : give('no earlier answer');
 }
 
 function evalCall(n: Extract<Node, { k: 'call' }>, locals: Local[], c: Ctx): Precise {
@@ -365,8 +429,8 @@ function rationalScalar(v: Precise): X.Rat | X.ComplexNum {
   return v.t === 'complex' ? v : give('needs a scalar');
 }
 
-function negate(v: Precise): Precise {
-  return isNum(v) ? X.neg(v) : arith('*', X.rat(-1n), v, null);
+function negate(v: Precise, c: Ctx): Precise {
+  return isNum(v) ? X.neg(v) : arith('*', X.rat(-1n), v, c);
 }
 
 function mapNum(v: Precise, f: (x: Num) => Num): Precise {
@@ -479,6 +543,7 @@ function powNum(a: Num, b: Num, p: number): Num {
 function matMul(a: Num[][], b: Num[][], p: number): Num[][] {
   const k = b.length;
   if (a[0].length !== k) give('inner sizes');
+  if (a.length > 20 || k > 20 || b[0].length > 20) give('matrix too large');
   return a.map((row) => b[0].map((_, j) => {
     let s: Num = X.ZERO;
     for (let t = 0; t < k; t++) {
@@ -642,6 +707,10 @@ function floorNum(x: Num, p: number): bigint {
   return a;
 }
 
+function truncNum(x: Num, p: number): bigint {
+  return X.sign(x) < 0 ? -floorNum(X.neg(x), p) : floorNum(x, p);
+}
+
 /** The float path's words for a log of 0, used when the input is exactly 0 though its double isn't: ln(0.1 + 0.2 − 0.3). */
 const nonPositiveLog = (name: string): string => `${name} is only defined for positive numbers, got 0`;
 
@@ -688,12 +757,23 @@ const nonzero = (x: Num): Num => (X.isZeroNum(x) ? give('undefined') : x);
 const inUnit = (x: Num, c: Ctx): Num => (X.cmp(x, X.ONE, c.p) > 0 || X.cmp(x, X.rat(-1n), c.p) < 0 ? give('domain') : x);
 const outsideUnit = (x: Num, c: Ctx): Num => (X.cmp(x, X.ONE, c.p) < 0 && X.cmp(x, X.rat(-1n), c.p) > 0 ? give('domain') : x);
 
+/** Demote sum/prod rational accumulators to balls past 2048 denominator bits instead of burning time on huge GCDs. */
+const SUM_DEMOTE_DEN = 1n << 2048n;
+
+function demoteLargeDen(v: Precise, p: number): Precise {
+  return isNum(v) && v.k !== 'r' && v.d > SUM_DEMOTE_DEN ? X.real(X.toBall(v, p)) : v;
+}
+
 function sumLike(product: boolean): Impl {
   return (args, locals, c) => {
+    const sumP = c.p + 16;
     // sum(list), or terms to add as the float path's plainTerms reads them: sum(1e16, 1, −1e16) is 1, as sum({…}) is.
     if (args.length !== 4 || args[1].k !== 'id') {
       const xs = args.flatMap((a) => nums(evalNode(a, locals, c)));
-      return xs.reduce<Num>((s, x) => (product ? X.mul(s, x, c.p) : X.add(s, x, c.p)), product ? X.ONE : X.ZERO);
+      return xs.reduce<Num>((s, x) => {
+        const next = product ? X.mul(s, x, sumP) : X.add(s, x, sumP);
+        return next.k !== 'r' && next.d > SUM_DEMOTE_DEN ? X.real(X.toBall(next, sumP)) : next;
+      }, product ? X.ONE : X.ZERO);
     }
     const v = (args[1] as { name: string }).name;
     const a = wholeBig(num(evalNode(args[2], locals, c))), b = wholeBig(num(evalNode(args[3], locals, c)));
@@ -701,11 +781,16 @@ function sumLike(product: boolean): Impl {
     let acc: Precise = product ? X.ONE : X.ZERO;
     const slot: Local = { name: v, v: X.ZERO };
     const inner = [...locals, slot];
+    const sumCtx = new Ctx(c.st, sumP, c.row);
+    sumCtx.steps = c.steps;
+    sumCtx.depth = c.depth;
     for (let k = a; k <= b; k++) {
       slot.v = X.rat(k);
-      const term = evalNode(args[0], inner, c);
-      acc = product ? X.mul(num(acc), num(term), c.p) : arith('+', acc, term, c);
+      const term = evalNode(args[0], inner, sumCtx);
+      acc = product ? X.mul(num(acc), num(term), sumP) : arith('+', acc, term, sumCtx);
+      acc = demoteLargeDen(acc, sumP);
     }
+    c.steps = sumCtx.steps;
     return acc;
   };
 }
@@ -810,6 +895,16 @@ const TABLE: Record<string, Impl> = {
     const m = num(evalNode(args[1], locals, c));
     if (X.isZeroNum(m)) give('mod by zero');
     return mapNum(evalNode(args[0], locals, c), (x) => X.sub(x, X.mul(m, X.rat(floorNum(X.div(x, m, c.p + 16), c.p + 16)), c.p), c.p));
+  },
+  quot: (args, locals, c) => {
+    const b = num(evalNode(args[1], locals, c));
+    if (X.isZeroNum(b)) give('quot by zero');
+    return mapNum(evalNode(args[0], locals, c), (x) => X.rat(truncNum(X.div(x, b, c.p + 16), c.p + 16)));
+  },
+  rem: (args, locals, c) => {
+    const b = num(evalNode(args[1], locals, c));
+    if (X.isZeroNum(b)) give('rem by zero');
+    return mapNum(evalNode(args[0], locals, c), (x) => X.sub(x, X.mul(b, X.rat(truncNum(X.div(x, b, c.p + 16), c.p + 16)), c.p), c.p));
   },
   exp: one((x, c) => X.exp(x, c.p)),
   ln: one((x, c) => {

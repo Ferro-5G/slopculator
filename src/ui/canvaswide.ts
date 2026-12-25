@@ -3,8 +3,8 @@
 // route. src/ui/canvas.ts has the parts; this puts them together the one way, so every front end lands blocks in the
 // same places. No DOM here.
 import {
-  BELOW_GAP, belowKey, boundsOf, BLOCK_GRID, EXAMPLE_GRAPH, EXAMPLE_GRAPH_GAP, EXAMPLE_GRAPH_SIZE, exampleFrameRect, fitAll, fitsAsIs, FLOW, flowLayout,
-  GRAPH_BLOCK, roundedPath, routeWire, settleBlocks, wireKey, type CanvasView, type FlowBlock, type FlowKind, type Point, type Rect, type Size,
+  BELOW_GAP, boundsOf, buildObstacleIndex, BLOCK_GRID, EXAMPLE_GRAPH, EXAMPLE_GRAPH_GAP, EXAMPLE_GRAPH_SIZE, exampleFrameRect, fitAll, fitsAsIs, FLOW, flowLayout,
+  GRAPH_BLOCK, MIN_SCALE, prepareFlow, roundedPath, routeWire, settleBlocks, wireKey, type CanvasView, type FlowBlock, type FlowKind, type ObstacleIndex, type Point, type PreparedFlow, type Rect, type Size,
   type Wire,
 } from './canvas';
 
@@ -147,39 +147,208 @@ export function wideLayout(raw: WideInput): WideLayout {
   return laid;
 }
 
-function wideLayoutFlat(input: WideInput): WideLayout {
-  const first = layoutAt(input, 1, false);
-  const screen = input.screen;
-  if (!screen || input.keep) return first;
-  const scale = (l: WideLayout) => wideHomeView(viewRects(l), screen.area, screen.composer, screen.keys, screen.free).scale;
-  let best = first, bs = scale(first);
-  if (bs >= 0.999) return first;
-  // The search runs once per sheet shape: a render that changes nothing that's laid out reuses the layout it chose.
-  const key = shapeKey(input);
-  if (key === lastSearch.key) return lastSearch.params ? layoutAt(input, ...lastSearch.params) : first;
-  let params: LayoutParams | null = null;
-  // The graph, unless the person sized it, may also come a little smaller.
-  const graphScales = input.graph && !input.graph.pinned ? [1, GRAPH_SHRINK] : [1];
-  for (const s of [1, ...WRAP_SCALES]) for (const [under, valuesUnder] of [[false, false], [true, false], [false, true], [true, true]]) for (const gs of graphScales) for (const linesToo of s === 1 ? [true] : [true, false]) {
-    if (s === 1 && !under && !valuesUnder && gs === 1) continue;
-    const l = layoutAt(input, s, under, valuesUnder, gs, linesToo), sc = scale(l);
-    // Only a clear gain is worth a different layout.
-    if (sc > bs + 0.02) { best = l; bs = sc; params = [s, under, valuesUnder, gs, linesToo]; }
+interface LayoutContext {
+  input: WideInput;
+  exIds: Set<string>;
+  inside: Map<string, Rect>;
+  insideTrays: Map<string, Rect>;
+  flowBlocks: FlowBlock[];
+  preparedFlow: PreparedFlow;
+  hasLines: boolean;
+  hasValues: boolean;
+  hasBelow: boolean;
+  hasEx: boolean;
+  needsSettle: boolean;
+}
+
+function buildLayoutContext(input: WideInput): LayoutContext {
+  const { blocks, wires } = input;
+  const exIds = exampleIds(blocks);
+  const inside = new Map<string, Rect>();
+  const insideTrays = new Map<string, Rect>();
+  let y = FRAME_TOP;
+  let above: string | null = null;
+  for (const b of blocks) {
+    if (!b.example || b.at) continue;
+    // A slider over the line it feeds leaves its wire room to drop straight down with its tag on it.
+    if (above && wires.some((w) => w.from === above && w.to === b.id && w.name)) y += EXAMPLE_WIRE_GAP - EXAMPLE_ROW_GAP;
+    inside.set(b.id, { x: FRAME_PAD, y, ...b.size });
+    y += b.size.h;
+    if (b.below) {
+      y += BELOW_GAP;
+      insideTrays.set(b.id, { x: FRAME_PAD, y, ...b.below });
+      y += b.below.h;
+    }
+    y += EXAMPLE_ROW_GAP;
+    above = b.id;
   }
-  lastSearch = { key, params };
+  if (input.exampleGraph && inside.size) inside.set(EXAMPLE_GRAPH, { x: FRAME_PAD, y: y - EXAMPLE_ROW_GAP + EXAMPLE_GRAPH_GAP, ...EXAMPLE_GRAPH_SIZE });
+  const inner = boundsOf([...inside.values(), ...insideTrays.values()]);
+  const exSize = inner ? { w: inner.x + inner.w + FRAME_PAD, h: inner.y + inner.h + FRAME_PAD } : null;
+  const graphSenders = new Set<string>();
+  for (let i = 0; i < wires.length; i++) if (wires[i].to === GRAPH_BLOCK) graphSenders.add(wires[i].from);
+  const flowBlocks: FlowBlock[] = [];
+  let exampleAdded = false;
+  let hasLines = false;
+  let hasValues = false;
+  let hasBelow = false;
+  for (const b of blocks) {
+    if (b.example && !b.at) {
+      if (!exampleAdded && exSize) {
+        flowBlocks.push({ id: EXAMPLE_UNIT, kind: 'example', size: exSize });
+        hasLines = true;
+      }
+      exampleAdded = true;
+      continue;
+    }
+    const kind: FlowKind = b.slider || b.feeds ? 'slider' : b.figure ? 'figure' : graphSenders.has(b.id) ? 'line' : 'value';
+    if (b.below) hasBelow = true;
+    if (!b.at) {
+      if (kind === 'value') hasValues = true;
+      else hasLines = true;
+    }
+    flowBlocks.push({ id: b.id, kind, size: b.size, pinned: b.at, below: b.below });
+  }
+  // If every example block has been dragged free, keep the example graph in the flow so it doesn't vanish.
+  if (input.exampleGraph && !inside.size) {
+    flowBlocks.push({ id: EXAMPLE_GRAPH, kind: 'line', size: EXAMPLE_GRAPH_SIZE });
+    hasLines = true;
+  }
+  const graphOpt = input.graph ? { id: GRAPH_BLOCK, size: input.graph.size, pinned: input.graph.pinned } : null;
+  const preparedFlow = prepareFlow(flowBlocks, wires, { graph: graphOpt, step: FLOW.step });
+  const hasEx = inside.size > 0 || exIds.size > 1;
+  const needsSettle = preparedFlow.hasPinned || !!input.dropped || !!input.keep;
+  return { input, exIds, inside, insideTrays, flowBlocks, preparedFlow, hasLines, hasValues, hasBelow: hasBelow || insideTrays.size > 0, hasEx, needsSettle };
+}
+
+function layoutBoundsWithMargin(l: WideLayout): Rect | null {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const grow = (r: Rect) => {
+    if (r.x < x0) x0 = r.x;
+    if (r.y < y0) y0 = r.y;
+    const rx = r.x + r.w, ry = r.y + r.h;
+    if (rx > x1) x1 = rx;
+    if (ry > y1) y1 = ry;
+  };
+  for (const r of l.rects.values()) grow(r);
+  if (l.trays.size) for (const r of l.trays.values()) grow(r);
+  if (l.frame) grow(l.frame);
+  if (x0 === Infinity) return null;
+  const mx = x0 - WIRE_MARGIN;
+  return { x: mx, y: y0, w: x1 - mx, h: y1 - y0 };
+}
+
+/** Fast scale evaluation matching `wideHomeView(viewRects(l), ...).scale` without copying rect arrays. */
+function fastHomeScale(l: WideLayout, screen: WideScreen): number {
+  const b = layoutBoundsWithMargin(l);
+  if (!b) return 1;
+  const { area, composer, keys, free } = screen;
+  // Fast check: only run full fitsAsIs when the whole bounding box can fit inside area at 100%.
+  if (b.w <= area.w && b.h <= area.h) {
+    return wideHomeView(viewRects(l), area, composer, keys, free).scale;
+  }
+  let best = 0;
+  let any = false;
+  for (let i = 0; i < free.length; i++) {
+    const f = free[i];
+    if (f.w <= 0 || f.h <= 0) continue;
+    any = true;
+    const pad = Math.min(48, Math.round(Math.min(f.w, f.h) / 10));
+    const sc = Math.max(MIN_SCALE, Math.min(1, (f.w - 2 * pad) / Math.max(1, b.w), (f.h - 2 * pad) / Math.max(1, b.h)));
+    if (sc > best) best = sc;
+  }
+  if (!any) {
+    return Math.max(MIN_SCALE, Math.min(1, (area.w - 96) / Math.max(1, b.w), (area.h - 96) / Math.max(1, b.h)));
+  }
+  return best;
+}
+
+function cloneLayout(l: WideLayout): WideLayout {
+  return { rects: new Map(l.rects), frame: l.frame, dropped: l.dropped, trays: new Map(l.trays) };
+}
+
+function wideLayoutFlat(input: WideInput): WideLayout {
+  const screen = input.screen;
+  if (!screen || input.keep) return layoutAt(buildLayoutContext(input), 1, false);
+  // Check structural cache BEFORE running layoutAt(1, false) so warm renders skip layout and search completely.
+  const key = shapeKey(input);
+  if (key === lastSearch.key && lastSearch.layout) return cloneLayout(lastSearch.layout);
+
+  const ctx = buildLayoutContext(input);
+  const first = layoutAt(ctx, 1, false);
+  let best = first, bs = fastHomeScale(first, screen);
+  if (bs >= 0.999) {
+    lastSearch = { key, params: null, layout: cloneLayout(first) };
+    return first;
+  }
+  let params: LayoutParams | null = null;
+  const hasFreeGraph = !!input.graph && !input.graph.pinned;
+  const graphScales = hasFreeGraph ? [1, GRAPH_SHRINK] : [1];
+  const scales = input.bottom ? [1, ...WRAP_SCALES] : [1];
+  const underOpts = hasFreeGraph && ctx.hasLines ? [false, true] : [false];
+  const valuesUnderOpts = ctx.hasValues ? [false, true] : [false];
+
+  search: for (const s of scales) {
+    const linesTooOpts = s === 1 || !ctx.hasLines ? [true] : [true, false];
+    for (const under of underOpts) for (const valuesUnder of valuesUnderOpts) for (const gs of graphScales) for (const linesToo of linesTooOpts) {
+      if (s === 1 && !under && !valuesUnder && gs === 1) continue;
+      const l = layoutAt(ctx, s, under, valuesUnder, gs, linesToo), sc = fastHomeScale(l, screen);
+      // Only a clear gain is worth a different layout.
+      if (sc > bs + 0.02) {
+        best = l; bs = sc; params = [s, under, valuesUnder, gs, linesToo];
+        if (bs >= 0.999) break search;
+      }
+    }
+  }
+  lastSearch = { key, params, layout: cloneLayout(best) };
   return best;
 }
 type LayoutParams = [number, boolean, boolean, number, boolean];
-let lastSearch: { key: string; params: LayoutParams | null } = { key: '', params: null };
-/** Everything the search's choice depends on, as one string. */
+let lastSearch: { key: string; params: LayoutParams | null; layout: WideLayout | null } = { key: '', params: null, layout: null };
+
+/** Everything the search's choice depends on, as one flat string (avoiding JSON.stringify allocations). */
 function shapeKey(i: WideInput): string {
-  const r = (v: Rect | Size | Point | null | undefined) => (v ? Object.values(v).map((n) => Math.round(n as number)).join(',') : '-');
-  return JSON.stringify([
-    i.blocks.map((b) => [b.id, r(b.size), b.example ? 1 : 0, b.slider ? 1 : 0, b.figure ? 1 : 0, b.feeds ? 1 : 0, r(b.at), r(b.below)]),
-    i.wires.map((w) => `${w.from}>${w.to}:${w.name}`), i.graph ? [r(i.graph.size), r(i.graph.pinned)] : null, i.exampleGraph, i.editingId ?? null, i.dropped ?? null,
-    i.screen ? [r(i.screen.area), r(i.screen.composer), r(i.screen.keys), i.screen.free.map(r)] : null,
-    i.bottom ? [0, 200, 400, 600, 800, 1000, 1200, 1400].map((x) => Math.round(i.bottom!(x, 200))) : null,
-  ]);
+  let out = `${i.exampleGraph ? 1 : 0}|${i.editingId ?? ''}|${i.dropped ?? ''}|`;
+  const blocks = i.blocks;
+  out += `${blocks.length}:`;
+  for (let k = 0; k < blocks.length; k++) {
+    const b = blocks[k];
+    out += `${b.id},${b.size.w},${b.size.h},${b.example ? 1 : 0}${b.slider ? 1 : 0}${b.figure ? 1 : 0}${b.feeds ? 1 : 0},`;
+    if (b.at) out += `${b.at.x},${b.at.y}`;
+    out += ',';
+    if (b.below) out += `${b.below.w},${b.below.h}`;
+    out += ';';
+  }
+  out += '|';
+  const wires = i.wires;
+  out += `${wires.length}:`;
+  for (let k = 0; k < wires.length; k++) {
+    const w = wires[k];
+    out += `${w.from}>${w.to}:${w.name};`;
+  }
+  out += '|';
+  if (i.graph) {
+    out += `${i.graph.size.w},${i.graph.size.h}`;
+    if (i.graph.pinned) out += `@${i.graph.pinned.x},${i.graph.pinned.y}`;
+  }
+  out += '|';
+  if (i.screen) {
+    const s = i.screen;
+    out += `${s.area.x},${s.area.y},${s.area.w},${s.area.h};`;
+    if (s.composer) out += `${s.composer.x},${s.composer.y},${s.composer.w},${s.composer.h}`;
+    out += ';';
+    if (s.keys) out += `${s.keys.x},${s.keys.y},${s.keys.w},${s.keys.h}`;
+    out += ';';
+    for (let k = 0; k < s.free.length; k++) {
+      const f = s.free[k];
+      out += `${f.x},${f.y},${f.w},${f.h},`;
+    }
+  }
+  out += '|';
+  if (i.bottom) {
+    for (let x = 0; x <= 1400; x += 200) out += `${Math.round(i.bottom(x, 200))},`;
+  }
+  return out;
 }
 /** The zooms a crowded sheet is laid out for. */
 const WRAP_SCALES = [0.9, 0.8, 0.75, 0.7, 0.6, 0.5, 0.4];
@@ -189,34 +358,10 @@ const GRAPH_SHRINK = 0.8;
  * One layout, with columns as tall as the screen would be at zoom `s` (all of them, or only the graph's and the
  * values'), the graph maybe at a column's foot and a little smaller, and the values maybe under the graph.
  */
-function layoutAt(input: WideInput, s: number, graphUnder: boolean, valuesUnder = false, graphScale = 1, linesToo = true): WideLayout {
+function layoutAt(ctx: LayoutContext, s: number, graphUnder: boolean, valuesUnder = false, graphScale = 1, linesToo = true): WideLayout {
+  const { input, exIds, inside, insideTrays, flowBlocks } = ctx;
   const { blocks, wires, editingId = null, dropped = null } = input;
-  const isEx = (id: string) => exampleIds(blocks).has(id);
-  const inside = new Map<string, Rect>();
-  let y = FRAME_TOP;
-  let above: string | null = null;
-  for (const b of blocks) {
-    if (!b.example || b.at) continue;
-    // A slider over the line it feeds leaves its wire room to drop straight down with its tag on it.
-    if (above && wires.some((w) => w.from === above && w.to === b.id && w.name)) y += EXAMPLE_WIRE_GAP - EXAMPLE_ROW_GAP;
-    inside.set(b.id, { x: FRAME_PAD, y, ...b.size });
-    y += b.size.h + EXAMPLE_ROW_GAP;
-    above = b.id;
-  }
-  if (input.exampleGraph && inside.size) inside.set(EXAMPLE_GRAPH, { x: FRAME_PAD, y: y - EXAMPLE_ROW_GAP + EXAMPLE_GRAPH_GAP, ...EXAMPLE_GRAPH_SIZE });
-  const inner = boundsOf([...inside.values()]);
-  const exSize = inner ? { w: inner.x + inner.w + FRAME_PAD, h: inner.y + inner.h + FRAME_PAD } : null;
-  const kindOf = (b: WideBlock): FlowKind => (b.slider || b.feeds ? 'slider' : b.figure ? 'figure' : wires.some((w) => w.from === b.id && w.to === GRAPH_BLOCK) ? 'line' : 'value');
-  const flowBlocks: FlowBlock[] = [];
-  let exampleAdded = false;
-  for (const b of blocks) {
-    if (b.example && !b.at) {
-      if (!exampleAdded && exSize) flowBlocks.push({ id: EXAMPLE_UNIT, kind: 'example', size: exSize });
-      exampleAdded = true;
-      continue;
-    }
-    flowBlocks.push({ id: b.id, kind: kindOf(b), size: b.size, pinned: b.at, below: b.below });
-  }
+  const isEx = (id: string) => exIds.has(id);
   const flow = flowLayout(flowBlocks, wires, {
     ...FLOW,
     graph: input.graph ? { id: GRAPH_BLOCK, size: graphScale === 1 ? input.graph.size : { w: Math.round(input.graph.size.w * graphScale), h: Math.round(input.graph.size.h * graphScale) }, pinned: input.graph.pinned } : null,
@@ -225,39 +370,68 @@ function layoutAt(input: WideInput, s: number, graphUnder: boolean, valuesUnder 
     bottomRest: input.bottom && s !== 1 ? (x, w) => input.bottom!(x * s, w * s) / s : undefined,
     graphUnder,
     valuesUnder,
-  });
+  }, ctx.preparedFlow);
+  // Fast path: when there are no example blocks, no open trays, and no pinned/dropped blocks, flow IS the final rects.
+  if (!ctx.hasEx && !ctx.hasBelow && !ctx.needsSettle) {
+    return { rects: flow, frame: null, dropped: null, trays: new Map() };
+  }
   const next = new Map<string, Rect>();
   const trays = new Map<string, Rect>();
   const unit = flow.get(EXAMPLE_UNIT);
-  for (const b of blocks) { const t = flow.get(belowKey(b.id)); if (t) trays.set(b.id, t); }
-  for (const [id, r] of flow) if (id !== EXAMPLE_UNIT && !id.endsWith('#below')) next.set(id, r);
-  if (unit) for (const [id, r] of inside) next.set(id, { ...r, x: unit.x + r.x, y: unit.y + r.y });
+  for (const [id, r] of flow) {
+    if (id === EXAMPLE_UNIT) continue;
+    if (id.endsWith('#below')) trays.set(id.slice(0, -6), r);
+    else next.set(id, r);
+  }
+  if (unit) {
+    for (const [id, r] of inside) next.set(id, { ...r, x: unit.x + r.x, y: unit.y + r.y });
+    for (const [id, t] of insideTrays) trays.set(id, { ...t, x: unit.x + t.x, y: unit.y + t.y });
+  }
   if (input.keep && !dropped) {
     for (const [id, r] of next) { const was = input.keep.get(id); if (was) next.set(id, id === GRAPH_BLOCK ? { ...was } : { ...r, x: was.x, y: was.y }); }
     for (const [id, t] of trays) { const l = next.get(id)!; trays.set(id, { ...t, x: l.x, y: l.y + l.h + BELOW_GAP }); }
   }
 
-  const frameOf = () => exampleFrameRect([...next].filter(([id]) => isEx(id)).map(([, r]) => r), FRAME_PAD, FRAME_TOP);
+  const frameOf = () => {
+    if (!ctx.hasEx) return null;
+    const members: Rect[] = [];
+    for (const [id, r] of next) if (isEx(id)) members.push(r);
+    return exampleFrameRect(members, FRAME_PAD, FRAME_TOP);
+  };
+  // When no blocks are pinned, dropped, or held, flowLayout already spaces every block by >= rowGap (18) > SETTLE_GAP (16).
+  if (!ctx.needsSettle) {
+    return { rects: next, frame: frameOf(), dropped: null, trays };
+  }
   const order: string[] = [];
-  const editing = editingId ? blocks.find((b) => b.id === editingId) : undefined;
-  if (editing && next.has(editing.id) && !isEx(editing.id)) order.push(editing.id);
-  for (const b of blocks) if (next.has(b.id)) { const u = isEx(b.id) ? GROUP : b.id; if (!order.includes(u)) order.push(u); }
-  if (next.has(GRAPH_BLOCK)) order.push(GRAPH_BLOCK);
+  const seenOrder = new Set<string>();
+  const pushOrder = (u: string) => { if (!seenOrder.has(u)) { seenOrder.add(u); order.push(u); } };
+  if (editingId && next.has(editingId) && !isEx(editingId)) pushOrder(editingId);
+  for (const b of blocks) if (next.has(b.id)) pushOrder(isEx(b.id) ? GROUP : b.id);
+  if (next.has(GRAPH_BLOCK)) pushOrder(GRAPH_BLOCK);
   const late = (u: string) => u === dropped || (u === GROUP && !!dropped && isEx(dropped));
   const groupRect = frameOf();
   // An open line and its tray are one unit.
   const withTray = (id: string) => { const r = next.get(id)!, t = trays.get(id); return t ? boundsOf([r, t])! : r; };
-  const units = [...order.filter((u) => !late(u)), ...order.filter(late)]
-    .flatMap((id) => (id === GROUP ? (groupRect ? [{ id, rect: groupRect }] : []) : [{ id, rect: withTray(id) }]));
-  for (const [u, p] of settleBlocks(units)) {
-    const ids = u === GROUP ? [...next.keys()].filter(isEx) : [u];
+  const units: { id: string; rect: Rect }[] = [];
+  for (const id of order) if (!late(id)) {
+    if (id === GROUP) { if (groupRect) units.push({ id, rect: groupRect }); }
+    else units.push({ id, rect: withTray(id) });
+  }
+  for (const id of order) if (late(id)) {
+    if (id === GROUP) { if (groupRect) units.push({ id, rect: groupRect }); }
+    else units.push({ id, rect: withTray(id) });
+  }
+  const settled = settleBlocks(units);
+  for (const [u, p] of settled) {
     const r0 = u === GROUP ? groupRect! : withTray(u);
-    const d = { x: p.x - r0.x, y: p.y - r0.y };
+    const dx = p.x - r0.x, dy = p.y - r0.y;
+    if (dx === 0 && dy === 0) continue;
+    const ids = u === GROUP ? [...next.keys()].filter(isEx) : [u];
     for (const id of ids) {
       const r = next.get(id)!;
-      next.set(id, { ...r, x: r.x + d.x, y: r.y + d.y });
+      next.set(id, { ...r, x: r.x + dx, y: r.y + dy });
       const t = trays.get(id);
-      if (t) trays.set(id, { ...t, x: t.x + d.x, y: t.y + d.y });
+      if (t) trays.set(id, { ...t, x: t.x + dx, y: t.y + dy });
     }
   }
   const droppedRect = dropped ? next.get(dropped) : undefined;
@@ -375,27 +549,97 @@ export interface RouteOptions {
   hosts?: ReadonlyMap<string, string>;
 }
 
+/** Precomputed obstacle index and incoming-wire slots shared across all wires on a wide canvas. */
+export interface WideRouteContext {
+  index: ObstacleIndex;
+  rectHost: Map<Rect, string>;
+  intoSlot: Map<string, { index: number; count: number }>;
+  editingId: string | null;
+  hosts?: ReadonlyMap<string, string>;
+}
+
+/** Build shared routing indices once before routing many wires with `wideWireRoute`. */
+export function prepareWideRoutes(
+  wires: readonly Wire[],
+  rects: ReadonlyMap<string, Rect>,
+  editingId: string | null = null,
+  hosts?: ReadonlyMap<string, string>,
+): WideRouteContext {
+  const host = (id: string) => hosts?.get(id) ?? id;
+  const uniqueRects: Rect[] = [];
+  const rectHost = new Map<Rect, string>();
+  for (const [id, r] of rects) {
+    if (id === editingId) continue;
+    if (rectHost.has(r)) continue;
+    rectHost.set(r, host(id));
+    uniqueRects.push(r);
+  }
+  const index = buildObstacleIndex(uniqueRects);
+  const grouped = new Map<string, Wire[]>();
+  for (let i = 0; i < wires.length; i++) {
+    const w = wires[i];
+    if (!rects.has(w.from) || w.from === editingId) continue;
+    const hf = host(w.from), ht = host(w.to);
+    if (hf === ht) continue;
+    let arr = grouped.get(ht);
+    if (!arr) { arr = []; grouped.set(ht, arr); }
+    arr.push(w);
+  }
+  const intoSlot = new Map<string, { index: number; count: number }>();
+  for (const arr of grouped.values()) {
+    arr.sort((p, q) => rects.get(p.from)!.y - rects.get(q.from)!.y);
+    const count = arr.length;
+    for (let i = 0; i < count; i++) {
+      const k = wireKey(arr[i]);
+      if (!intoSlot.has(k)) intoSlot.set(k, { index: i, count });
+    }
+  }
+  return { index, rectHost, intoSlot, editingId, hosts };
+}
+
 /**
  * One wire's route, round every block (and round the example's frame, unless it belongs to the example). Several
  * wires into one block arrive at their own heights down its left edge, in the order their sources sit; a wire ending
  * in a step comes in at the step's middle (or spread evenly when several enter the same step).
  */
-export function wideWireRoute(w: Wire, wires: readonly Wire[], rects: ReadonlyMap<string, Rect>, frame: Rect | null, isExample: (id: string) => boolean, o: RouteOptions = {}): Point[] | null {
+export function wideWireRoute(
+  w: Wire,
+  wires: readonly Wire[],
+  rects: ReadonlyMap<string, Rect>,
+  frame: Rect | null,
+  isExample: (id: string) => boolean,
+  o: RouteOptions & { context?: WideRouteContext } = {},
+): Point[] | null {
   const editingId = o.editingId ?? null;
   const a = rects.get(w.from), b = o.to ?? rects.get(w.to);
   if (!a || !b || w.from === editingId || w.to === editingId) return null;
   // A row inside a block routes as that block, and a wire between two rows of one block isn't drawn.
   const host = (id: string) => o.hosts?.get(id) ?? id;
-  if (!o.to && host(w.from) === host(w.to)) return null;
-  const obstacles = [...rects].filter(([id]) => host(id) !== host(w.from) && (o.to || host(id) !== host(w.to)) && id !== editingId).map(([, r]) => r);
-  obstacles.push(...(o.extra ?? []));
-  if (frame && !isExample(w.from) && !isExample(w.to)) obstacles.push(frame);
-  // Wires into the block (or any row inside it), each at its own height, in the order their sources sit.
-  const into = o.to ? [w] : wires.filter((x) => host(x.to) === host(w.to) && rects.has(x.from) && x.from !== editingId && host(x.from) !== host(x.to)).sort((p, q) => rects.get(p.from)!.y - rects.get(q.from)!.y);
-  const count = o.to ? (o.inSlot?.count ?? 1) : into.length;
-  const i = o.to ? (o.inSlot?.index ?? 0) : into.findIndex((x) => x === w || wireKey(x) === wireKey(w));
+  const fromHost = host(w.from), toHost = host(w.to);
+  if (!o.to && fromHost === toHost) return null;
+
+  const ctx = o.context;
+  const extraObs: Rect[] = o.extra ? [...o.extra] : [];
+  if (frame && !isExample(w.from) && !isExample(w.to)) extraObs.push(frame);
+
+  let count: number, i: number;
+  if (o.to) {
+    count = o.inSlot?.count ?? 1;
+    i = o.inSlot?.index ?? 0;
+  } else if (ctx) {
+    const slot = ctx.intoSlot.get(wireKey(w));
+    count = slot?.count ?? 1;
+    i = slot?.index ?? 0;
+  } else {
+    // Wires into the block (or any row inside it), each at its own height, in the order their sources sit.
+    const into = wires
+      .filter((x) => host(x.to) === toHost && rects.has(x.from) && x.from !== editingId && host(x.from) !== host(x.to))
+      .sort((p, q) => rects.get(p.from)!.y - rects.get(q.from)!.y);
+    count = into.length;
+    i = into.findIndex((x) => x === w || wireKey(x) === wireKey(w));
+  }
   const many = count > 1;
-  return routeWire(a, b, obstacles, {
+  const routeOpts = {
     inY: o.inY,
     spreadY: many ? (o.to ? Math.round(b.y + (b.h * (i + 1)) / (count + 1)) : Math.min(b.y + b.h - 16, b.y + 26 + i * WIRE_IN_STEP)) : undefined,
     // Into its top too: several wires arrive at their own places along it, so two never draw (or tag) as one.
@@ -405,15 +649,27 @@ export function wideWireRoute(w: Wire, wires: readonly Wire[], rects: ReadonlyMa
     // A tag on a run down needs its height and a little room: 24 px and 16.
     minDrop: o.minRun ? 40 : 0,
     outY: o.outY,
-  });
+  };
+  if (ctx) {
+    const skip = (r: Rect) => {
+      const rh = ctx.rectHost.get(r);
+      return rh === fromHost || (!o.to && rh === toHost);
+    };
+    return routeWire(a, b, [], { ...routeOpts, index: ctx.index, skip, extra: extraObs.length ? extraObs : undefined });
+  }
+  const obstacles = [...rects].filter(([id]) => host(id) !== fromHost && (o.to || host(id) !== toHost) && id !== editingId).map(([, r]) => r);
+  if (extraObs.length) obstacles.push(...extraObs);
+  return routeWire(a, b, obstacles, routeOpts);
 }
 
 /** Every wire's route (see wideWireRoute); wires to or from the block being changed in the composer aren't drawn. */
 export function wideWireRoutes(wires: readonly Wire[], rects: ReadonlyMap<string, Rect>, frame: Rect | null, isExample: (id: string) => boolean, editingId: string | null = null, minRun: (w: Wire) => number = () => 0, more: { portY?: (w: Wire) => number | undefined; inPortY?: (w: Wire) => number | undefined; hosts?: ReadonlyMap<string, string> } = {}): WireRoute[] {
   const out: WireRoute[] = [];
+  if (!wires.length) return out;
+  const context = prepareWideRoutes(wires, rects, editingId, more.hosts);
   for (const w of wires) {
     const points = wideWireRoute(w, wires, rects, frame, isExample, {
-      editingId, minRun: minRun(w), inY: more.inPortY?.(w), outY: w.fromPort || w.toPin !== undefined ? more.portY?.(w) : undefined, hosts: more.hosts,
+      editingId, minRun: minRun(w), inY: more.inPortY?.(w), outY: w.fromPort || w.toPin !== undefined ? more.portY?.(w) : undefined, hosts: more.hosts, context,
     });
     if (points) out.push({ wire: w, points, d: roundedPath(points), from: points[0], to: points[points.length - 1] });
   }

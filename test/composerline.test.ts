@@ -65,6 +65,22 @@ describe('the composer state and answer', () => {
     expect(composerAnswer('3,400', result('3,400')[0], display)).toBeNull();
     expect(composerAnswer('2 1/4', result('2 1/4')[0], display)).toBe('2.25');
   });
+
+  it('bounds long list and matrix previews with an ellipsis while keeping small ones whole', () => {
+    const smallList = '{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}';
+    expect(composerAnswer(smallList, result(smallList)[0], display)).toBe(smallList);
+
+    const longList = 'seq(n, n, 1, 3000)';
+    expect(composerAnswer(longList, result(longList)[0], display)).toBe('{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, …}');
+
+    const smallMat = '[[1, 2, 3], [4, 5, 6], [7, 8, 9]]';
+    expect(composerAnswer(smallMat, result(smallMat)[0], display)).toBe(smallMat);
+
+    const bigMat = '[[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15], [16, 17, 18, 19, 20], [21, 22, 23, 24, 25]]';
+    expect(composerAnswer(bigMat, result(bigMat)[0], display)).toBe(
+      '[[1, 2, 3, 4, …], [6, 7, 8, 9, …], [11, 12, 13, 14, …], [16, 17, 18, 19, …], …]',
+    );
+  });
   it('a figure line shows the number it works out, or nothing where its block draws a table’s worth', () => {
     const last = (lines: string[]) => result(...lines).at(-1);
     expect(composerAnswer('unitcircle(30)', last(['unitcircle(30)']), display)).toBeNull();

@@ -2,6 +2,7 @@
 // creep in, layers stay clean, panels wear the shared glass, private directories don't leak into public code, and stray Markdown notes don't land in
 // the tree. Each problem prints as file:line and what to do instead.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,7 +12,7 @@ const BASELINES = [
   { path: 'mobile/lint-baseline.json', covers: (file) => file.startsWith('mobile/'), sections: ['timers', 'raf', 'useEffect'] },
   { path: 'scripts/lint-baseline.json', covers: () => true, sections: ['timers', 'raf', 'useEffect'] },
 ];
-const SKIP_DIRS = new Set(['node_modules', 'build', 'dist', 'dist-site', 'Pods', '.expo', '.gradle', '.git', '.shots', '.claude']);
+const SKIP_DIRS = new Set(['node_modules', 'build', 'dist', 'dist-site', 'target', 'Pods', 'DerivedData', 'coverage', '.expo', '.gradle', '.cxx', '.git', '.shots', '.claude', '.turbo']);
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 
 const MESSAGE_DIRS = ['src', 'mobile/src'];
@@ -38,13 +39,33 @@ const MOBILE_GLASS_HOME = 'mobile/src/components/GlassSurface.tsx';
 const ALLOWED_ROOT_MD = new Set([
   'AGENTS.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'PRIVACY.md', 'README.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md',
 ]);
-const ALLOWED_SUB_MD = new Set(['mobile/AGENTS.md', 'mobile/README.md', 'trailer/README.md', 'src-tauri/README.md']);
+const ALLOWED_SUB_MD = new Set(['mobile/AGENTS.md', 'mobile/README.md', 'src-tauri/README.md']);
 const ALIASES = { '@engine': 'src/engine', '@shared': 'src/ui' };
 const PLATFORM_GLOBALS = /(?<![\w$])(?:globalThis\s*\.\s*)?(?:document|window|navigator|localStorage|HTMLElement|process|Buffer|__dirname|__filename)(?![\w$])/g;
 
 const posix = (path) => path.split(sep).join('/');
 const inside = (path, dir) => path === dir || path.startsWith(`${dir}/`);
-const lineAt = (code, at) => code.slice(0, at).split('\n').length;
+const lineAt = (code, at, lineStarts) => {
+  if (!lineStarts) {
+    let line = 1;
+    for (let i = 0; i < at; i++) if (code.charCodeAt(i) === 10) line++;
+    return line;
+  }
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid] <= at) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+};
+
+function computeLineStarts(code) {
+  const starts = [0];
+  for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) starts.push(i + 1);
+  return starts;
+}
 
 function walk(dir, found = [], matcher = SOURCE) {
   const full = dir ? join(root, dir) : root;
@@ -85,24 +106,54 @@ const blockEnd = (code, at) => {
 
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'in', 'of', 'do', 'else', 'void', 'delete', 'throw', 'new', 'await', 'yield']);
 
+const isCloseBracket = (c) => c === 41 || c === 93 || c === 125;
+const isOpenBracket = (c) => c === 40 || c === 91 || c === 123;
+const isSpaceCode = (c) => c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11 || c === 160 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+const isWordCode = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+
+const openerOfCodes = (codes, close) => {
+  for (let i = close, depth = 0; i >= 0; i--) {
+    const c = codes[i];
+    if (isCloseBracket(c)) depth++;
+    else if (isOpenBracket(c) && --depth === 0) return i;
+  }
+  return -1;
+};
+
+const codesSlice = (codes, from, to) => {
+  let s = '';
+  for (let i = from; i < to; i++) s += String.fromCharCode(codes[i]);
+  return s;
+};
+
 /** Whether a / at i opens a regex and doesn't divide, going by what came before it. */
 function regexCanStart(out, i) {
   let p = i - 1;
-  while (p >= 0 && /\s/.test(out[p])) p--;
+  while (p >= 0 && isSpaceCode(out[p])) p--;
   if (p < 0) return true;
   const c = out[p];
-  if (/[\w$]/.test(c)) {
+  if (isWordCode(c)) {
     let start = p;
-    while (start > 0 && /[\w$]/.test(out[start - 1])) start--;
-    return out[start - 1] !== '.' && REGEX_AFTER_WORD.has(out.slice(start, p + 1).join(''));
+    while (start > 0 && isWordCode(out[start - 1])) start--;
+    return (start === 0 || out[start - 1] !== 46) && REGEX_AFTER_WORD.has(codesSlice(out, start, p + 1));
   }
-  if (c === ')') {
-    let w = openerOf(out, p) - 1;
-    while (w >= 0 && /\s/.test(out[w])) w--;
-    return ['if', 'while', 'for'].includes(out.slice(Math.max(0, w - 4), w + 1).join('').match(/[a-z]+$/)?.[0]);
+  if (c === 41) {
+    let w = openerOfCodes(out, p) - 1;
+    while (w >= 0 && isSpaceCode(out[w])) w--;
+    return ['if', 'while', 'for'].includes(codesSlice(out, Math.max(0, w - 4), w + 1).match(/[a-z]+$/)?.[0]);
   }
-  if (c === '>') return out[p - 1] === '=';
-  return '(,=:[!&|?{;+-*%~^'.includes(c);
+  if (c === 62) return p > 0 && out[p - 1] === 61;
+  return '(,=:[!&|?{;+-*%~^'.includes(String.fromCharCode(c));
+}
+
+function codesToString(codes) {
+  const CHUNK = 16384;
+  if (codes.length <= CHUNK) return String.fromCharCode(...codes);
+  const parts = [];
+  for (let i = 0; i < codes.length; i += CHUNK) {
+    parts.push(String.fromCharCode(...codes.subarray(i, Math.min(i + CHUNK, codes.length))));
+  }
+  return parts.join('');
 }
 
 /**
@@ -110,10 +161,12 @@ function regexCanStart(out, i) {
  * only ever sees real code. strings holds each string's text and where it opens, for reading imports.
  */
 function blank(src) {
-  const out = src.split('');
+  const len = src.length;
+  const out = new Uint16Array(len);
+  for (let j = 0; j < len; j++) out[j] = src.charCodeAt(j);
   const strings = [];
   const wipe = (from, to) => {
-    for (let k = from; k < to; k++) if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
+    for (let k = from; k < to; k++) if (out[k] !== 10 && out[k] !== 13) out[k] = 32;
   };
   const holes = []; // the brace depth outside each open ${ }
   let depth = 0;
@@ -121,13 +174,14 @@ function blank(src) {
 
   const templateText = (start, opening) => {
     let k = start;
-    while (k < src.length) {
-      if (src[k] === '\\') k += 2;
-      else if (src[k] === '`') {
+    while (k < len) {
+      const ch = src.charCodeAt(k);
+      if (ch === 92) k += 2;
+      else if (ch === 96) {
         if (opening !== null) strings.push({ at: opening, text: src.slice(start, k) });
         wipe(start, k);
         return k + 1;
-      } else if (src[k] === '$' && src[k + 1] === '{') {
+      } else if (ch === 36 && src.charCodeAt(k + 1) === 123) {
         wipe(start, k);
         holes.push(depth);
         depth++;
@@ -138,46 +192,52 @@ function blank(src) {
     return k;
   };
 
-  while (i < src.length) {
-    const c = src[i];
-    if (c === '/' && src[i + 1] === '/') {
-      let k = i;
-      while (k < src.length && src[k] !== '\n') k++;
+  while (i < len) {
+    const c = src.charCodeAt(i);
+    if (c === 47 && src.charCodeAt(i + 1) === 47) {
+      let k = src.indexOf('\n', i + 2);
+      if (k === -1) k = len;
       wipe(i, k);
       i = k;
-    } else if (c === '/' && src[i + 1] === '*') {
+    } else if (c === 47 && src.charCodeAt(i + 1) === 42) {
       const close = src.indexOf('*/', i + 2);
-      const end = close === -1 ? src.length : close + 2;
+      const end = close === -1 ? len : close + 2;
       wipe(i, end);
       i = end;
-    } else if (c === '/' && regexCanStart(out, i)) {
+    } else if (c === 47 && regexCanStart(out, i)) {
       let k = i + 1;
       let inClass = false;
-      while (k < src.length && src[k] !== '\n' && (inClass || src[k] !== '/')) {
-        if (src[k] === '\\') k++;
-        else if (src[k] === '[') inClass = true;
-        else if (src[k] === ']') inClass = false;
+      while (k < len) {
+        const ch = src.charCodeAt(k);
+        if (ch === 10 || (!inClass && ch === 47)) break;
+        if (ch === 92) k++;
+        else if (ch === 91) inClass = true;
+        else if (ch === 93) inClass = false;
         k++;
       }
-      if (src[k] === '/') {
+      if (k < len && src.charCodeAt(k) === 47) {
         wipe(i + 1, k);
         i = k + 1;
       } else i++;
-    } else if (c === "'" || c === '"') {
+    } else if (c === 39 || c === 34) {
       let k = i + 1;
-      while (k < src.length && src[k] !== c && src[k] !== '\n') k += src[k] === '\\' ? 2 : 1;
+      while (k < len) {
+        const ch = src.charCodeAt(k);
+        if (ch === c || ch === 10) break;
+        k += ch === 92 ? 2 : 1;
+      }
       // A quote with no partner on its line is an apostrophe in JSX text.
-      if (src[k] === c) {
+      if (k < len && src.charCodeAt(k) === c) {
         strings.push({ at: i, text: src.slice(i + 1, k) });
         wipe(i + 1, k);
         i = k + 1;
       } else i++;
-    } else if (c === '`') {
+    } else if (c === 96) {
       i = templateText(i + 1, i);
-    } else if (c === '{') {
+    } else if (c === 123) {
       depth++;
       i++;
-    } else if (c === '}') {
+    } else if (c === 125) {
       depth--;
       i++;
       if (holes.at(-1) === depth) {
@@ -186,7 +246,8 @@ function blank(src) {
       }
     } else i++;
   }
-  return { code: out.join(''), strings };
+  const code = codesToString(out);
+  return { code, strings, lineStarts: computeLineStarts(code) };
 }
 
 /** The expression the method call at dot is made on: r.error in r.error?.includes(x). */
@@ -243,6 +304,9 @@ function isMessage(expression, at, bound) {
 }
 
 /** Names that hold failure text without saying so: a catch's error, a callback or loop over notes, and aliases of those. */
+const MESSAGE_HINT = /(?:err|msg|message|note|warning|notes|errors)/i;
+const MESSAGE_CALL = /(?:\?\.|\.)\s*(?:includes|startsWith|match|test)\s*\(/;
+
 function messageBindings(code) {
   const bound = [];
   for (const m of code.matchAll(/\bcatch\s*\(\s*([\w$]+)[^)]*\)\s*\{/g)) {
@@ -267,7 +331,10 @@ function messageBindings(code) {
         if (--depth < 0) break;
       } else if (depth === 0 && (c === ';' || c === '\n') && code.slice(start, end).trim()) break;
     }
-    if (isMessage(code.slice(start, end), m.index, bound)) bound.push({ name: m[1], from: m.index, to: blockEnd(code, end) });
+    const rhs = code.slice(start, end);
+    if ((bound.length > 0 || MESSAGE_HINT.test(rhs)) && isMessage(rhs, m.index, bound)) {
+      bound.push({ name: m[1], from: m.index, to: blockEnd(code, end) });
+    }
   }
   return bound;
 }
@@ -275,6 +342,7 @@ function messageBindings(code) {
 const READ_BACK = 'Read the failure through readError, or isWarningNote for a note, from src/engine/errors.ts instead of testing its wording.';
 
 function checkMessages(file, code, report) {
+  if (!MESSAGE_CALL.test(code)) return;
   const bound = messageBindings(code);
   for (const m of code.matchAll(/(?:\?\.|\.)\s*(?:includes|startsWith|match)\s*\(/g)) {
     if (isMessage(receiverBefore(code, m.index), m.index, bound)) report(file, m.index, READ_BACK);
@@ -348,10 +416,10 @@ function checkConsoleLogs(file, code, report) {
 const OWN_GLASS = `Use .glass, .glass-thick or .glass-inset from ${GLASS_HOME}.`;
 
 /** The web's one material: only its stylesheet blurs a backdrop, and no panel paints itself an opaque ground. */
-function checkGlass(problems, load, report) {
+function checkGlass(problems, load, report, rawText) {
   for (const file of walk(GLASS_DIR, [], /\.css$/)) {
     if (file === GLASS_HOME) continue;
-    const css = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+    const css = (rawText.get(file) ?? readFileSync(join(root, file), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
     for (const m of css.matchAll(/backdrop-filter\s*:(?!\s*none\b)|@apply[^;}]*\bbackdrop-/g)) {
       problems.push(`${file}:${lineAt(css, m.index)}: a second glass. ${OWN_GLASS}`);
     }
@@ -437,54 +505,82 @@ function sameBaseline(a, b, sections) {
   return true;
 }
 
-function main() {
+async function main() {
   const problems = [];
   const sources = new Map();
-  const report = (file, at, text) => problems.push(`${file}:${lineAt(sources.get(file).code, at)}: ${text}`);
+  const rawText = new Map();
+  const report = (file, at, text) => {
+    const entry = sources.get(file);
+    problems.push(`${file}:${lineAt(entry.code, at, entry.lineStarts)}: ${text}`);
+  };
+
+  // Walk once per needed directory and preload every file in parallel (avoids serial open/read stalls on Windows).
+  const dirCache = new Map();
+  const listDir = (dir, matcher = SOURCE) => {
+    const key = `${dir}\0${matcher.source}`;
+    if (!dirCache.has(key)) dirCache.set(key, walk(dir, [], matcher));
+    return dirCache.get(key);
+  };
+  const preloadFiles = new Set([
+    ...MESSAGE_DIRS.flatMap((d) => listDir(d)),
+    ...CONSOLE_LOG_DIRS.flatMap((d) => listDir(d)),
+    ...LAYERS.flatMap((l) => listDir(l.dir)),
+    ...MOBILE_LAYERS.flatMap((l) => listDir(l.dir)),
+    ...PUBLIC_CODE_DIRS.flatMap((d) => listDir(d)),
+    ...listDir('scripts'),
+    ...listDir(GLASS_DIR),
+    ...listDir(GLASS_DIR, /\.css$/),
+    ...listDir(MOBILE_GLASS_DIR),
+    ...Object.values(BUDGETS).flatMap((b) => b.dirs.flatMap((d) => listDir(d))),
+  ]);
+  await Promise.all([...preloadFiles].map(async (file) => {
+    rawText.set(file, await readFile(join(root, file), 'utf8'));
+  }));
+
   const load = (file) => {
-    if (!sources.has(file)) sources.set(file, blank(readFileSync(join(root, file), 'utf8')));
+    if (!sources.has(file)) sources.set(file, blank(rawText.get(file) ?? readFileSync(join(root, file), 'utf8')));
     return sources.get(file);
   };
 
-  for (const file of MESSAGE_DIRS.flatMap((dir) => walk(dir))) {
+  for (const file of MESSAGE_DIRS.flatMap((dir) => listDir(dir))) {
     if (file !== MESSAGE_HOME) checkMessages(file, load(file).code, report);
   }
-  for (const file of CONSOLE_LOG_DIRS.flatMap((dir) => walk(dir))) {
+  for (const file of CONSOLE_LOG_DIRS.flatMap((dir) => listDir(dir))) {
     checkConsoleLogs(file, load(file).code, report);
   }
   for (const layer of LAYERS) {
-    for (const file of walk(layer.dir)) {
+    for (const file of listDir(layer.dir)) {
       const { code, strings } = load(file);
       checkLayer(file, code, strings, layer, report);
     }
   }
   for (const layer of MOBILE_LAYERS) {
-    for (const file of walk(layer.dir)) {
+    for (const file of listDir(layer.dir)) {
       const { code, strings } = load(file);
       checkMobileLayer(file, code, strings, layer, report);
     }
   }
-  for (const file of PUBLIC_CODE_DIRS.flatMap((dir) => walk(dir))) {
+  for (const file of PUBLIC_CODE_DIRS.flatMap((dir) => listDir(dir))) {
     const { code, strings } = load(file);
     checkPrivateImports(file, code, strings, false, report);
   }
-  for (const file of walk('scripts')) {
+  for (const file of listDir('scripts')) {
     const { code, strings } = load(file);
     checkPrivateImports(file, code, strings, true, report);
   }
-  checkGlass(problems, load, report);
+  checkGlass(problems, load, report, rawText);
   checkMarkdown(problems);
 
   for (const { path, covers, sections } of BASELINES) {
     const baselinePath = join(root, path);
-    const allCovered = [...new Set(sections.flatMap((s) => BUDGETS[s].dirs.flatMap((dir) => walk(dir))))]
+    const allCovered = [...new Set(sections.flatMap((s) => BUDGETS[s].dirs.flatMap((dir) => listDir(dir))))]
       .filter((file) => BASELINES.find((b) => b.covers(file)).path === path);
     if (!existsSync(baselinePath) && allCovered.length === 0) continue;
     const baseline = readBaseline(baselinePath, sections);
     const kept = {};
     for (const section of sections) {
       const budget = BUDGETS[section];
-      const mine = [...new Set(budget.dirs.flatMap((dir) => walk(dir)))]
+      const mine = [...new Set(budget.dirs.flatMap((dir) => listDir(dir)))]
         .filter((file) => BASELINES.find((b) => b.covers(file)).path === path)
         .sort();
       const keptSection = {};
@@ -517,4 +613,4 @@ function main() {
   console.log('Lint passed.');
 }
 
-main();
+await main();

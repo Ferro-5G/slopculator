@@ -1,12 +1,12 @@
 // Names and forms people bring from other calculators: Desmos (total, quantile, normaldist(0, 1).cdf(1), L[2],
 // [1...10]), a TI (nDeriv, fnInt, randInt, iPart), and code (pow, hypot, trunc). Most are another name for a function
 // that is already here; the rest are small.
-import { arityText, charge, chargeWork, fail } from './errors';
+import { arityText, charge, fail } from './errors';
 import type { Env } from './evaluator';
 import type { Builtin, Def } from './builtin-types';
 import { one } from './args';
-import { type Value, arith, list, mapNum, num, nums, tidy, typeName, vector, whole, prob, pos } from './values';
-import { binomPdf, binomQuantile, binomRange, hypotOf, invNormStd, isWhole, normBetween, scaledDifference, normCdf, normalDensity } from './numeric';
+import { type Value, arith, flatList, list, mapNum, num, nums, tidy, typeName, vector, whole, prob, pos } from './values';
+import { binomPdf, binomQuantile, binomRange, hypotOf, invNormStd, isWhole, lgamma, normBetween, scaledDifference, normCdf, normalDensity } from './numeric';
 
 /** Another name for a built-in, by the name it already has. */
 const ALIASES: Record<string, string> = {
@@ -51,7 +51,125 @@ function draws(count: Value | undefined, draw: () => number): Value {
   const n = whole(num(count, 'How many'), 'How many');
   if (n < 1 || n > 100000) fail('Ask for between 1 and 100,000 random numbers');
   charge(n);
-  return list(Array.from({ length: n }, draw));
+  const out = new Array<number>(n);
+  for (let i = 0; i < n; i++) out[i] = draw();
+  return flatList(out);
+}
+
+const LN_SQRT_2PI = 0.5 * Math.log(2 * Math.PI);
+
+/** lnΓ(x) − ((x − ½) ln x − x + ½ ln 2π), exact to ~1e-15 for all integer x ≥ 1. */
+function stirlingErr(x: number): number {
+  if (x < 10) return lgamma(x) - ((x - 0.5) * Math.log(x) - x + LN_SQRT_2PI);
+  const x2 = x * x;
+  return (13860 - (462 - (132 - (99 - 140 / x2) / x2) / x2) / x2) / (166320 * x);
+}
+
+/**
+ * Exact O(1) binomial sampler: inverse-transform (BINV) for np < 10 and Kachitvichyanukul & Schmeiser's BTPE
+ * algorithm for np >= 10. Precomputes distribution constants once so multi-draw randBin reuses them.
+ */
+function binomialSampler(env: Env, n: number, p: number): () => number {
+  if (n > 1e6) fail('A random binomial flips at most a million coins');
+  if (n === 0 || p === 0) return () => 0;
+  if (p === 1) return () => n;
+  const flipped = p > 0.5;
+  const q = flipped ? 1 - p : p;
+  const r = 1 - q;
+  const np = n * q;
+  if (np < 10) {
+    const p0 = Math.exp(n * Math.log1p(-q));
+    const ratio = q / r;
+    const maxK = Math.min(n, 110);
+    return () => {
+      charge(1);
+      for (;;) {
+        let u = random(env);
+        let pk = p0;
+        let k = 0;
+        while (u > pk && k < maxK) {
+          u -= pk;
+          k++;
+          pk *= ((n - k + 1) / k) * ratio;
+          if (pk <= 0) break;
+        }
+        if (u <= pk || k === n) return flipped ? n - k : k;
+      }
+    };
+  }
+  // BTPE setup (Kachitvichyanukul & Schmeiser, 1988).
+  const nrq = np * r;
+  const fm = np + q;
+  const M = Math.floor(fm);
+  const p1 = Math.floor(2.195 * Math.sqrt(nrq) - 4.6 * r) + 0.5;
+  const xm = M + 0.5;
+  const xl = xm - p1;
+  const xr = xm + p1;
+  const c = 0.134 + 20.5 / (15.3 + M);
+  const al = (fm - xl) / (fm - xl * q);
+  const laml = al * (1 + 0.5 * al);
+  const ar = (xr - fm) / (xr * r);
+  const lamr = ar * (1 + 0.5 * ar);
+  const p2 = p1 * (1 + 2 * c);
+  const p3 = p2 + c / laml;
+  const p4 = p3 + c / lamr;
+  const g = q / r;
+  const f1 = M + 1;
+  const z = n + 1 - M;
+  const nmHalf = n - M + 0.5;
+  const stirlingBase = stirlingErr(f1) + stirlingErr(z);
+  const squeezeBound = nrq / 2 - 1;
+  return () => {
+    charge(1);
+    for (;;) {
+      const u = random(env) * p4;
+      let v = random(env);
+      let y: number;
+      if (u <= p1) {
+        y = Math.floor(xm - p1 * v + u);
+        return flipped ? n - y : y;
+      }
+      if (u <= p2) {
+        const x = xl + (u - p1) / c;
+        v = v * c + 1 - Math.abs(M - x + 0.5) / p1;
+        if (v > 1 || v <= 0) continue;
+        y = Math.floor(x);
+      } else if (u <= p3) {
+        if (v <= 0) continue;
+        y = Math.floor(xl + Math.log(v) / laml);
+        if (y < 0) continue;
+        v *= (u - p2) * laml;
+      } else {
+        if (v <= 0) continue;
+        y = Math.floor(xr - Math.log(v) / lamr);
+        if (y > n) continue;
+        v *= (u - p3) * lamr;
+      }
+      const k = Math.abs(y - M);
+      if (k <= 20) {
+        let f = 1;
+        if (M < y) {
+          for (let i = M + 1; i <= y; i++) f *= ((n + 1) / i - 1) * g;
+        } else if (M > y) {
+          for (let i = y + 1; i <= M; i++) f /= ((n + 1) / i - 1) * g;
+        }
+        if (v <= f) return flipped ? n - y : y;
+        continue;
+      }
+      const lnv = Math.log(v);
+      if (k < squeezeBound) {
+        const rho = (k / nrq) * ((k * (k / 3 + 0.625) + 1 / 6) / nrq + 0.5);
+        const t = (-k * k) / (2 * nrq);
+        if (lnv < t - rho) return flipped ? n - y : y;
+        if (lnv > t + rho) continue;
+      }
+      const x1 = y + 1;
+      const w = n - y + 1;
+      const logRatio = xm * Math.log(f1 / x1) + nmHalf * Math.log(z / w) + (y - M) * Math.log((w * q) / (x1 * r))
+        + stirlingBase - stirlingErr(x1) - stirlingErr(w);
+      if (lnv <= logRatio) return flipped ? n - y : y;
+    }
+  };
 }
 
 function ranks(xs: number[]): number[] {
@@ -86,17 +204,18 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
   def('iPart', one(Math.trunc, 'iPart'));
   def('fPart', one((x) => tidy(x - Math.trunc(x), Math.abs(x)), 'fPart'));
   def('clamp', { min: 3, max: 3, usage: 'clamp(x, low, high)', fn: (a) => { const lo = num(a[1], 'low'), hi = num(a[2], 'high'); return mapNum(a[0], (x) => Math.min(Math.max(x, lo), hi), 'clamp'); } });
+  // True is 1 and false is 0, as a comparison answers. An undefined (NaN) condition is never true.
+  const isTrue = (x: number): boolean => !Number.isNaN(x) && x !== 0;
   def('if', {
     min: 3, max: 3, usage: 'if(condition, then, otherwise)',
     // Only the side the condition picks is worked out, so if(x > 0, ln(x), 0) can guard the ln.
     lazy: (args, locals, _env, compile) => {
       const [cond, then, otherwise] = args.map((a) => compile(a, locals));
-      return (s) => (num(cond(s), 'The condition') !== 0 ? then(s) : otherwise(s));
+      return (s) => (isTrue(num(cond(s), 'The condition')) ? then(s) : otherwise(s));
     },
   });
 
-  // True is 1 and false is 0, as a comparison answers.
-  const truth = (v: Value): boolean => num(v, 'Each side') !== 0;
+  const truth = (v: Value): boolean => isTrue(num(v, 'Each side'));
   def('_and', { min: 2, max: 2, usage: 'a and b', fn: (a) => (truth(a[0]) && truth(a[1]) ? 1 : 0) });
   def('_or', { min: 2, max: 2, usage: 'a or b', fn: (a) => (truth(a[0]) || truth(a[1]) ? 1 : 0) });
   def('_xor', { min: 2, max: 2, usage: 'a xor b', fn: (a) => (truth(a[0]) !== truth(a[1]) ? 1 : 0) });
@@ -121,7 +240,14 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
       const n = Math.floor((last - first) / step + 1e-9) + 1;
       if (!(n >= 0) || n > 1e6) fail('That range has more than a million numbers');
       charge(n);
-      return list(Array.from({ length: n }, (_, k) => tidy(first + k * step, Math.abs(first) + Math.abs(last))));
+      const out = new Array<number>(n);
+      if (Number.isInteger(first) && Number.isInteger(step) && Math.abs(first) < 1e13 && Math.abs(last) < 1e13) {
+        for (let k = 0; k < n; k++) out[k] = first + k * step;
+        return list(out);
+      }
+      const scale = Math.abs(first) + Math.abs(last);
+      for (let k = 0; k < n; k++) out[k] = tidy(first + k * step, scale);
+      return list(out);
     },
   });
   def('_item', {
@@ -265,19 +391,11 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
 
   // ---------- random ----------
   const gauss = (env: Env): number => Math.sqrt(-2 * Math.log(1 - random(env))) * Math.cos(2 * Math.PI * random(env));
-  /** One binomial draw: n coin flips, counted against the line's time. */
-  const flips = (env: Env, n: number, p: number): number => {
-    if (n > 1e6) fail('A random binomial flips at most a million coins');
-    chargeWork(n);
-    let k = 0;
-    for (let t = 0; t < n; t++) if (random(env) < p) k++;
-    return k;
-  };
   def(['random', 'rand'], {
     min: 0, max: 1, usage: 'random() from 0 to 1, random(n) for a list of n, or random(distribution)', fn: (a, env) => {
       const d = a[0];
       if (typeof d === 'object' && d.t === 'normal') return d.mu + d.sigma * gauss(env);
-      if (typeof d === 'object' && d.t === 'binom') return flips(env, d.n, d.p);
+      if (typeof d === 'object' && d.t === 'binom') return binomialSampler(env, d.n, d.p)();
       return draws(d, () => random(env));
     },
   });
@@ -285,7 +403,15 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
     min: 2, max: 3, usage: 'randInt(low, high), or randInt(low, high, n) for a list', fn: (a, env) => {
       const lo = whole(num(a[0], 'low'), 'low'), hi = whole(num(a[1], 'high'), 'high');
       if (lo > hi) fail('low is above high');
-      return draws(a[2], () => lo + Math.floor(random(env) * (hi - lo + 1)));
+      const span = hi - lo + 1;
+      const pick = () => {
+        if (span <= 0x100000000) return lo + Math.floor(random(env) * span);
+        // random(env) supplies 32 bits; combine two draws to cover 53-bit integer spans uniformly.
+        const hiBits = Math.floor(random(env) * 0x200000);
+        const loBits = Math.floor(random(env) * 0x100000000);
+        return lo + Math.floor(((hiBits * 0x100000000 + loBits) / 0x20000000000000) * span);
+      };
+      return draws(a[2], pick);
     },
   });
   def('randNorm', {
@@ -299,7 +425,8 @@ export function registerCompat(def: Def, table: Record<string, Builtin>): void {
       const n = whole(num(a[0], 'n'), 'n'), p = prob(num(a[1], 'p'));
       if (n < 0) fail('n must be 0 or more');
       if (a[2] !== undefined && n * num(a[2], 'How many') > 1e7) fail('That is more than ten million coin flips. Ask for fewer draws, or a smaller n');
-      return draws(a[2], () => flips(env, n, p));
+      const draw = binomialSampler(env, n, p);
+      return draws(a[2], draw);
     },
   });
   def('shuffle', {

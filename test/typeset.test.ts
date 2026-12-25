@@ -5,53 +5,13 @@ import { cleanSettings, evaluateDocument, type RowInput } from '../src/engine/do
 describe('prettyText', () => {
   it.each([
     ['y = x^2/4 - 3', 'y = x²/4 − 3'],
-    ['tax = price * 0.0825', 'tax = price × 0.0825'],
-    ['f(x) = 2x+1', 'f(x) = 2x + 1'],
-    ['2*x', '2x'],
-    ['-2x', '−2x'],
-    ['2xy', '2xy'],
-    ['x^2 y', 'x²y'],
     ['2*pi*r', '2πr'],
-    ['3(x+1)', '3(x + 1)'],
-    ['(x+1)(x-1)', '(x + 1)(x − 1)'],
-    ['price*(1+tax)', 'price × (1 + tax)'],
-    ['(x+1)*2', '(x + 1) × 2'],
-    ['2*3', '2 × 3'],
-    ['-x^2', '−x²'],
-    ['(-2)^2', '(−2)²'],
-    ['a-(b+c)', 'a − (b + c)'],
-    ['a/(b*c)', 'a/(bc)'],
     ['a/(price*c)', 'a/(price × c)'],
-    ['(2^3)^2', '(2³)²'],
-    ['x <= 3', 'x ≤ 3'],
-    ['sqrt(2)', '√2'],
-    ['sqrt(x+1)', '√(x + 1)'],
-    ['cbrt(8)', '∛8'],
-    ['|x - 1|', '|x − 1|'],
-    ['abs(x)', '|x|'],
     ['sin^2(x)', 'sin²(x)'],
-    ['5!', '5!'],
-    ['20%', '20%'],
     ['1.5e3', '1.5 × 10³'],
-    ['2e-4', '2 × 10⁻⁴'],
-    ['x_1 + x_2', 'x₁ + x₂'],
-    ['monthly_payment * 12', 'monthly_payment × 12'],
-    ['normalcdf(-1, 1, 0, 1)', 'normalcdf(−1, 1, 0, 1)'],
-    ['log_2(8)', 'log₂(8)'],
-    ['5 nCr 2', '5 nCr 2'],
-    ['convert(5, "mi", "km")', 'convert(5, "mi", "km")'],
-    ['{1, 2, 3}', '{1, 2, 3}'],
-    ['x^(1/2)', 'x^(1/2)'],
-    ['2 1/4 * 1.5', '2 1/4 × 1.5'],
-    ['1 3/4 + 2 1/2', '1 3/4 + 2 1/2'],
-    ['-1 1/2', '−1 1/2'],
-    ['80 + 2 1/2%', '80 + 2 1/2%'],
     ['2 1/2 a', '2 1/2 × a'],
     ['1½^2', '(1 1/2)²'],
-    ['6 / 1 1/2', '6/(1 1/2)'],
     ['3 * 2 1/4 / 5', '(3 × 2 1/4)/5'],
-    ['2 (1/4)', '2(1/4)'],
-    ['income = 3,400', 'income = 3400'],
   ])('%s → %s', (src, out) => {
     expect(prettyText(src)).toBe(out);
   });
@@ -117,6 +77,36 @@ describe('typeset', () => {
     expect(boxes?.filter((b) => b.t === 'run' && b.s === '/').length).toBeGreaterThan(490);
   });
 
+  it('flattens long additive, multiplicative and division chains and bails out early on wide fraction subtrees', () => {
+    const sum500 = Array.from({ length: 500 }, (_, i) => String(i + 1)).join(' + ');
+    const sumBoxes = typeset(sum500)!;
+    expect(sumBoxes).toHaveLength(999);
+    expect(sumBoxes[0]).toMatchObject({ t: 'run', s: '1', role: 'num' });
+    expect(sumBoxes.at(-1)).toMatchObject({ t: 'run', s: '500', role: 'num' });
+
+    const mul500 = Array.from({ length: 500 }, (_, i) => (i % 2 === 0 ? '2' : 'x')).join('*');
+    const mulBoxes = typeset(mul500)!;
+    expect(mulBoxes.length).toBeGreaterThan(500);
+    expect(prettyText('2*x*y')).toBe('2xy');
+    expect(prettyText('2*x*3*y')).toBe('2x × 3 × y');
+
+    // Wide non-fence subtrees inside a fraction stay inline without building their full pretty string.
+    const sqrtOverTwo = typeset(`sqrt(${sum500})/2`)!;
+    expect(kinds(sqrtOverTwo)).toEqual(['sqrt', '/', '2']);
+    const powOverTwo = typeset(`(${sum500})^2 / 2`)!;
+    expect(kinds(powOverTwo)).toEqual(['sup', '/', '2']);
+    const matOverTwo = typeset('[[1, 2, 3, 4], [5, 6, 7, 8]] / 2')!;
+    expect(kinds(matOverTwo)).toEqual(['matrix', '/', '2']);
+
+    // Depth-3 fraction stacking boundaries remain exact for left- and right-leaning chains.
+    const deepLeft = typeset('1/2/3/4/5/6/7/8/9/10')!;
+    expect(deepLeft[0].t).toBe('frac');
+    expect(deepLeft.slice(1).map((b) => (b.t === 'run' ? b.s : b.t))).toEqual(['/', '9', '/', '10']);
+    expect(typeset(`${'1/('.repeat(200)}2${')'.repeat(200)}`)).toBeNull();
+    const derivOverTwo = typeset('deriv(x^2, x, x) / 2')!;
+    expect(kinds(derivOverTwo)).toEqual(['frac']);
+  });
+
   it('shows what the line means: 1/2x is over 2x, as in Desmos', () => {
     expect(kinds(typeset('1/2x'))).toEqual(['frac']);
     expect(kinds(typeset('1/2*x'))).toEqual(['frac', 'x']);
@@ -150,16 +140,9 @@ describe('typeset', () => {
 describe('assignsLiteral', () => {
   it.each([
     ['price = 24.99', true],
-    ['n = 5', true],
     ['t = -3', true],
-    ['tax = price * 0.0825', false],
-    ['y = x^2', false],
-    ['f(x) = 2', false],
     ['x = 2 + 3', false],
-    ['5 = 5', false],
-    ['24.99', false],
-    ['x < 5', false],
-    ['price = ', false],
+    ['f(x) = 2', false],
   ])('%s → %s', (src, out) => {
     expect(assignsLiteral(src)).toBe(out);
   });

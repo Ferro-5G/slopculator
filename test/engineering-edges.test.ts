@@ -37,6 +37,41 @@ describe('engineering edge cases', () => {
     expect(unitConverter('cm', 'mm')(Number.MIN_VALUE)).toBe(5e-323);
   });
 
+  it('tracks dynamic unit variables and snaps float noise cleanly across repeated conversions', () => {
+    const withVar = (unit: string) => evaluateDocument([
+      { id: 'u', kind: 'expr', text: `u = "${unit}"` },
+      { id: 'c', kind: 'expr', text: 'convert(10, "mi", u)' },
+    ], cleanSettings({}))[1].value;
+    expect(withVar('km')).toBe(16.09344);
+    expect(withVar('ft')).toBe(52800);
+    // Repeated literal conversion in a graph keeps exact snapping on affine and compound units.
+    const g = evaluateDocument([{ id: 'g', kind: 'expr', text: 'y = convert(x, "°C", "°F")' }], cleanSettings({}))[0].graph[0] as { f: (x: number) => number };
+    expect(g.f(0)).toBe(32);
+    expect(g.f(100)).toBe(212);
+    expect(g.f(-40)).toBe(-40);
+    const compound = evaluateDocument([{ id: 'c', kind: 'expr', text: 'y = convert(x, "kg*m^2/s^2", "J")' }], cleanSettings({}))[0].graph[0] as { f: (x: number) => number };
+    expect(compound.f(0.1 + 0.2)).toBe(0.3);
+    expect(compound.f(42.5)).toBe(42.5);
+  });
+
+  it('distinguishes case-sensitive SI prefixes and never silently swaps milli/mega or kN/kn', () => {
+    expect(line('5 mJ to J').value).toBeCloseTo(0.005, 12);
+    expect(line('5 MJ to J').value).toBe(5e6);
+    expect(line('5 mPa to Pa').value).toBeCloseTo(0.005, 12);
+    expect(line('5 MPa to Pa').value).toBe(5e6);
+    expect(line('200 mWh to Wh').value).toBeCloseTo(0.2, 12);
+    expect(line('3 Mg to kg').value).toBe(3000);
+    expect(line('convert(1, "ML", "L")').value).toBe(1e6);
+    expect(line('1 Mm to m').value).toBe(1e6);
+    expect(line('convert(100, "Cal", "J")').value).toBeCloseTo(418400, 6);
+    expect(line('convert(100, "cal", "J")').value).toBeCloseTo(418.4, 6);
+    expect(line('convert(5, "kN", "lbf")').value).toBeCloseTo(5000 / 4.4482216152605, 6);
+    expect(line('convert(1, "Ms", "s")').error).toMatch(/Unknown unit/);
+    expect(line('convert(1, "pA", "A")').error).toMatch(/Unknown unit/);
+    expect(line('convert(1, "KG", "g")').value).toBe(1000);
+    expect(line('convert(1, "KM", "m")').value).toBe(1000);
+  });
+
   it('keeps finite answers for zero flow, extreme geometry and extreme voltages', () => {
     expect(line('ductloss(0, 12)').value).toBe(0);
     expect(line('ductloss(5e-324, 12)').value).toBe(0);

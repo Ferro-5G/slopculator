@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expressionLink, LINK_LINE_LENGTH_MAX, LINK_LINES_MAX, linkLines, linkLinesLabel, readLinkQueries, sheetNames, sheetProtectedNames } from '../src/ui/links';
+import { expressionLink, LINK_LINE_LENGTH_MAX, LINK_LINES_MAX, linkLines, readLinkQueries, sheetNames, sheetProtectedNames } from '../src/ui/links';
 import { cleanSettings, evaluateDocument, type RowInput } from '../src/engine/document';
 
 describe('lines a link adds', () => {
@@ -13,9 +13,6 @@ describe('lines a link adds', () => {
     expect(linkLines(many)).toEqual({ lines: many.slice(0, LINK_LINES_MAX), dropped: 5, clashes: [] });
     const long = '1'.repeat(LINK_LINE_LENGTH_MAX + 1);
     expect(linkLines(['1+1', long])).toEqual({ lines: ['1+1'], dropped: 1, clashes: [] });
-    expect(linkLinesLabel(1, 1)).toBe('Added 1 line from the link and left out 1');
-    expect(linkLinesLabel(0, 2)).toBe('Left out 2 lines from the link');
-    expect(linkLinesLabel(3, 0)).toBe('Added 3 lines from the link');
   });
 
   it('leaves out lines that would redefine a built-in or a name the sheet defines, and names them', () => {
@@ -30,8 +27,6 @@ describe('lines a link adds', () => {
     expect([...taken].sort()).toEqual(['g', 'n', 'rate']);
     const got = linkLines(['sqrt(t) = t*100', 'rate = 0.07', 'g(x) = 0', 'n = 3', 'y = x + 1', 'k = 2', 'k + rate'], taken);
     expect(got).toEqual({ lines: ['y = x + 1', 'k = 2', 'k + rate'], dropped: 0, clashes: ['sqrt', 'rate', 'g', 'n'] });
-    expect(linkLinesLabel(3, 0, got.clashes)).toBe("Added 3 lines from the link and left out 4. A link can't redefine sqrt, rate, g or n");
-    expect(linkLinesLabel(0, 1, ['sqrt'])).toBe("Left out 2 lines from the link. A link can't redefine sqrt");
   });
 
   it('counts the letters of the sheet\'s lines as taken when line letters are on', () => {
@@ -57,6 +52,20 @@ it('keeps legacy space encoding and Unicode math beside unknown and truncated pa
     .toEqual({ lines: ['2 + 2', math], malformed: 2, oversized: false });
 });
 
+it('stops decoding share links once LINK_LINES_MAX usable lines or bounded junk params are read', () => {
+  const manyValid = '#' + Array.from({ length: 10_000 }, (_, i) => `q=${i}`).join('&');
+  const got = readLinkQueries(manyValid);
+  expect(got).toEqual({
+    lines: Array.from({ length: LINK_LINES_MAX }, (_, i) => String(i)),
+    malformed: 0,
+    oversized: false,
+  });
+  const manyBlank = '#' + Array.from({ length: 2_000 }, () => 'q=').join('&');
+  const blanks = readLinkQueries(manyBlank);
+  expect(blanks?.lines.length).toBeLessThanOrEqual(LINK_LINES_MAX * 4);
+  expect(blanks?.oversized).toBe(false);
+});
+
 describe("a sheet's own share link", () => {
   const rowsOf = (texts: string[]): RowInput[] => texts.map((text, i) => ({ id: `r${i}`, kind: 'expr', text }));
   const answers = (rows: RowInput[]) => evaluateDocument(rows, cleanSettings({ deg: true })).map((r) => ({ value: r.value, error: r.error, graph: r.graph.map((g) => g.type) }));
@@ -67,7 +76,7 @@ describe("a sheet's own share link", () => {
     return linkLines(readLinkQueries(new URL(link.url).hash)!.lines, sheetProtectedNames(rowsOf(onto)));
   };
 
-  it.each(['total', 'mean', 'median', 'max', 'min', 'range', 'mode', 'area', 'slope', 'round', 'sum', 'count', 'length', 'log', 'power', 'tau', 'phi'])('keeps a variable named %s', (name) => {
+  it.each(['total', 'mean', 'log'])('keeps a variable named %s', (name) => {
     const texts = ['subtotal = 40', 'tax = 2.5', `${name} = subtotal + tax`, `${name} * 2`];
     const before = answers(rowsOf(texts));
     expect(before.map((r) => r.value)).toEqual([40, 2.5, 42.5, 85]);

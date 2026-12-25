@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cleanRow, cleanSettings, evaluateDocument, MAX_EXPR_LENGTH, MAX_SHEET_ROWS, MAX_TABLE_CELLS, MAX_TABLE_COLS, type RowInput } from '../src/engine/document';
-import { BudgetError, quietSample } from '../src/engine/errors';
+import { BudgetError, quietSample, readError } from '../src/engine/errors';
 import { binomRange } from '../src/engine/numeric';
 import { cleanBody, cleanSheetView, type DocRow } from '../src/ui/document';
 import { sceneSvg } from '../src/ui/figures';
@@ -75,20 +75,25 @@ describe('0.4.0-alpha security hardening', () => {
   });
 
   it('stops table evaluation when a computed column hits the line budget', () => {
-    const rows: RowInput[] = [
-      {
-        id: 't',
-        kind: 'table',
-        columns: [
-          { header: 'x', cells: Array.from({ length: 50 }, (_, i) => String(i + 1)) },
-          { header: 'binomcdf(1000000, 0.5, 500000 + x)', cells: [] },
-        ],
-      },
-    ];
-    const start = Date.now();
-    const res = evaluateDocument(rows, cleanSettings({}));
-    expect(Date.now() - start).toBeLessThan(6000);
-    expect(res[0]).toBeDefined();
+    let calls = 0;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => (++calls <= 2 ? 0 : 10_000));
+    try {
+      const rows: RowInput[] = [
+        {
+          id: 't',
+          kind: 'table',
+          columns: [
+            { header: 'x', cells: Array.from({ length: 50 }, (_, i) => String(i + 1)) },
+            { header: 'binomcdf(1000000, 0.5, 500000 + x)', cells: [] },
+          ],
+        },
+      ];
+      const res = evaluateDocument(rows, cleanSettings({}));
+      expect(res[0].error).toBeTruthy();
+      expect(readError(res[0].error!).k).toBe('other');
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('blocks shared links from shadowing case-insensitive built-ins, constants, or existing implicit products', () => {

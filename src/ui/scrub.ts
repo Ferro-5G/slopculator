@@ -6,6 +6,7 @@
 // a number in hex. So every step reads the line it would leave, and stops short of one where anything but the dragged
 // number has changed.
 import { children } from '../engine/ast';
+import { groupWhole } from '../engine/format';
 import { GROUPING, ungrouped } from '../engine/lexer';
 import { parse, type Node } from '../engine/parser';
 import { unitPhrase } from '../engine/units';
@@ -230,7 +231,7 @@ export function scrubNumber({ scrub, moved }: ScrubMove): string {
   const whole = text.slice(0, text.length - places), decimals = text.slice(text.length - places);
   let end = places;
   while (end > keep && decimals[end - 1] === '0') end--;
-  return (group ? whole.replace(/\B(?=(?:\d{3})+$)/g, group) : whole) + (end ? `.${decimals.slice(0, end)}` : '');
+  return (group ? groupWhole(whole, group) : whole) + (end ? `.${decimals.slice(0, end)}` : '');
 }
 
 const losesMinus = ({ scrub, moved }: ScrubMove): boolean => !!scrub.unsigned && !!moved && reach(scrub, moved) <= 0n;

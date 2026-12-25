@@ -66,6 +66,8 @@ export interface SheetView {
 }
 
 const SHEET_VIEW_FIELDS: readonly (keyof SheetView)[] = ['graph', 'graphPinned', 'keypad', 'view', 'graphBlock', 'flow', 'psych', 'psychAt', 'nodes'];
+/** Per-sheet canvas layout fields: unset means automatic layout, so opening another sheet never inherits them. */
+const SHEET_LAYOUT_FIELDS: ReadonlySet<keyof SheetView> = new Set(['graphBlock', 'flow', 'psych', 'psychAt']);
 
 export const CURRENT_SHEET_KEY = 'slopculator:current';
 export const RECENT_MAX = 6;
@@ -152,7 +154,7 @@ export function withSheetView<T extends SheetView>(device: T, sheet: SheetView, 
   const out = { ...device } as Record<string, unknown>;
   for (const k of SHEET_VIEW_FIELDS) {
     if (sheet[k] !== undefined) out[k] = sheet[k];
-    else if (!keepUnset) delete out[k];
+    else if (!keepUnset || SHEET_LAYOUT_FIELDS.has(k)) delete out[k];
   }
   return out as T;
 }
@@ -236,10 +238,16 @@ export const sheetLineCount = (rows: readonly RowInput[]): number => rows.filter
 
 export const linesLabel = (n: number): string => `${n} line${n === 1 ? '' : 's'}`;
 
+let savedSameYearFmt: Intl.DateTimeFormat | undefined;
+let savedWithYearFmt: Intl.DateTimeFormat | undefined;
+
 /** A saved sheet's date: the year only when it isn't this one. */
 export function savedOn(at: number): string {
   const d = new Date(at);
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  const fmt = d.getFullYear() === new Date().getFullYear()
+    ? (savedSameYearFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }))
+    : (savedWithYearFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }));
+  return fmt.format(d);
 }
 
 export function copyName(base: string, names: readonly string[]): string {
@@ -379,18 +387,27 @@ export function backupDamagedValue(storage: KeyValueStorage, key: string, raw: s
 
 /** The saved sheets on any key-value store. Reading never throws; a write throws when the storage does. */
 export function sheetStore<D>(storage: KeyValueStorage, key: string, normalize: (raw: unknown) => D) {
-  const stored = (repair = false): unknown[] => {
+  let cached: { raw: string | null; stored: unknown[]; sheets: SavedSheet<D>[] | null } | null = null;
+  const readStored = (repair = false): { list: unknown[]; sheets: SavedSheet<D>[] | null; cacheable: boolean } => {
     // If reading the key fails, a write must not replace the list with a new empty one.
     const raw = storage.getItem(key);
-    if (raw === null) return [];
+    if (cached && cached.raw === raw) return { list: cached.stored, sheets: cached.sheets, cacheable: true };
+    if (raw === null) {
+      cached = { raw: null, stored: [], sheets: [] };
+      return { list: cached.stored, sheets: cached.sheets, cacheable: true };
+    }
     try {
       const v: unknown = JSON.parse(raw);
-      if (Array.isArray(v)) return v;
+      if (Array.isArray(v)) {
+        cached = { raw, stored: v, sheets: null };
+        return { list: v, sheets: null, cacheable: true };
+      }
     } catch {
       // Preserve the original text before replacing it.
     }
+    cached = null;
     if (repair) backupDamagedValue(storage, key, raw);
-    return [];
+    return { list: [], sheets: null, cacheable: false };
   };
   const readable = (list: unknown[]): SavedSheet<D>[] => {
     const seen = new Set<string>();
@@ -404,43 +421,106 @@ export function sheetStore<D>(storage: KeyValueStorage, key: string, normalize: 
     return sheets;
   };
   const load = (): SavedSheet<D>[] => {
-    try { return readable(stored()); } catch { return []; }
+    try {
+      const state = readStored();
+      if (state.sheets) return state.sheets.slice();
+      const sheets = readable(state.list);
+      if (state.cacheable && cached) cached.sheets = sheets;
+      return sheets.slice();
+    } catch {
+      return [];
+    }
   };
-  const write = (storedList: unknown[], name: string, doc: D, replace?: string): SavedSheet<D>[] => {
+  const nextSheetsAfterWrite = (
+    prevSheets: SavedSheet<D>[],
+    name: string,
+    savedAt: number,
+    clonedDoc: unknown,
+    replace?: string,
+  ): SavedSheet<D>[] => {
+    const rest = prevSheets.filter((s) => s.name !== name && (replace === undefined || s.name !== replace));
+    if (typeof name !== 'string' || !cleanSheetName(name) || !hasSheetRows(clonedDoc)) return rest;
+    return [{ name, savedAt, doc: normalize(clonedDoc) }, ...rest];
+  };
+  const writeEntry = (
+    storedList: unknown[],
+    prevSheets: SavedSheet<D>[] | null,
+    name: string,
+    doc: D,
+    replace: string | undefined,
+    needList: boolean,
+  ): SavedSheet<D>[] | null => {
     const list = storedList.filter((x) => {
       const existing = asObject(x).name;
       return existing !== name && (replace === undefined || existing !== replace);
     });
-    list.unshift({ name, savedAt: Date.now(), doc: JSON.parse(JSON.stringify(doc)) });
-    storage.setItem(key, JSON.stringify(list));
-    return readable(list);
+    const savedAt = Date.now();
+    const clonedDoc: unknown = JSON.parse(JSON.stringify(doc));
+    list.unshift({ name, savedAt, doc: clonedDoc });
+    const raw = JSON.stringify(list);
+    storage.setItem(key, raw);
+    const sheets = prevSheets
+      ? nextSheetsAfterWrite(prevSheets, name, savedAt, clonedDoc, replace)
+      : needList
+        ? readable(list)
+        : null;
+    cached = { raw, stored: list, sheets };
+    return sheets ? sheets.slice() : null;
   };
+  const hasEntry = (storedList: unknown[], prevSheets: SavedSheet<D>[] | null, previous: string): boolean =>
+    prevSheets
+      ? prevSheets.some((s) => s.name === previous)
+      : storedList.some((entry) => asObject(entry).name === previous && hasSheetRows(asObject(entry).doc));
   return {
     load,
     insert(sheet: SavedSheet<D>, index: number): SavedSheet<D>[] {
-      const list = stored(true);
-      const next = readable(list)[index];
+      const state = readStored(true);
+      const baseSheets = state.sheets ?? readable(state.list);
+      const list = [...state.list];
+      const next = baseSheets[index];
       // Use the displayed order to place the restored sheet, but keep the original entries on disk.
       const at = next ? list.findIndex((item) => {
         const { name, doc } = asObject(item);
         return name === next.name && hasSheetRows(doc);
       }) : list.length;
       list.splice(at, 0, sheet);
-      storage.setItem(key, JSON.stringify(list));
-      return readable(list);
+      const raw = JSON.stringify(list);
+      storage.setItem(key, raw);
+      let sheets: SavedSheet<D>[];
+      if (typeof sheet.name === 'string' && cleanSheetName(sheet.name) && hasSheetRows(sheet.doc) && !baseSheets.some((s) => s.name === sheet.name)) {
+        const savedAt = typeof sheet.savedAt === 'number' && Number.isFinite(sheet.savedAt) ? sheet.savedAt : 0;
+        sheets = [...baseSheets];
+        sheets.splice(Math.min(index, sheets.length), 0, { name: sheet.name, savedAt, doc: normalize(sheet.doc) });
+      } else {
+        sheets = readable(list);
+      }
+      cached = { raw, stored: list, sheets };
+      return sheets.slice();
     },
     write(name: string, doc: D, drop?: string): SavedSheet<D>[] {
-      return write(stored(true), name, doc, drop);
+      const state = readStored(true);
+      return writeEntry(state.list, state.sheets, name, doc, drop, true)!;
     },
     update(name: string, doc: D, previous = name): SavedSheet<D>[] | null {
-      const list = stored(true);
-      if (!list.some((entry) => asObject(entry).name === previous && hasSheetRows(asObject(entry).doc))) return null;
-      return write(list, name, doc, previous);
+      const state = readStored(true);
+      if (!hasEntry(state.list, state.sheets, previous)) return null;
+      return writeEntry(state.list, state.sheets, name, doc, previous, true);
+    },
+    /** Updates an existing saved sheet without normalizing unrelated entries when the list is not loaded. */
+    updateExisting(name: string, doc: D, previous = name): boolean {
+      const state = readStored(true);
+      if (!hasEntry(state.list, state.sheets, previous)) return false;
+      writeEntry(state.list, state.sheets, name, doc, previous, false);
+      return true;
     },
     remove(name: string): SavedSheet<D>[] {
-      const rest = stored(true).filter((s) => asObject(s).name !== name);
-      storage.setItem(key, JSON.stringify(rest));
-      return readable(rest);
+      const state = readStored(true);
+      const rest = state.list.filter((s) => asObject(s).name !== name);
+      const raw = JSON.stringify(rest);
+      storage.setItem(key, raw);
+      const sheets = state.sheets ? state.sheets.filter((s) => s.name !== name) : readable(rest);
+      cached = { raw, stored: rest, sheets };
+      return sheets.slice();
     },
   };
 }

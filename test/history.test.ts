@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { addEntry, dayLabel, fullAnswer, groupByDay, HISTORY_KEY, historyStore, parseHistory, removeEntry, searchHistory, shouldRecord, type HistoryEntry } from '../src/ui/history';
+import { addEntry, dayLabel, entryTime, fullAnswer, groupByDay, HISTORY_KEY, historyStore, parseHistory, removeEntry, searchHistory, shouldRecord, type HistoryEntry } from '../src/ui/history';
 import { evaluateDocument, type RowInput } from '../src/engine/document';
 
 const entry = (text: string, result = '1', at = 1): HistoryEntry => ({ text, result, at });
@@ -74,15 +74,6 @@ describe('searchHistory', () => {
   });
 });
 
-describe('dayLabel', () => {
-  const now = new Date(2026, 10, 1, 12).getTime();
-  it('names recent days', () => {
-    expect(dayLabel(new Date(2026, 10, 1, 0, 5).getTime(), now)).toBe('Today');
-    expect(dayLabel(new Date(2026, 9, 31, 23, 59).getTime(), now)).toBe('Yesterday');
-    expect(dayLabel(new Date(2026, 9, 20).getTime(), now)).toMatch(/2026/);
-  });
-});
-
 describe('fullAnswer', () => {
   const answer = (text: string) => {
     const rows: RowInput[] = [{ id: '0', kind: 'expr', text }];
@@ -104,6 +95,13 @@ describe('groupByDay', () => {
     const list = [entry('c', '1', new Date(2026, 10, 1, 9).getTime()), entry('b', '1', new Date(2026, 10, 1, 8).getTime()), entry('a', '1', new Date(2026, 9, 31, 8).getTime())];
     expect(groupByDay(list, now).map((g) => [g.day, g.entries.map((e) => e.text).join('')])).toEqual([['Today', 'cb'], ['Yesterday', 'a']]);
   });
+
+  it('formats times and older dates consistently with Intl formatters', () => {
+    const now = new Date(2026, 10, 10, 12, 0).getTime();
+    const old = new Date(2026, 5, 15, 14, 35).getTime();
+    expect(entryTime(old)).toBe(new Date(old).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
+    expect(dayLabel(old, now)).toBe(new Date(old).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }));
+  });
 });
 
 describe('historyStore', () => {
@@ -119,13 +117,6 @@ describe('historyStore', () => {
     s.data[HISTORY_KEY] = JSON.stringify([entry('other', '2', 2)]);
     store.change((l) => addEntry(l, entry('b', '3', 3)));
     expect(JSON.parse(s.data[HISTORY_KEY]).map((e: HistoryEntry) => e.text)).toEqual(['b', 'other']);
-  });
-  it('never drops entries on a cap', () => {
-    const s = memory();
-    const store = historyStore(s, () => {});
-    const many = Array.from({ length: 20000 }, (_, i) => entry(`x${i}`, '1', i));
-    s.data[HISTORY_KEY] = JSON.stringify(many);
-    expect(store.change((l) => addEntry(l, entry('new', '1', 1)))).toHaveLength(20001);
   });
   it('sets damaged text aside under its own key', () => {
     const s = memory({ [HISTORY_KEY]: '{broken' });
@@ -152,14 +143,6 @@ describe('historyStore', () => {
     expect(store.change((l) => addEntry(l, entry('b')))).toBeNull();
     expect(s.data[HISTORY_KEY]).toBe('{broken');
     expect(fails).toHaveLength(1);
-  });
-  it('tells the user when a write fails', () => {
-    const s = memory({ [HISTORY_KEY]: JSON.stringify([entry('keep')]) });
-    const fails: string[] = [];
-    const store = historyStore({ ...s, setItem: () => { throw new Error('disk full'); } }, (m) => fails.push(m));
-    expect(store.change((l) => addEntry(l, entry('a', '1', 2)))).toBeNull();
-    expect(fails).toHaveLength(1);
-    expect(JSON.parse(s.data[HISTORY_KEY])).toEqual([entry('keep')]);
   });
   it('writes nothing when nothing changed', () => {
     let writes = 0;

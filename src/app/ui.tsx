@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useContext, useImperativeHandle, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent, type TouchEvent } from 'react';
+import { createContext, forwardRef, useCallback, useContext, useImperativeHandle, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent, type TouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
@@ -365,8 +365,8 @@ export function Slider({
       min={min}
       max={max}
       step={step}
-      onValueChange={(v) => onValueChange(Array.isArray(v) ? v[0] : v)}
-      onValueCommitted={(v) => onValueCommitted?.(Array.isArray(v) ? v[0] : v)}
+      onValueChange={(v) => onValueChange(sliderStop(Array.isArray(v) ? v[0] : v, range))}
+      onValueCommitted={(v) => onValueCommitted?.(sliderStop(Array.isArray(v) ? v[0] : v, range))}
       className="relative flex w-full select-none items-center"
     >
       <BaseSlider.Control className="flex w-full touch-none items-center cursor-pointer py-2 pointer-coarse:min-h-11">
@@ -615,6 +615,7 @@ export function Menu({
   trigger,
   triggerClassName,
   triggerRef,
+  onOpenChange,
 }: {
   items: MenuEntry[];
   'aria-label': string;
@@ -622,6 +623,7 @@ export function Menu({
   /** The trigger's whole look, where it isn't the round icon button. */
   triggerClassName?: string;
   triggerRef?: React.Ref<HTMLButtonElement>;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const { glass } = useGlassControls();
   const [open, setOpen] = useState(false);
@@ -631,6 +633,7 @@ export function Menu({
     // The library closes on the press itself, so the cover has to be held in the same update or a tap goes through it.
     if (!next && window.event?.type === 'pointerdown' && window.event.target === cover.current) setPressed(true);
     setOpen(next);
+    onOpenChange?.(next);
   };
   const content = trigger ?? <MoreHorizontal className="size-4" />;
   const standaloneGlass = !triggerClassName || /\bglass\b/.test(triggerClassName);
@@ -679,7 +682,7 @@ export function Menu({
     );
   }
   return (
-    <BaseMenu.Root>
+    <BaseMenu.Root onOpenChange={onOpenChange}>
       <BaseMenu.Trigger
         ref={triggerRef}
         aria-label={ariaLabel}
@@ -703,9 +706,23 @@ export function Menu({
  */
 const PANEL_CLIP = 'panel-clip flex min-h-0 flex-auto flex-col overflow-hidden rounded-[inherit]';
 
+/**
+ * Mounts an overlay only while open or running its closing animation, so closed dialogs do no work on sheet updates
+ * and release Base UI's internal DOM/listener references once closed.
+ */
+export function OverlayGate({ open, children }: { open: boolean; children: (onOpenChangeComplete: (open: boolean) => void) => ReactNode }) {
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  const onOpenChangeComplete = useCallback((isOpen: boolean) => {
+    if (!isOpen) setMounted(false);
+  }, []);
+  return mounted ? <>{children(onOpenChangeComplete)}</> : null;
+}
+
 export function Modal({
   open,
   onOpenChange,
+  onOpenChangeComplete,
   title,
   description,
   action,
@@ -718,6 +735,7 @@ export function Modal({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
   title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
@@ -790,7 +808,7 @@ export function Modal({
     </>
   );
   if (phone) return (
-    <BaseDrawer.Root open={open} onOpenChange={onOpenChange} swipeDirection="down">
+    <BaseDrawer.Root open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete} swipeDirection="down">
       <BaseDrawer.Portal>
         <BaseDrawer.Backdrop className="dialog-backdrop fixed inset-0 z-50" />
         <BaseDrawer.Viewport className="fixed inset-0 z-50">
@@ -805,7 +823,7 @@ export function Modal({
     </BaseDrawer.Root>
   );
   return (
-    <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
+    <BaseDialog.Root open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete}>
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="dialog-backdrop fixed inset-0 z-50" />
         <BaseDialog.Popup

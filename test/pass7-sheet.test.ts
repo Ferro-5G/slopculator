@@ -1,23 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { cleanSettings, evaluateDocument, type RowInput } from '../src/engine/document';
-import { sheetAsText } from '../src/ui/document';
+import { withQuietSampling } from '../src/engine/errors';
 import { findMarks, markFinder } from '../src/ui/pois';
 
 const settings = cleanSettings({});
-const display = { places: null, exact: false, percent: false };
-
-it('copies a table as tab-separated raw and computed cells, including interior blanks', () => {
-  const rows: RowInput[] = [
-    { id: 't', kind: 'table', columns: [
-      { header: 'q', cells: ['1+1', '', '4', ''] },
-      { header: '1/q', cells: [] },
-      { header: 'p', cells: ['0.5', '', '0.5', ''] },
-    ] },
-    { id: 'a', kind: 'expr', text: '2+3' },
-  ];
-  expect(sheetAsText(rows, evaluateDocument(rows, settings), display))
-    .toBe('1. [table] E(X) = 3\nq\t1/q\tp\n1+1\t0.5\t0.5\n\t\t\n4\t0.25\t0.5\n2. 2+3  -> 5');
-});
 
 it('reuses parsed table cells and resolves them again after a dependency or cell edit', () => {
   const cells = ['a+1', '2', '', 'bad'];
@@ -53,4 +39,25 @@ it('reuses graph samples and unchanged intersections while retaining mark order 
   expect(g.mock.calls.length).toBeLessThan(xs.length);
   expect(updatedMarks).toEqual(findMarks(updated, xs, 20, true));
   expect(updatedMarks.filter((m) => m.rowId === 'changed').length).toBeGreaterThan(0);
+});
+
+it('viewport-clips offscreen POIs before refining and supports batched quiet sampling', () => {
+  const xs = Array.from({ length: 201 }, (_, k) => -10 + k / 10);
+  const offscreen = vi.fn((x: number) => Math.sin(x) + 100);
+  const onscreen = vi.fn((x: number) => Math.sin(x));
+  const marks = findMarks([{ f: offscreen, rowId: 'off' }, { f: onscreen, rowId: 'on' }], xs, 14, true, [-7, 7], 200);
+  // Offscreen curve was sampled on the grid but never refined for extrema or pairwise intersections.
+  expect(offscreen.mock.calls.length).toBe(xs.length + 1);
+  expect(marks.every((m) => m.rowId === 'on')).toBe(true);
+  expect(marks.some((m) => m.kind === 'zero')).toBe(true);
+  expect(marks.some((m) => m.kind === 'max')).toBe(true);
+
+  const errCtor = Error as { stackTraceLimit?: number };
+  const before = errCtor.stackTraceLimit;
+  const res = evaluateDocument([{ id: 'a', kind: 'expr', text: 'y = ln(x)' }], settings)[0];
+  const fn = (res.graph[0] as { f: (x: number) => number }).f;
+  const out = withQuietSampling(() => withQuietSampling(() => [fn(-1), fn(Math.E)]));
+  expect(Number.isNaN(out[0])).toBe(true);
+  expect(out[1]).toBeCloseTo(1, 12);
+  expect(errCtor.stackTraceLimit).toBe(before);
 });

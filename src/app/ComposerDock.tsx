@@ -4,15 +4,18 @@ import type { RowResult } from '../engine/document';
 import type { DisplayOpts } from '../engine/format';
 import { applyCompletion, completions as findCompletions, SUGGESTION_CELL_WIDTH, USAGE, type Candidate } from '../ui/complete';
 import { composerAnswer, composerError, composerState } from '../ui/composerline';
-import { enterStep } from '../ui/lineedit';
+import { heldBack, typingState } from '../ui/linestate';
+import { enterStep, planInsert } from '../ui/lineedit';
+import { matrixAddRow } from '../ui/slots';
 import { spreadsheetPaste } from '../ui/tableData';
 import { contrastingInk } from '../ui/appearance';
 import { tabColorFor, type Palette } from '../ui/palettes';
 import { AC, capTone, CARET_DELAY_MS, CARET_REPEAT_MS, CLEAR_ARM_MS, CLEAR_MS, PAD_TOP, padRows, type Key } from '../ui/keypad';
-import { faceText, FLUIDS, TABS, tileCaption, tileKey } from '../ui/thumbindex';
+import { faceText, FLUIDS, TABS, tileCaption, tileKey, type Tile } from '../ui/thumbindex';
 import { popoverBounds } from '../ui/viewportbox';
 import type { SheetNames } from '../ui/typeset';
 import { ComposerMirror } from './MathView';
+import { useTyping } from './hooks';
 import { cn, Button, handleChoiceKeys, Segmented } from './ui';
 
 /** Whether full tactile motion is allowed (respects Settings motion mode and OS reduced motion). */
@@ -46,6 +49,22 @@ const KEY_NUM = 'bg-[var(--key-num)] text-[17px] font-medium text-[var(--foregro
 const KEY_FN = 'bg-[var(--key-fn)] text-[15px] font-medium text-[var(--foreground)] hover:bg-[var(--key-fn-hover)] active:bg-[var(--key-fn-hover)] pointer-coarse:text-[19px]';
 /** x, y, π and e are set as the sheet sets them. */
 const MATH_LETTER = /^[a-zπ]$/;
+
+/** Applies a key or tile insertion to the composer text using shared rules (step over closers, wrap selection, definitions, matrix +row). */
+export function applyComposerInsert(
+  text: string,
+  start: number,
+  end: number,
+  ins: string,
+  matrixRow = false,
+): { text: string; caret: number } {
+  if (matrixRow) {
+    const added = matrixAddRow(text, start);
+    if (added) return added;
+  }
+  const edit = planInsert(ins, text, start, end);
+  return { text: edit.text, caret: edit.caret };
+}
 
 export interface ComposerDockHandle {
   focus: () => void;
@@ -187,19 +206,16 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   const completions = completion?.items ?? [];
   const activeCompIdx = completions.length ? Math.min(compIdx, completions.length - 1) : 0;
 
-  const insertAtCaret = (ins: string) => {
+  const insertAtCaret = (ins: string, matrixRow = false) => {
     const el = inputRef.current;
     const start = el?.selectionStart ?? text.length;
     const end = el?.selectionEnd ?? text.length;
-    const mark = ins.indexOf('¦');
-    const clean = mark >= 0 ? ins.slice(0, mark) + ins.slice(mark + 1) : ins;
-    const next = text.slice(0, start) + clean + text.slice(end);
-    const nextCaret = mark >= 0 ? start + mark : start + clean.length;
-    onTextChange(next);
-    setCaret(nextCaret);
+    const edit = applyComposerInsert(text, start, end, ins, matrixRow);
+    if (edit.text !== text) onTextChange(edit.text);
+    setCaret(edit.caret);
     queueMicrotask(() => {
       el?.focus();
-      el?.setSelectionRange(nextCaret, nextCaret);
+      el?.setSelectionRange(edit.caret, edit.caret);
     });
   };
 
@@ -218,6 +234,20 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     setCaret(cell);
     el?.focus();
     el?.setSelectionRange(cell, cell);
+  };
+
+  const handleTilePress = (tile: Tile) => {
+    const resolved = tileKey(tile, FLUIDS[fluidIdx]?.key.ins);
+    if (tile.matrixRow && resolved.ins) {
+      insertAtCaret(resolved.ins, true);
+    } else {
+      handleKeyPress(resolved);
+    }
+    // On a phone the next thing typed is the function's argument, so its digits come back.
+    if (touchKeys) {
+      setPadTab('Pad');
+      onPhoneTabChange?.(null);
+    }
   };
 
   const handleKeyPress = (k: Key) => {
@@ -271,9 +301,11 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     });
   };
 
-  const liveAnswer = composerAnswer(text, previewResult, display);
-  const liveError = composerError(text, previewResult, { typing: true, calm: true });
-  const cState = composerState(text, previewResult, { update: editingId !== null, calm: true });
+  const typing = useTyping(editingId, text);
+  const calm = typing || heldBack(typingState(text, previewResult?.error, { start: caret, end: caret }, previewResult?.heading !== undefined));
+  const liveAnswer = useMemo(() => composerAnswer(text, previewResult, display), [text, previewResult, display]);
+  const liveError = composerError(text, previewResult, { typing, calm });
+  const cState = composerState(text, previewResult, { calm });
 
   const tabItems = useMemo(() => {
     return [{ value: 'Pad', label: '123' }, ...TABS.map((t) => ({ value: t.name, label: t.name }))];
@@ -428,7 +460,6 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
                 <div className="mb-1.5 text-[12px] font-medium text-[var(--muted-foreground)]">{page.name}</div>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(92px,1fr))] gap-[var(--key-gap)]">
                   {page.tiles.map((tile) => {
-                    const resolved = tileKey(tile, FLUIDS[fluidIdx]?.key.ins);
                     const caption = tileCaption(tile);
                     return (
                       <button
@@ -436,11 +467,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
                         type="button"
                         title={tile.say}
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          handleKeyPress(resolved);
-                          // On a phone the next thing typed is the function's argument, so its digits come back.
-                          if (touchKeys) setPadTab('Pad');
-                        }}
+                        onClick={() => handleTilePress(tile)}
                         className="flex min-h-10 flex-col items-start justify-center rounded-[var(--key-radius)] border border-[var(--border)] bg-[var(--key-fn)] px-2.5 py-1.5 text-left hover:bg-[var(--key-fn-hover)] active:scale-[0.97] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] pointer-coarse:min-h-12"
                       >
                         <span className="text-[13px] font-medium text-[var(--foreground)] pointer-coarse:text-[15px]">{faceText(tile.face)}</span>
@@ -493,6 +520,8 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
         if (abc && !switchingKeyboard.current) {
           setAbc(false);
           if (inputRef.current) inputRef.current.inputMode = 'none';
+          const idx = TABS.findIndex((t) => t.name === padTab);
+          onPhoneTabChange?.(idx >= 0 ? idx : null);
         }
       }}
       onChange={(e) => {
@@ -535,6 +564,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
   const inkPrevLeftRef = useRef(0);
   const prevStateRef = useRef(cState);
   const answeredRef = useRef(false);
+  const turnedAtRef = useRef(-Infinity);
 
   const shakeComposer = () => {
     const el = composerWrapRef.current;
@@ -563,19 +593,36 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
     prevStateRef.current = cState;
     const rim = rimRef.current;
     const sheen = sheenRef.current;
+    let stopShrinkWatch: (() => void) | undefined;
     if (wasState !== 'idle' && cState === 'idle') {
       // The box has just shrunk. Its old glass would hang out below it, so that part is cut off until the new glass is placed.
       const box = rim?.closest('[data-wide]')?.querySelector(':scope > .glass'), glass = box?.querySelector(':scope > [data-lg-canvas]');
       const cut = glass && box?.animate?.([{ clipPath: 'inset(-60px -60px -1px)' }, { clipPath: 'inset(-60px -60px -1px)' }], 240);
-      if (glass && cut) new MutationObserver((_, placed) => { cut.cancel(); placed.disconnect(); }).observe(glass, { attributeFilter: ['style'] });
+      if (glass && cut) {
+        const placed = new MutationObserver(() => { cut.cancel(); placed.disconnect(); });
+        placed.observe(glass, { attributeFilter: ['style'] });
+        const stop = () => placed.disconnect();
+        cut.onfinish = stop;
+        cut.oncancel = stop;
+        stopShrinkWatch = stop;
+      }
     }
     const answered = answeredRef.current;
     answeredRef.current = cState !== 'idle' && (answered || liveAnswer !== null);
-    if (!rim || !motionFull()) return;
-    if (cState !== 'idle') rim.toggleAttribute('data-turned');
-    if (!answered && answeredRef.current && sheen && typeof sheen.animate === 'function') {
+    if (!rim) return stopShrinkWatch;
+    const now = performance.now();
+    const shouldTurn = cState !== 'idle' && (wasState === 'idle' || now - turnedAtRef.current >= 4500);
+    const shouldSheen = !answered && answeredRef.current && sheen && typeof sheen.animate === 'function';
+    if (!shouldTurn && !shouldSheen) return stopShrinkWatch;
+    if (!motionFull()) return stopShrinkWatch;
+    if (shouldTurn) {
+      rim.toggleAttribute('data-turned');
+      turnedAtRef.current = now;
+    }
+    if (shouldSheen) {
       sheen.animate([{ opacity: 0 }, { opacity: 0.6, offset: 0.35 }, { opacity: 0 }], { duration: 640, easing: 'ease-in-out' });
     }
+    return stopShrinkWatch;
   }, [cState, liveAnswer, padTab]);
 
   // Liquid-stretch gliding tab pill: leading edge snaps faster (260ms) than trailing edge (360ms), matching iOS DeckBar.
@@ -799,11 +846,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
                   title={tile.say}
                   onMouseDown={(e) => e.preventDefault()}
                   onPointerDown={(e) => pulseKey(e.currentTarget, 'key')}
-                  onClick={() => {
-                    handleKeyPress(tileKey(tile, FLUIDS[fluidIdx]?.key.ins));
-                    // The next thing typed is the function's argument, so its digits come back.
-                    if (touchKeys) setPadTab('Pad');
-                  }}
+                  onClick={() => handleTilePress(tile)}
                 >
                   {faceText(tile.face)}
                   {caption && <small>{caption}</small>}
@@ -828,7 +871,7 @@ export const ComposerDock = forwardRef<ComposerDockHandle, ComposerDockProps>(fu
           )}
           <div className="flex min-w-0 max-w-[45%] items-center gap-1.5">
             {liveAnswer && <span title={liveAnswer} className="truncate font-mono text-[12.5px] font-semibold text-[var(--accent-ink)] pointer-coarse:text-[15px]">= {liveAnswer}</span>}
-            {!liveAnswer && liveError && <span title={liveError.short} className="truncate text-[11.5px] text-[var(--destructive)] pointer-coarse:text-[13px]">{liveError.short}</span>}
+            {!liveAnswer && liveError && <span title={liveError.full} className="truncate text-[11.5px] text-[var(--destructive)] pointer-coarse:text-[13px]">{liveError.short}</span>}
             {canCancel && (
               <button
                 type="button"
@@ -912,25 +955,40 @@ function Suggestions({ id, items, active, phone, accept }: {
     const header = phoneShell?.querySelector('header') ?? document.querySelector('header');
     const viewport = window.visualViewport;
     const place = () => {
+      // Batch all DOM reads before any style/scroll writes to avoid read-after-write layout thrash.
       const anchor = dock.getBoundingClientRect();
       const shell = phoneShell?.getBoundingClientRect();
+      const headerBottom = header?.getBoundingClientRect().bottom ?? 0;
+      const option = list.querySelector<HTMLElement>('[aria-selected="true"]');
+      const optionTop = option ? option.offsetTop : 0;
+      const optionHeight = option ? option.offsetHeight : 0;
+      const scrollTop = list.scrollTop;
+      const clientHeight = list.clientHeight;
+
       const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
       const bounds = popoverBounds(anchor, {
         left: x + 4,
         right: x + (viewport?.width ?? window.innerWidth) - 4,
-        top: Math.max(y, header?.getBoundingClientRect().bottom ?? 0) + 4,
+        top: Math.max(y, headerBottom) + 4,
         bottom: Math.min(y + (viewport?.height ?? window.innerHeight), shell?.bottom ?? Infinity) - 4,
       }, 6);
-      list.style.left = `${bounds.left - anchor.left}px`;
-      list.style.bottom = `${anchor.bottom - bounds.bottom}px`;
-      list.style.width = `${bounds.right - bounds.left}px`;
-      list.style.maxHeight = `${bounds.bottom - bounds.top}px`;
-      list.style.visibility = bounds.bottom - bounds.top >= 32 && bounds.right > bounds.left ? 'visible' : 'hidden';
-      const option = list.querySelector<HTMLElement>('[aria-selected="true"]');
+      const maxH = bounds.bottom - bounds.top;
+      const left = `${bounds.left - anchor.left}px`;
+      const bottom = `${anchor.bottom - bounds.bottom}px`;
+      const width = `${bounds.right - bounds.left}px`;
+      const maxHeight = `${maxH}px`;
+      const visibility = maxH >= 32 && bounds.right > bounds.left ? 'visible' : 'hidden';
+
+      if (list.style.left !== left) list.style.left = left;
+      if (list.style.bottom !== bottom) list.style.bottom = bottom;
+      if (list.style.width !== width) list.style.width = width;
+      if (list.style.maxHeight !== maxHeight) list.style.maxHeight = maxHeight;
+      if (list.style.visibility !== visibility) list.style.visibility = visibility;
+
       if (!option) return;
-      if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
-      const bottom = option.offsetTop + option.offsetHeight;
-      if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+      const viewH = clientHeight > 0 ? Math.min(clientHeight, maxH) : maxH;
+      if (optionTop < scrollTop) list.scrollTop = optionTop;
+      else if (optionTop + optionHeight > scrollTop + viewH) list.scrollTop = optionTop + optionHeight - viewH;
     };
     const observer = new ResizeObserver(place);
     observer.observe(dock);

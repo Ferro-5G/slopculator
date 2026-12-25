@@ -27,6 +27,15 @@ export const isDist = (v: Value): v is NormalDist | BinomDist => typeof v === 'o
 
 const listShapes = new WeakMap<ListV, { size: number; depth: number }>();
 
+/** Fast constructor for a flat list known to contain only plain numbers (no sublists to scan). */
+export function flatList(items: number[]): ListV {
+  const size = items.length;
+  if (size > 1e6) fail('That list contains more than a million items');
+  const value: ListV = { t: 'list', items };
+  listShapes.set(value, { size, depth: 1 });
+  return value;
+}
+
 /** Count repeated sublists as often as they would appear in a formatted answer. */
 export function list(items: Value[]): ListV {
   let size = items.length, depth = 1;
@@ -103,7 +112,16 @@ export function num(v: Value, what = 'value'): number {
 
 export function nums(v: Value, what = 'list'): number[] {
   if (typeof v === 'number') return [v];
-  if (v.t === 'list') return v.items.map((x) => num(x, `each ${what} item`));
+  if (v.t === 'list') {
+    const items = v.items;
+    const n = items.length;
+    const out = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const x = items[i];
+      out[i] = typeof x === 'number' ? x : num(x, `each ${what} item`);
+    }
+    return out;
+  }
   if (v.t === 'vector') return v.c.slice();
   return fail(`${what} must be a list like {1, 2, 3}, got a ${typeName(v)}`);
 }
@@ -182,8 +200,7 @@ export function expComplex(re: number, im: number): Value {
 }
 
 function cMul(a: { re: number; im: number }, b: { re: number; im: number }) {
-  const sum = (p: number, q: number, r: number, t: number) => dotProduct(2, (i) => i === 0 ? p : r, (i) => i === 0 ? q : t, false);
-  return { re: sum(a.re, b.re, -a.im, b.im), im: sum(a.re, b.im, a.im, b.re) };
+  return { re: dot2(a.re, b.re, -a.im, b.im), im: dot2(a.re, b.im, a.im, b.re) };
 }
 
 const CDIV_HI = 2 ** 1020; // well under MAX_VALUE / 2 so x + y·r can't overflow
@@ -244,13 +261,31 @@ export function finiteLinear(x: number, what: string): number {
   return x === 0 ? 0 : x;
 }
 
+const MIN_NORMAL = 2 ** -1022;
+
+function dot2(a0: number, b0: number, a1: number, b1: number): number {
+  const p0 = a0 * b0;
+  const p1 = a1 * b1;
+  const total = p0 + p1;
+  if (
+    Number.isFinite(total) &&
+    !(Math.abs(p0) < MIN_NORMAL && a0 !== 0 && b0 !== 0) &&
+    !(Math.abs(p1) < MIN_NORMAL && a1 !== 0 && b1 !== 0)
+  ) {
+    return total === 0 ? 0 : total;
+  }
+  if (!Number.isFinite(a0) || !Number.isFinite(b0) || !Number.isFinite(a1) || !Number.isFinite(b1)) return total;
+  const { mantissa, exponent } = scaledProductSum([[a0, b0], [a1, b1]]);
+  return timesPowerOfTwo(mantissa, exponent);
+}
+
 export function dotProduct(n: number, left: (i: number) => number, right: (i: number) => number, clean = true): number {
   let sum = 0, correction = 0, size = 0;
   let subnormal = false;
   for (let i = 0; i < n; i++) {
     const a = left(i), b = right(i);
     const product = a * b;
-    if (Math.abs(product) < 2 ** -1022 && a !== 0 && b !== 0) subnormal = true;
+    if (Math.abs(product) < MIN_NORMAL && a !== 0 && b !== 0) subnormal = true;
     const next = sum + product;
     // Recover a term rounded away by the running sum, such as 1 in 1e20 + 1 - 1e20.
     if (Number.isFinite(next)) {
@@ -272,10 +307,54 @@ export function dotProduct(n: number, left: (i: number) => number, right: (i: nu
 export function matMulTidy(a: number[][], b: number[][]): number[][] {
   const n = a.length, m = b[0].length, k = b.length;
   if (a[0].length !== k) fail(`Can't multiply ${n}×${a[0].length} by ${k}×${m}: inner sizes must match`);
-  return a.map((row) => {
+  const bCols = new Array<Float64Array>(m);
+  for (let j = 0; j < m; j++) {
+    const col = new Float64Array(k);
+    for (let t = 0; t < k; t++) col[t] = b[t][j];
+    bCols[j] = col;
+  }
+  const out = new Array<number[]>(n);
+  for (let i = 0; i < n; i++) {
     chargeWork(m * k);
-    return b[0].map((_, j) => finiteLinear(dotProduct(k, (t) => row[t], (t) => b[t][j]), 'A matrix product entry'));
-  });
+    const row = a[i];
+    const resRow = new Array<number>(m);
+    for (let j = 0; j < m; j++) {
+      const col = bCols[j];
+      let sum = 0, correction = 0, size = 0;
+      let subnormal = false;
+      for (let t = 0; t < k; t++) {
+        const av = row[t], bv = col[t];
+        const product = av * bv;
+        const ap = product < 0 ? -product : product;
+        if (ap < MIN_NORMAL && av !== 0 && bv !== 0) subnormal = true;
+        const next = sum + product;
+        correction += (sum < 0 ? -sum : sum) >= ap ? (sum - next) + product : (product - next) + sum;
+        sum = next;
+        size = sum === 0 && correction === 0 ? 0 : size + ap;
+      }
+      const total = sum + correction;
+      let entry: number;
+      if (Number.isFinite(total) && !subnormal) {
+        entry = tidy(total, Math.abs(correction) >= Math.abs(sum) ? 0 : size);
+      } else {
+        const terms: number[][] = new Array(k);
+        let finite = true;
+        for (let t = 0; t < k; t++) {
+          const av = row[t], bv = col[t];
+          if (!Number.isFinite(av) || !Number.isFinite(bv)) { finite = false; break; }
+          terms[t] = [av, bv];
+        }
+        if (!finite) entry = total;
+        else {
+          const { mantissa, exponent } = scaledProductSum(terms);
+          entry = timesPowerOfTwo(mantissa, exponent);
+        }
+      }
+      resRow[j] = finiteLinear(entry, 'A matrix product entry');
+    }
+    out[i] = resRow;
+  }
+  return out;
 }
 
 export function identity(n: number): number[][] {
@@ -321,25 +400,37 @@ function echelon(m: number[][], cols: number) {
       sign = -sign;
     }
     pivots.push(c);
-    chargeWork((m.length - row) * (m[0].length - c));
+    const width = m[0].length;
+    chargeWork((m.length - row) * (width - c));
+    const pivotRow = m[row], pivot = pivotRow[c];
     for (let r = row + 1; r < m.length; r++) {
-      const factor = m[r][c];
-      m[r][c] = 0;
+      const mr = m[r];
+      const factor = mr[c];
+      mr[c] = 0;
       if (factor === 0) continue;
-      const pivotRow = m[row], pivot = pivotRow[c];
       const ratio = factor / pivot;
-      const normal = Math.abs(ratio) >= 2 ** -1022;
+      const normal = Math.abs(ratio) >= MIN_NORMAL;
+      const sr = size[r];
+      if (normal && !mayOverflow) {
+        for (let j = c + 1; j < width; j++) {
+          const term = pivotRow[j] * ratio;
+          mr[j] -= term;
+          const at = term < 0 ? -term : term;
+          if (at > sr[j]) sr[j] = at;
+        }
+        continue;
+      }
       const update = (j: number) => normal ? pivotRow[j] * ratio : ratioProduct(pivotRow[j], factor, pivot);
       // Scaling this row by a power of two leaves its equations unchanged and keeps the subtraction finite.
-      const exceedsRange = mayOverflow && m[r].some((x, j) => j > c && !Number.isFinite(x - update(j)));
+      const exceedsRange = mayOverflow && mr.some((x, j) => j > c && !Number.isFinite(x - update(j)));
       const scale = exceedsRange ? 0.5 : 1;
       if (exceedsRange) scaleExponent++;
-      for (let j = c + 1; j < m[r].length; j++) {
+      for (let j = c + 1; j < width; j++) {
         const term = update(j) * scale;
-        const original = m[r][j] * scale;
-        if (original === 0 && m[r][j] !== 0) failOverflow('Matrix elimination needs more precision for these entries');
-        m[r][j] = original - term;
-        size[r][j] = Math.max(size[r][j] * scale, Math.abs(term));
+        const original = mr[j] * scale;
+        if (original === 0 && mr[j] !== 0) failOverflow('Matrix elimination needs more precision for these entries');
+        mr[j] = original - term;
+        sr[j] = Math.max(sr[j] * scale, Math.abs(term));
       }
     }
   }
@@ -358,13 +449,27 @@ function reduceRows(m: number[][], cols: number, requiredRank = 0): boolean {
       m[r][j] = finiteLinear(m[r][j] / pivot, 'A reduced matrix entry');
     }
     chargeWork((r + 1) * (m[0].length - c));
+    const rRow = m[r];
+    const len = rRow.length;
     for (let k = 0; k < r; k++) {
-      const factor = m[k][c];
-      m[k][c] = 0;
+      const kRow = m[k];
+      const factor = kRow[c];
+      kRow[c] = 0;
       if (factor === 0) continue;
-      for (let j = c + 1; j < m[r].length; j++) {
-        m[k][j] = finiteLinear(dotProduct(2, (i) => i === 0 ? m[k][j] : -factor, (i) => i === 0 ? 1 : m[r][j], false),
-          'A matrix elimination entry');
+      const negFactor = -factor;
+      for (let j = c + 1; j < len; j++) {
+        const a = kRow[j], b = rRow[j];
+        const p1 = negFactor * b;
+        const total = a + p1;
+        if (
+          Number.isFinite(total) &&
+          (a === 0 || (a < 0 ? -a : a) >= MIN_NORMAL) &&
+          (b === 0 || (p1 < 0 ? -p1 : p1) >= MIN_NORMAL)
+        ) {
+          kRow[j] = total === 0 ? 0 : total;
+        } else {
+          kRow[j] = finiteLinear(dot2(a, 1, negFactor, b), 'A matrix elimination entry');
+        }
       }
     }
   }
@@ -399,13 +504,16 @@ export function determinant(a: number[][]): number {
   const n = a.length;
   if (a.some((r) => r.length !== n)) fail(`Determinant needs a square matrix. This one is ${n}×${a[0].length}`);
   if (n === 1) return finiteLinear(a[0][0], 'The determinant');
-  if (n === 2) return finiteLinear(dotProduct(2, (i) => a[0][i], (i) => i === 0 ? a[1][1] : -a[1][0], false), 'The determinant');
+  if (n === 2) return finiteLinear(dot2(a[0][0], a[1][1], a[0][1], -a[1][0]), 'The determinant');
   const m = a.map((r) => r.slice());
   const { pivots, sign, scaleExponent } = echelon(m, n);
   if (pivots.length < n) return 0;
   const { mantissa, exponent } = scaledProductSum([[sign, ...m.map((r, i) => r[i])]]);
   return finiteLinear(tidy(timesPowerOfTwo(mantissa, exponent + scaleExponent)), 'The determinant');
 }
+
+/** Exact IEEE-754 powers of 10 from 10^0 through 10^22. */
+const POW10 = Array.from({ length: 23 }, (_, k) => 10 ** k);
 
 /**
  * Snap float noise like 0.30000000000000004 → 0.3 when a short decimal sits within a few ulps.
@@ -419,14 +527,38 @@ export function tidy(x: number, scale = 0): number {
   // A whole number under 13 digits is already its shortest form: any shorter rounding is at least 1 away.
   if (ax < 1e13 && Number.isInteger(x)) return x;
   const tol = ax * Number.EPSILON * 4;
-  // 13 digits is the closest of the candidates, so if it misses, they all do. Most results are like this.
-  const r13 = Number(x.toPrecision(13));
-  if (!(Math.abs(r13 - x) <= tol)) return x;
-  for (let p = 1; p < 13; p++) {
-    const r = Number(x.toPrecision(p));
-    if (Math.abs(r - x) <= tol) return r;
+  // Because adjacent 13-digit decimals are ≥ 1e-13·|x| apart while tol < 1e-15·|x|, at most one 13-digit decimal can lie
+  // within tol of x, so the 13-digit candidate is always identical to any shorter-digit hit.
+  // For 1e-10 ≤ |x| < 1e35, both the 13-digit integer and 10^|s| (|s| ≤ 22) are exact float64s, so a single exact
+  // division or multiply matches Number(x.toPrecision(13)) bit-for-bit without allocating a string.
+  if (ax >= 1e-10 && ax < 1e35) {
+    let s = 12 - Math.floor(Math.log10(ax));
+    if (s >= 0 && s <= 22) {
+      let scale10 = POW10[s];
+      let scaled = x * scale10;
+      const absScaled = scaled < 0 ? -scaled : scaled;
+      if (absScaled < 1e12 && s < 22) { scale10 = POW10[++s]; scaled = x * scale10; }
+      else if (absScaled >= 1e13 && s > 0) { scale10 = POW10[--s]; scaled = x * scale10; }
+      const d = Math.round(scaled);
+      if (Math.abs(scaled - d) > 1e-2) return x;
+      const r = d / scale10;
+      return Math.abs(r - x) <= tol ? r : x;
+    }
+    if (s < 0 && s >= -22) {
+      let k = -s;
+      let scale10 = POW10[k];
+      let scaled = x / scale10;
+      const absScaled = scaled < 0 ? -scaled : scaled;
+      if (absScaled < 1e12 && k > 1) { scale10 = POW10[--k]; scaled = x / scale10; }
+      else if (absScaled >= 1e13 && k < 22) { scale10 = POW10[++k]; scaled = x / scale10; }
+      const d = Math.round(scaled);
+      if (Math.abs(scaled - d) > 1e-2) return x;
+      const r = d * scale10;
+      return Math.abs(r - x) <= tol ? r : x;
+    }
   }
-  return r13;
+  const r13 = Number(x.toPrecision(13));
+  return Math.abs(r13 - x) <= tol ? r13 : x;
 }
 
 export function weightedTotal(xs: readonly number[], ps: readonly number[]): number {
@@ -443,6 +575,155 @@ function sameDims(a: number[][], b: number[][], op: string): void {
 function vecOp(op: string, a: number[], b: number[], kind: string): number[] {
   if (a.length !== b.length) fail(`Can't ${op === '+' ? 'add' : 'subtract'} ${kind}s of different sizes (${a.length} and ${b.length})`);
   return a.map((x, i) => (op === '+' ? x + b[i] : x - b[i]));
+}
+
+function arithListScalar(op: '+' | '-' | '*' | '/' | '^', items: Value[], b: number): Value {
+  const n = items.length;
+  const out = new Array<number>(n);
+  let i = 0;
+  switch (op) {
+    case '+':
+      for (; i < n; i++) {
+        const x = items[i];
+        if (typeof x !== 'number') break;
+        out[i] = x + b;
+      }
+      break;
+    case '-':
+      for (; i < n; i++) {
+        const x = items[i];
+        if (typeof x !== 'number') break;
+        out[i] = x - b;
+      }
+      break;
+    case '*':
+      for (; i < n; i++) {
+        const x = items[i];
+        if (typeof x !== 'number') break;
+        out[i] = x * b;
+      }
+      break;
+    case '/':
+      if (b !== 0) {
+        for (; i < n; i++) {
+          const x = items[i];
+          if (typeof x !== 'number') break;
+          out[i] = x / b;
+        }
+      }
+      break;
+    case '^':
+      for (; i < n; i++) {
+        const x = items[i];
+        if (typeof x !== 'number' || (x === 0 && b < 0)) break;
+        const r = Math.pow(x, b);
+        if (Number.isNaN(r) && x < 0) break;
+        out[i] = r;
+      }
+      break;
+  }
+  if (i === n) return flatList(out);
+  const mixed: Value[] = out;
+  for (; i < n; i++) mixed[i] = arith(op, items[i], b);
+  return list(mixed);
+}
+
+function arithScalarList(op: '+' | '-' | '*' | '/' | '^', a: number, items: Value[]): Value {
+  const n = items.length;
+  const out = new Array<number>(n);
+  let i = 0;
+  switch (op) {
+    case '+':
+      for (; i < n; i++) {
+        const y = items[i];
+        if (typeof y !== 'number') break;
+        out[i] = a + y;
+      }
+      break;
+    case '-':
+      for (; i < n; i++) {
+        const y = items[i];
+        if (typeof y !== 'number') break;
+        out[i] = a - y;
+      }
+      break;
+    case '*':
+      for (; i < n; i++) {
+        const y = items[i];
+        if (typeof y !== 'number') break;
+        out[i] = a * y;
+      }
+      break;
+    case '/':
+      for (; i < n; i++) {
+        const y = items[i];
+        if (typeof y !== 'number' || y === 0) break;
+        out[i] = a / y;
+      }
+      break;
+    case '^':
+      for (; i < n; i++) {
+        const y = items[i];
+        if (typeof y !== 'number' || (a === 0 && y < 0)) break;
+        const r = Math.pow(a, y);
+        if (Number.isNaN(r) && a < 0) break;
+        out[i] = r;
+      }
+      break;
+  }
+  if (i === n) return flatList(out);
+  const mixed: Value[] = out;
+  for (; i < n; i++) mixed[i] = arith(op, a, items[i]);
+  return list(mixed);
+}
+
+function arithListList(op: '+' | '-' | '*' | '/' | '^', xs: Value[], ys: Value[]): Value {
+  const n = xs.length;
+  const out = new Array<number>(n);
+  let i = 0;
+  switch (op) {
+    case '+':
+      for (; i < n; i++) {
+        const x = xs[i], y = ys[i];
+        if (typeof x !== 'number' || typeof y !== 'number') break;
+        out[i] = x + y;
+      }
+      break;
+    case '-':
+      for (; i < n; i++) {
+        const x = xs[i], y = ys[i];
+        if (typeof x !== 'number' || typeof y !== 'number') break;
+        out[i] = x - y;
+      }
+      break;
+    case '*':
+      for (; i < n; i++) {
+        const x = xs[i], y = ys[i];
+        if (typeof x !== 'number' || typeof y !== 'number') break;
+        out[i] = x * y;
+      }
+      break;
+    case '/':
+      for (; i < n; i++) {
+        const x = xs[i], y = ys[i];
+        if (typeof x !== 'number' || typeof y !== 'number' || y === 0) break;
+        out[i] = x / y;
+      }
+      break;
+    case '^':
+      for (; i < n; i++) {
+        const x = xs[i], y = ys[i];
+        if (typeof x !== 'number' || typeof y !== 'number' || (x === 0 && y < 0)) break;
+        const r = Math.pow(x, y);
+        if (Number.isNaN(r) && x < 0) break;
+        out[i] = r;
+      }
+      break;
+  }
+  if (i === n) return flatList(out);
+  const mixed: Value[] = out;
+  for (; i < n; i++) mixed[i] = arith(op, xs[i], ys[i]);
+  return list(mixed);
 }
 
 export function arith(op: '+' | '-' | '*' | '/' | '^', a: Value, b: Value): Value {
@@ -463,14 +744,16 @@ export function arith(op: '+' | '-' | '*' | '/' | '^', a: Value, b: Value): Valu
     }
   }
   if (typeof a === 'object' && a.t === 'list') {
+    if (typeof b === 'number') return arithListScalar(op, a.items, b);
     if (typeof b === 'object' && b.t === 'list') {
       if (a.items.length !== b.items.length) fail(`Lists have different lengths (${a.items.length} and ${b.items.length})`);
-      return list(a.items.map((x, i) => arith(op, x, b.items[i])));
+      return arithListList(op, a.items, b.items);
     }
     if (typeof b === 'object' && b.t === 'matrix') fail(`Can't combine a list and a matrix with ${op}`);
     return list(a.items.map((x) => arith(op, x, b)));
   }
   if (typeof b === 'object' && b.t === 'list') {
+    if (typeof a === 'number') return arithScalarList(op, a, b.items);
     if (typeof a === 'object' && a.t === 'matrix' && op === '*') {
       return list(b.items.map((x) => arith('*', a, x)));
     }
@@ -566,7 +849,22 @@ export function negate(v: Value): Value {
 export function mapNum(v: Value, f: (x: number) => number, what: string): Value {
   charge(1);
   if (typeof v === 'number') return f(v);
-  if (v.t === 'list') return list(v.items.map((x) => mapNum(x, f, what)));
+  if (v.t === 'list') {
+    const items = v.items;
+    const n = items.length;
+    const out = new Array<number>(n);
+    let i = 0;
+    for (; i < n; i++) {
+      const x = items[i];
+      if (typeof x !== 'number') break;
+      charge(1);
+      out[i] = f(x);
+    }
+    if (i === n) return flatList(out);
+    const mixed: Value[] = out;
+    for (; i < n; i++) mixed[i] = mapNum(items[i], f, what);
+    return list(mixed);
+  }
   if (v.t === 'vector') return vector(v.c.map((x) => { charge(1); return f(x); }));
   if (v.t === 'complex') return fail(`${what} needs a real number, got a complex number`);
   return fail(`${what} needs a number, got a ${typeName(v)}`);

@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { evaluateDocument } from '../src/engine/document';
+import { paletteFor } from '../src/ui/palettes';
 import { piLabel, nameSpot, yTickSpot } from '../src/ui/graphlabels';
+import { buildGraphDrawables } from '../src/app/GraphPane';
+import { makeExprRow } from '../src/app/store';
 
 describe('π tick labels', () => {
   it('reduces fractions of π', () => {
@@ -115,5 +119,22 @@ describe('y-axis tick dodging', () => {
     expect(spot.align).toBe('left');
     expect(spot.x).toBeGreaterThanOrEqual(15);
     expect(spot.y).toBeGreaterThan(180);
+  });
+});
+
+describe('web graph drawables include curve labels', () => {
+  it('passes line number or letter label and pretty math text for plotted curves', () => {
+    const rows = [makeExprRow('y = x^2', 0), makeExprRow('y = 2x + 1', 1)];
+    const base = { deg: true, complex: false, sample: true };
+    const results = evaluateDocument(rows, { ...base, lineNames: false });
+    const palette = paletteFor('modern', 'oled');
+    const numbered = buildGraphDrawables(rows, results, palette, false);
+    expect(numbered.map((d) => ({ label: d.label, text: d.text }))).toEqual([
+      { label: '1', text: 'y = x²' },
+      { label: '2', text: 'y = 2x + 1' },
+    ]);
+    const letteredResults = evaluateDocument(rows, { ...base, lineNames: true });
+    const lettered = buildGraphDrawables(rows, letteredResults, palette, true);
+    expect(lettered.map((d) => d.label)).toEqual(['A', 'B']);
   });
 });

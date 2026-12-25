@@ -1,6 +1,5 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource-variable/inter';
 import '@fontsource/geist-mono/latin-400.css';
 import '@fontsource/geist-mono/latin-500.css';
 import '@fontsource/geist-mono/latin-600.css';
@@ -27,7 +26,7 @@ if (root) {
 
 // The hosted build supplies this marker. The downloadable HTML has no worker or network dependency.
 if (document.querySelector('meta[name="slopculator-home"]') && window.isSecureContext && 'serviceWorker' in navigator) {
-  void navigator.serviceWorker.register('/offline-worker.js', { scope: '/app' }).catch(() => {
+  void navigator.serviceWorker.register('/offline-worker.js', { scope: '/app', updateViaCache: 'none' }).catch(() => {
     // The live app and the downloadable HTML still work when storage is blocked.
   });
 }

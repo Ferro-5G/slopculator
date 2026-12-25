@@ -1,7 +1,7 @@
 import type { GraphItem, RowResult } from '../engine/document';
 import { binomPdf } from '../engine/numeric';
 import { piLabel } from './graphlabels';
-import { BOUNDARY_DASH, binomPeakAtMean, contourCrossings, fitBounds, goodSpan, isDashed, normalPdf, piStep, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow } from './plotmodel';
+import { BOUNDARY_DASH, binomPeakAtMean, contourCellCrossings, fitBounds, goodSpan, isDashed, jumpAcross, normalPdf, piStep, shadeLabel, shadeProb, squareView, tickLabel, vectorArrow } from './plotmodel';
 import { probLabelPlacement } from './problabel';
 import { niceStep, tickValues } from './ticks';
 
@@ -140,12 +140,26 @@ export function plotSVG(results: RowResult[], o: PlotOptions = {}): string {
         break;
       }
       case 'fy': {
-        let d = '', pen = false;
+        let d = '', pen = false, prev: number | null = null, lastY = 0, lastX = 0;
+        const xUnitsPerPixel = (v.xmax - v.xmin) / w;
         for (let py = -1; py <= h + 1; py += 1.5) {
-          const x = it.f(toY(py));
-          if (!Number.isFinite(x)) { pen = false; continue; }
-          d += `${pen ? 'L' : 'M'}${f2(Math.max(-4 * w, Math.min(5 * w, X(x))))} ${f2(py)}`;
+          const y = toY(py);
+          const x = it.f(y);
+          if (!Number.isFinite(x)) { pen = false; prev = null; continue; }
+          let px = X(x);
+          if (
+            prev !== null &&
+            (
+              (Math.abs(px - prev) > w && Math.sign(px - w / 2) !== Math.sign(prev - w / 2)) ||
+              jumpAcross(it.f, lastY, lastX, y, x, xUnitsPerPixel)
+            )
+          ) pen = false;
+          px = Math.max(-4 * w, Math.min(5 * w, px));
+          d += `${pen ? 'L' : 'M'}${f2(px)} ${f2(py)}`;
           pen = true;
+          prev = px;
+          lastY = y;
+          lastX = x;
         }
         if (it.ineq && d) {
           const edge = it.ineq.startsWith('>') ? w + 2 : -2;
@@ -166,8 +180,13 @@ export function plotSVG(results: RowResult[], o: PlotOptions = {}): string {
         for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
           const a = g[j * cols + i], b = g[j * cols + i + 1], c = g[(j + 1) * cols + i + 1], e = g[(j + 1) * cols + i];
           if (![a, b, c, e].every(Number.isFinite)) continue;
-          const x0 = i * cell, y0 = j * cell, pts = contourCrossings(a, b, c, e).map(([u, v]) => [x0 + u * cell, y0 + v * cell]);
-          if (pts.length >= 2) d += `M${f2(pts[0][0])} ${f2(pts[0][1])}L${f2(pts[1][0])} ${f2(pts[1][1])}`;
+          const x0 = i * cell, y0 = j * cell;
+          const pts = contourCellCrossings(it.f, toX(x0), toY(y0), toX(x0 + cell), toY(y0 + cell), a, b, c, e)
+            .map(([u, v]) => [x0 + u * cell, y0 + v * cell]);
+          if (pts.length >= 2) {
+            d += `M${f2(pts[0][0])} ${f2(pts[0][1])}L${f2(pts[1][0])} ${f2(pts[1][1])}`;
+            if (pts.length === 4) d += `M${f2(pts[2][0])} ${f2(pts[2][1])}L${f2(pts[3][0])} ${f2(pts[3][1])}`;
+          }
         }
         out.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round"${dash}/>`);
         break;

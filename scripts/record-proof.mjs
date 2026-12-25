@@ -13,6 +13,7 @@ import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } 
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { exposeKeys, launchBrowser, openApp } from './lib/app.mjs';
+import { takeTurn } from './lib/turn.mjs';
 
 const HELP = `Usage: node scripts/record-proof.mjs [options]
 
@@ -35,6 +36,7 @@ Options:
   --no-cursor           Hide the synthetic cursor / click ring overlay
   --no-captions         Hide step caption pills
   --keep-webm           Keep raw .webm next to transcoded .mp4
+  --fast                Scale down synthetic typing/pause delays for quick agent checks
   --allow-errors        Do not fail on pageerror / console.error (debugging only)
   --help, -h            Show this help`;
 
@@ -52,6 +54,7 @@ function parseArgs(argv) {
     cursor: true,
     captions: true,
     keepWebm: false,
+    fast: false,
     allowErrors: false,
     help: false,
   };
@@ -74,6 +77,7 @@ function parseArgs(argv) {
     else if (a === '--no-cursor') opts.cursor = false;
     else if (a === '--no-captions') opts.captions = false;
     else if (a === '--keep-webm') opts.keepWebm = true;
+    else if (a === '--fast') opts.fast = true;
     else if (a === '--allow-errors') opts.allowErrors = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else throw new Error(`Unknown option: ${a}`);
@@ -125,7 +129,8 @@ function transcodeMp4(webmPath, mp4Path, trimStartSec = 0) {
     '-i', webmPath,
     '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
     '-c:v', 'libx264',
-    '-preset', 'medium',
+    '-preset', process.env.PROOF_FFMPEG_PRESET || 'veryfast',
+    '-threads', '0',
     '-crf', '20',
     '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart',
@@ -245,9 +250,12 @@ async function installOverlay(page, { cursor, captions, phone }) {
   }, { showCursor: cursor, showCaptions: captions, isPhone: phone });
 }
 
-function createContext(page, { phone }) {
+function createContext(page, { phone, fast = false }) {
   const steps = [];
   const assertions = [];
+  const pace = fast ? 0.6 : 1;
+  const delayMs = (ms) => Math.max(0, Math.round(ms * pace));
+  const stepN = (n) => Math.max(5, Math.round(n * pace));
   let pointer = { x: phone ? 195 : 720, y: phone ? 420 : 450 };
 
   const resolveLocator = (target) => (typeof target === 'string' ? page.locator(target) : target);
@@ -261,7 +269,7 @@ function createContext(page, { phone }) {
   }
 
   async function moveTo(x, y, stepCount = 12) {
-    await page.mouse.move(x, y, { steps: stepCount });
+    await page.mouse.move(x, y, { steps: stepN(stepCount) });
     pointer = { x, y };
   }
 
@@ -285,39 +293,39 @@ function createContext(page, { phone }) {
       }, text ?? '');
     },
     async pause(ms = 400) {
-      await page.waitForTimeout(ms);
+      await page.waitForTimeout(delayMs(ms));
     },
     async type(text, delay = 55) {
-      await page.keyboard.type(text, { delay });
+      await page.keyboard.type(text, { delay: delayMs(delay) });
     },
     async press(key, pauseAfter = 220) {
       await page.keyboard.press(key);
-      if (pauseAfter > 0) await page.waitForTimeout(pauseAfter);
+      if (pauseAfter > 0) await page.waitForTimeout(delayMs(pauseAfter));
     },
     async hover(target, pauseAfter = 320) {
       const pt = await centerOf(target);
       await moveTo(pt.x, pt.y, 14);
-      if (pauseAfter > 0) await page.waitForTimeout(pauseAfter);
+      if (pauseAfter > 0) await page.waitForTimeout(delayMs(pauseAfter));
       return pt;
     },
     async click(target, pauseAfter = 320) {
       const pt = await centerOf(target);
       await moveTo(pt.x, pt.y, 12);
       await page.mouse.down();
-      await page.waitForTimeout(75);
+      await page.waitForTimeout(delayMs(75));
       await page.mouse.up();
-      if (pauseAfter > 0) await page.waitForTimeout(pauseAfter);
+      if (pauseAfter > 0) await page.waitForTimeout(delayMs(pauseAfter));
       return pt;
     },
     async drag(from, to, stepCount = 24, pauseAfter = 260) {
       await moveTo(from.x, from.y, 10);
       await page.mouse.down();
-      await page.waitForTimeout(90);
-      await page.mouse.move(to.x, to.y, { steps: stepCount });
+      await page.waitForTimeout(delayMs(90));
+      await page.mouse.move(to.x, to.y, { steps: stepN(stepCount) });
       pointer = { x: to.x, y: to.y };
-      await page.waitForTimeout(90);
+      await page.waitForTimeout(delayMs(90));
       await page.mouse.up();
-      if (pauseAfter > 0) await page.waitForTimeout(pauseAfter);
+      if (pauseAfter > 0) await page.waitForTimeout(delayMs(pauseAfter));
     },
     async dragSlider(target, fractions = [0.82, 0.22, 0.62]) {
       const loc = resolveLocator(target).first();
@@ -337,15 +345,15 @@ function createContext(page, { phone }) {
       const xAt = (f) => geom.track.x + pad + Math.max(0, Math.min(1, f)) * Math.max(1, geom.track.width - pad * 2);
       await moveTo(geom.thumb.x, y, 12);
       await page.mouse.down();
-      await page.waitForTimeout(160);
+      await page.waitForTimeout(delayMs(160));
       for (const f of fractions) {
         const destX = xAt(f);
-        await page.mouse.move(destX, y, { steps: 24 });
+        await page.mouse.move(destX, y, { steps: stepN(24) });
         pointer = { x: destX, y };
-        await page.waitForTimeout(180);
+        await page.waitForTimeout(delayMs(180));
       }
       await page.mouse.up();
-      await page.waitForTimeout(320);
+      await page.waitForTimeout(delayMs(320));
     },
     async composer() {
       const input = page.locator('input[aria-label="Math expression"]');
@@ -540,6 +548,8 @@ async function inlineScenario(ctx, steps) {
 }
 
 async function runRecording({
+  browser,
+  tempDirs,
   name,
   outDir,
   phone,
@@ -549,6 +559,7 @@ async function runRecording({
   cursor,
   captions,
   keepWebm,
+  fast,
   allowErrors,
   runner,
   commandHint,
@@ -565,16 +576,18 @@ async function runRecording({
   // What an earlier run left under this name would pass for this one's result if it fails.
   for (const ext of ['webm', 'mp4', 'json']) rmSync(resolve(outDir, `${name}.${ext}`), { force: true });
 
-  const browser = await launchBrowser();
+  const ownBrowser = !browser;
+  const activeBrowser = browser ?? await launchBrowser();
   const pageErrors = [];
   const consoleErrors = [];
   const failedRequests = [];
+  let context = null;
   let ctx = null;
   let videoPath = null;
   let trimStartSec = 0;
 
   try {
-    const context = await browser.newContext({
+    context = await activeBrowser.newContext({
       viewport: size,
       isMobile: phone,
       hasTouch: phone,
@@ -600,14 +613,15 @@ async function runRecording({
       await page.evaluate((lines) => window.slopculator.setLines(lines), seeds);
     }
     await installOverlay(page, { cursor, captions, phone });
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(fast ? 100 : 250);
     trimStartSec = Math.max(0, (Date.now() - videoStartMs) / 1000 - 0.15);
 
-    ctx = createContext(page, { phone });
+    ctx = createContext(page, { phone, fast });
     await runner(ctx);
 
     const video = page.video();
     await context.close();
+    context = null;
     videoPath = await video.path();
   } catch (err) {
     for (const [what, list] of [['Page error', pageErrors], ['Console error', consoleErrors], ['Request failed', failedRequests]]) {
@@ -615,14 +629,19 @@ async function runRecording({
     }
     throw err;
   } finally {
-    await browser.close();
-    if (!videoPath) rmSync(rawDir, { recursive: true, force: true });
+    if (context) await context.close().catch(() => {});
+    if (ownBrowser) await activeBrowser.close();
+    if (!videoPath) {
+      if (tempDirs) tempDirs.push(rawDir);
+      else rmSync(rawDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 
   const webmDest = resolve(outDir, `${name}.webm`);
   const mp4Dest = resolve(outDir, `${name}.mp4`);
   copyFileSync(videoPath, webmDest);
-  rmSync(rawDir, { recursive: true, force: true });
+  if (tempDirs) tempDirs.push(rawDir);
+  else rmSync(rawDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   let finalPath = webmDest;
   let format = 'webm';
@@ -756,18 +775,30 @@ async function main() {
     }
   }
 
-  const results = [];
-  for (const r of runs) {
-    const res = await runRecording({
+  await takeTurn('the proof recorder');
+  const browser = await launchBrowser();
+  const tempDirs = [];
+  let results;
+  try {
+    results = await Promise.all(runs.map((r) => runRecording({
       ...r,
+      browser,
+      tempDirs,
       outDir,
       seeds: opts.seeds,
       cursor: opts.cursor,
       captions: opts.captions,
       keepWebm: opts.keepWebm,
+      fast: opts.fast,
       allowErrors: opts.allowErrors,
-    });
-    results.push(res);
+    })));
+  } finally {
+    await browser.close();
+    for (const dir of tempDirs) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+  for (const res of results) {
     const dur = res.durationSec != null ? ` (${res.durationSec}s)` : '';
     console.log(`Recorded ${res.relativeFile}${dur} — ${res.viewport}, ${res.sizeKB} KB, ${res.assertions.length} assertions passed.`);
   }

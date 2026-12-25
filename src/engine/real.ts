@@ -12,6 +12,14 @@ export interface Ball {
 /** Thrown when a ball can't decide something (a divisor that might be 0, a log of a ball reaching ≤ 0). Callers fall back to doubles. */
 export class Undecided extends Error {}
 
+let activeTick: (() => void) | undefined;
+/** Installs a budget check callback for long fixed-point loops (arcInv, exp, ln, trig). Returns the previous hook. */
+export function setRealTick(fn: (() => void) | undefined): (() => void) | undefined {
+  const prev = activeTick;
+  activeTick = fn;
+  return prev;
+}
+
 const ZERO: Ball = { m: 0n, e: 0, r: 0n };
 export const ONE: Ball = { m: 1n, e: 0, r: 0n };
 
@@ -180,6 +188,7 @@ function arcInv(n: bigint, w: number, alternate: boolean): bigint {
   let sum = 0n;
   let neg = false;
   for (let k = 1n; power !== 0n; k += 2n) {
+    activeTick?.();
     const t = power / k;
     sum += neg ? -t : t;
     if (alternate) neg = !neg;
@@ -247,6 +256,7 @@ export function exp(x: Ball, p: number): Ball {
   const one = 1n << W;
   let sum = one, term = one, n = 0;
   for (let i = 1n; ; i++) {
+    activeTick?.();
     term = ((term * t) >> W) / i;
     if (term === 0n) break;
     sum += term;
@@ -281,6 +291,7 @@ export function ln(x: Ball, p: number): Ball {
   const Z2 = (az * az) >> W;
   let term = az, sum = az, n = 1;
   for (let k = 3n; ; k += 2n) {
+    activeTick?.();
     term = (term * Z2) >> W;
     if (term === 0n) break;
     sum += term / k;
@@ -300,7 +311,7 @@ export function ln(x: Ball, p: number): Ball {
 /** sin and cos of the midpoint at w bits, each within err units. */
 function sinCosFixed(m: bigint, e: number, w: number): { s: bigint; c: bigint; err: bigint } {
   const kb = Math.max(0, bitLength(m) + e + 1) + 4;
-  if (kb > 40000) throw new Undecided('trig argument too large');
+  if (kb > 8192) throw new Undecided('trig argument too large');
   const Wx = w + kb;
   const HP = piFixed(Wx) >> 1n;
   const X = toFixed(m, e, Wx);
@@ -311,6 +322,7 @@ function sinCosFixed(m: bigint, e: number, w: number): { s: bigint; c: bigint; e
   const T2 = (T * T) >> W;
   let s = T, term = T, n = 0;
   for (let i = 2n; ; i += 2n) {
+    activeTick?.();
     term = -((term * T2) >> W) / (i * (i + 1n));
     if (term === 0n) break;
     s += term;
@@ -319,6 +331,7 @@ function sinCosFixed(m: bigint, e: number, w: number): { s: bigint; c: bigint; e
   let c = one;
   term = one;
   for (let i = 1n; ; i += 2n) {
+    activeTick?.();
     term = -((term * T2) >> W) / (i * (i + 1n));
     if (term === 0n) break;
     c += term;
@@ -360,6 +373,7 @@ export function atan(x: Ball, p: number): Ball {
   const X2 = (X * X) >> W;
   let term = X, sum = X, n = 0;
   for (let k = 3n; ; k += 2n) {
+    activeTick?.();
     term = -((term * X2) >> W);
     if (term === 0n) break;
     sum += term / k;
@@ -381,22 +395,36 @@ function hull(a: Ball, b: Ball, p: number): Ball {
   return norm(m, e, hi - m, p);
 }
 
-function erfSeries(x: Ball, square: Ball, p: number, tick: () => void): Ball {
+function erfSeries(x: Ball, p: number, tick: () => void): Ball {
   const q = p + 24;
-  const limit = top(x) - p - 12;
-  let term = x, sum = x;
+  // x is exact (r === 0n, m > 0n). Fixed-point arithmetic at w bits keeps one BigInt mul + two small-int divides per term.
+  const w = q + Math.max(0, -top(x)) + 24;
+  const W = BigInt(w);
+  const X = shiftFloor(x.m, x.e + w);
+  const X2 = shiftFloor(x.m * x.m, 2 * x.e + w);
+  const X2Hi = X2 + 1n;
+  const stopTol = 1n << 16n;
+  let term = X;
+  let termErr = 1n;
+  let sum = X;
+  let sumErr = 1n;
   for (let k = 1; k <= 20000; k++) {
     tick();
-    const index = fromInt(BigInt(k), q);
-    term = div(mul(term, neg(square), q), index, q);
-    const delta = div(term, fromInt(BigInt(2 * k + 1), q), q);
-    // The omitted alternating terms decrease after k >= x². The first omitted term bounds the remainder.
-    if (top(delta) <= limit && (sign(sub(index, square, q)) ?? -1) >= 0) {
-      const magnitude = abs(delta.m) + delta.r;
-      const bounded = add(sum, { m: 0n, r: magnitude, e: delta.e }, q);
+    const K = BigInt(k);
+    const prevAbs = abs(term);
+    term = -((term * X2) >> W) / K;
+    termErr = (((termErr * X2Hi + prevAbs) >> W) + 1n) / K + 2n;
+    const denom = BigInt(2 * k + 1);
+    const delta = term / denom;
+    const deltaErr = termErr / denom + 2n;
+    const mag = abs(delta) + deltaErr;
+    // The omitted alternating terms decrease after k > x². The first omitted term strictly bounds the remainder.
+    if (mag <= stopTol && (K << W) >= X2Hi) {
+      const bounded = norm(sum, -w, sumErr + mag, q);
       return div({ ...bounded, e: bounded.e + 1 }, sqrt(pi(q), q), p);
     }
-    sum = add(sum, delta, q);
+    sum += delta;
+    sumErr += deltaErr;
   }
   throw new Undecided('error function series did not converge');
 }
@@ -433,7 +461,7 @@ function errorPoint(x: Ball, complement: boolean, p: number, tick: () => void): 
   if (squareEstimate <= Math.max(32, p / 8)) {
     // Allow for the growth of the series terms and the cancellation in 1 − erf(x).
     const q = p + Math.ceil(3 * squareEstimate) + 48;
-    const result = erfSeries(mag, mul(mag, mag, q + 24), q, tick);
+    const result = erfSeries(mag, q, tick);
     const signed = negative ? neg(result) : result;
     return complement ? sub(ONE, signed, p) : norm(signed.m, signed.e, signed.r, p);
   }
@@ -449,10 +477,19 @@ function errorPoint(x: Ball, complement: boolean, p: number, tick: () => void): 
 
 function errorFunction(x: Ball, complement: boolean, p: number, tick: () => void): Ball {
   if (x.r === 0n) return errorPoint(x, complement, p, tick);
-  // erf is increasing and erfc is decreasing, so the endpoint values bound the whole input ball.
-  const lo = errorPoint({ ...x, m: x.m - x.r, r: 0n }, complement, p + 8, tick);
-  const hi = errorPoint({ ...x, m: x.m + x.r, r: 0n }, complement, p + 8, tick);
-  return complement ? hull(hi, lo, p) : hull(lo, hi, p);
+  const mid = errorPoint({ m: x.m, e: x.e, r: 0n }, complement, p + 8, tick);
+  // |erf'(t)| = |erfc'(t)| = (2/√π)·e^(−t²) < 2·e^(−t_min²), where t_min = max(0, |m| − r)·2^e.
+  // Combine via add() rather than shifting into mid.e directly: a huge midpoint can have mid.e ≈ −10^11 while x.r is O(1).
+  const minMag = abs(x.m) > x.r ? abs(x.m) - x.r : 0n;
+  let err: Ball;
+  if (approx(minMag, x.e) <= 3) {
+    err = norm(0n, x.e + 1, x.r, p);
+  } else {
+    const loBall: Ball = { m: minMag, e: x.e, r: 0n };
+    const bound = mul(exp(neg(mul(loBall, loBall, 64)), 64), norm(x.r, x.e + 1, 0n, 64), 64);
+    err = norm(0n, bound.e, bound.m + bound.r, p);
+  }
+  return add(mid, err, p);
 }
 
 export const erf = (x: Ball, p: number, tick: () => void): Ball => errorFunction(x, false, p, tick);

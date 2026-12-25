@@ -30,7 +30,11 @@ const abs = (x: bigint): bigint => (x < 0n ? -x : x);
 export function gcd(a: bigint, b: bigint): bigint {
   a = abs(a);
   b = abs(b);
-  while (b) [a, b] = [b, a % b];
+  while (b !== 0n) {
+    const t = a % b;
+    a = b;
+    b = t;
+  }
   return a;
 }
 
@@ -164,20 +168,39 @@ export function neg(x: Num): Num {
   return { ...x, n: -x.n };
 }
 
+function reducedRat(n: bigint, d: bigint): Rat {
+  if (n === 0n) return ZERO;
+  if (d < 0n) {
+    n = -n;
+    d = -d;
+  }
+  checkSize(n, d);
+  return { k: 'q', n, d };
+}
+
 function addRat(a: Rat | PiRat, b: Rat | PiRat): Rat {
   if (a.d === b.d) return rat(a.n + b.n, a.d);
-  if (productFits(a.n, b.d) && productFits(b.n, a.d) && productFits(a.d, b.d)) return rat(a.n * b.d + b.n * a.d, a.d * b.d);
+  if (a.d === 1n) return reducedRat(multiplyInt(a.n, b.d) + b.n, b.d);
+  if (b.d === 1n) return reducedRat(a.n + multiplyInt(b.n, a.d), a.d);
+  // Knuth/Henrici: a and b are already reduced, so only factors of gcd(a.d, b.d) can cancel in the sum.
   const g = gcd(a.d, b.d);
+  if (g === 1n) return reducedRat(multiplyInt(a.n, b.d) + multiplyInt(b.n, a.d), multiplyInt(a.d, b.d));
   const ad = a.d / g, bd = b.d / g;
   const n = multiplyInt(a.n, bd) + multiplyInt(b.n, ad);
+  if (n === 0n) return ZERO;
   const common = gcd(n, g);
-  return rat(n / common, multiplyInt(ad, b.d / common));
+  return reducedRat(n / common, multiplyInt(ad, b.d / common));
 }
 
 function mulRat(a: bigint, b: bigint, c: bigint, d: bigint): Rat {
-  if (productFits(a, c) && productFits(b, d)) return rat(a * c, b * d);
+  if (a === 0n || c === 0n) return ZERO;
+  if (d < 0n) {
+    c = -c;
+    d = -d;
+  }
+  if (b === 1n && d === 1n) return reducedRat(multiplyInt(a, c), 1n);
   const g = gcd(a, d), h = gcd(c, b);
-  return rat(multiplyInt(a / g, c / h), multiplyInt(b / h, d / g));
+  return reducedRat(multiplyInt(a / g, c / h), multiplyInt(b / h, d / g));
 }
 
 const withPi = (q: Rat): Num => q.n === 0n ? q : { ...q, k: 'pi' };
@@ -289,19 +312,22 @@ export function ln(x: Num, p: number): Num {
   return real(R.ln(toBall(x, p + 8), p));
 }
 
+function log2Big(n: bigint): number {
+  const bits = bitLength(n);
+  if (bits <= 53) return Math.log2(Number(n));
+  const shift = bits - 53;
+  return shift + Math.log2(Number(n >> BigInt(shift)));
+}
+
 export function exactLog(b: Rat, x: Rat): bigint | null {
   if (b.n <= 0n || x.n <= 0n || (b.n === b.d)) return null;
   if (x.n === x.d) return 0n;
-  const guess = Math.round(Math.log(Number(x.n) / Number(x.d)) / Math.log(Number(b.n) / Number(b.d)));
-  if (!Number.isFinite(guess) || guess === 0 || Math.abs(guess) > 4096) {
-    const lx = bitLength(x.n) - bitLength(x.d), lb = bitLength(b.n) - bitLength(b.d);
-    if (lb === 0) return null;
-    const g2 = Math.round(lx / lb);
-    if (g2 === 0 || Math.abs(g2) > 70000) return null;
-    for (const k of [g2 - 1, g2, g2 + 1]) if (k !== 0 && matchesPow(b, x, k)) return BigInt(k);
-    return null;
-  }
-  return matchesPow(b, x, guess) ? BigInt(guess) : null;
+  const lb = log2Big(b.n) - log2Big(b.d);
+  if (lb === 0) return null;
+  const guess = Math.round((log2Big(x.n) - log2Big(x.d)) / lb);
+  if (!Number.isFinite(guess) || guess === 0 || Math.abs(guess) > 70000) return null;
+  for (const k of [guess, guess - 1, guess + 1]) if (k !== 0 && matchesPow(b, x, k)) return BigInt(k);
+  return null;
 }
 
 function matchesPow(b: Rat, x: Rat, k: number): boolean {
@@ -466,14 +492,20 @@ export function toSig(x: Num, sig: number): Decimal {
   return { neg, digits: M.digits, exp: M.exp + k };
 }
 
-/** x rounded half away from zero to `places` decimal places, as a scaled integer (value = q / 10^places). */
-function toPlaces(x: Num, places: number): bigint {
+/** x rounded half away from zero to `places` decimal places, as a scaled integer (value = q / 10^places), or null when not proven. */
+function toPlaces(x: Num, places: number): bigint | null {
   if (x.k === 'q') return roundInt(x.n * pow10(places), x.d);
-  const b = toBall(x, decimalPrecision + Math.ceil(places * 3.33));
+  let p = decimalPrecision + Math.ceil(places * 3.33);
+  if (x.k === 'pi') {
+    const bits = Math.max(0, bitLength(abs(x.n)) - bitLength(x.d) + 3);
+    if (bits > EXPAND_BITS) return null;
+    p = Math.max(p, bits + Math.ceil(places * 3.33) + 32);
+  }
+  const b = toBall(x, p);
   if (topBit(b) < -EXPAND_BITS) return 0n;
   const [lo, hi, d] = ends(b);
   const L = roundInt(lo * pow10(places), d), H = roundInt(hi * pow10(places), d);
-  return L === H ? L : roundInt(b.m * pow10(places) * (b.e >= 0 ? 1n << BigInt(b.e) : 1n), b.e >= 0 ? 1n : 1n << BigInt(-b.e));
+  return L === H ? L : null;
 }
 
 function terminating(x: Rat): Decimal | null {
@@ -547,6 +579,7 @@ function positional(dec: Decimal): string {
 export function placesString(x: Num, places: number): string {
   if (x.k === 'r' && topBit(x.b) > EXPAND_BITS) return autoString(x);
   const q = toPlaces(x, places);
+  if (q === null) return autoString(x);
   const s = abs(q).toString().padStart(places + 1, '0');
   const body = places === 0 ? s : `${s.slice(0, s.length - places)}.${s.slice(s.length - places)}`;
   return (q < 0n ? '-' : '') + body;

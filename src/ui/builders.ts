@@ -4,7 +4,6 @@ import { evaluateDocument, parseLine, type RowInput } from '../engine/document';
 import { errorText } from '../engine/errors';
 import type { Settings } from '../engine/evaluator';
 import { plainValue, type DisplayOpts } from '../engine/format';
-import { tokenize } from '../engine/lexer';
 import { CLOSERS, OPENERS, pieces } from './brackets';
 import { isDist } from '../engine/values';
 import { isEmptyLine } from './document';
@@ -62,6 +61,8 @@ export const BUILDER_FLUIDS = ['R-410A', 'R-454B', 'R-32', 'R-22', 'R-134a', 'R-
 const fluidArg = (f: string): string => `"${(f || 'R-410A').replace(/^R-?/i, 'R')}"`;
 
 const PLAIN_NUMBER = /^[-+−]?(?:\d+\.?\d*|\.\d+)(?:[eᴇ][-+−⁻–]?\d+)?$/i;
+// Matches a single number grouped with thin/NBSP spaces, matching lexer.ts's digit-grouping rules without calling tokenize().
+const GROUPED_NUMBER = /^[-+−]?[\u00a0\u2009\u202f]*(?:(?:\d{1,3}(?:[\u00a0\u2009\u202f]\d{3})+|\d+)(?:\.(?:\d{3}(?:[\u00a0\u2009\u202f]\d{3})*(?:[\u00a0\u2009\u202f]\d{1,2})?|\d*))?|\.(?:\d{3}(?:[\u00a0\u2009\u202f]\d{3})*(?:[\u00a0\u2009\u202f]\d{1,2})?|\d+))(?:[eEᴇ][-+−⁻–]?\d+)?[\u00a0\u2009\u202f]*$/;
 
 /**
  * Parses a free-form list separated by commas, semicolons or newlines. Spaces separate items only in a run of plain
@@ -72,17 +73,10 @@ export function parseListItems(raw: string): string[] {
     .map(([from, to]) => raw.slice(from, to).trim())
     .filter(Boolean)
     .flatMap((chunk) => {
-      // The lexer distinguishes a printed number such as 1 234 from two space-separated items.
+      // A printed number such as 1 234 stays one item instead of splitting at its thin space.
       if (/[\u00a0\u2009\u202f]/.test(chunk)) {
         const groups = chunk.split(/[^\S\u00a0\u2009\u202f]+/);
-        const oneNumber = groups.every((word) => {
-          if (PLAIN_NUMBER.test(word)) return true;
-          if (!PLAIN_NUMBER.test(word.replace(/[\u00a0\u2009\u202f]/g, ''))) return false;
-          try {
-            const tokens = tokenize(word.replace(/^[-+−]/, ''));
-            return tokens.length === 2 && tokens[0].type === 'num';
-          } catch { return false; }
-        });
+        const oneNumber = groups.every((word) => PLAIN_NUMBER.test(word) || GROUPED_NUMBER.test(word));
         if (oneNumber) return groups;
       }
       const words = chunk.split(/\s+/);
@@ -475,13 +469,13 @@ export function evaluateBuilderPreview(
 }
 
 /** Quick stats summary for the Data List Builder (`n = 7 · x̄ = 19.6 · s = 5.65`). */
-export function dataListSummary(
+export function dataListPreview(
   raw: string,
   rows: readonly RowInput[],
   settings: Settings,
   display: DisplayOpts,
   activeId?: string | null,
-): string | null {
+): { text: string; isError: boolean } | null {
   const items = parseListItems(raw);
   if (!items.length) return null;
   const listExpr = `{${items.join(', ')}}`;
@@ -495,13 +489,25 @@ export function dataListSummary(
     { id: '__dl_s__', kind: 'expr', text: items.length > 1 ? `sds(${name})` : '0' },
   ]);
   const res = evaluateDocument(probe, settings);
+  const l = res[at];
+  if (l?.error) return { text: l.error, isError: true };
   const m = res[at + 1];
   const s = res[at + 2];
-  if (m?.error || m?.value === undefined || isDist(m.value)) return `${items.length} item${items.length === 1 ? '' : 's'}`;
+  if (m?.error || m?.value === undefined || isDist(m.value)) return { text: `${items.length} item${items.length === 1 ? '' : 's'}`, isError: false };
   const meanTxt = plainValue(m.value, display);
-  if (items.length === 1 || s?.error || s?.value === undefined || isDist(s.value)) return `n = 1 · x̄ = ${meanTxt}`;
+  if (items.length === 1 || s?.error || s?.value === undefined || isDist(s.value)) return { text: `n = 1 · x̄ = ${meanTxt}`, isError: false };
   const sdTxt = plainValue(s.value, display);
-  return `n = ${items.length} · x̄ = ${meanTxt} · s = ${sdTxt}`;
+  return { text: `n = ${items.length} · x̄ = ${meanTxt} · s = ${sdTxt}`, isError: false };
+}
+
+export function dataListSummary(
+  raw: string,
+  rows: readonly RowInput[],
+  settings: Settings,
+  display: DisplayOpts,
+  activeId?: string | null,
+): string | null {
+  return dataListPreview(raw, rows, settings, display, activeId)?.text ?? null;
 }
 
 export { definedNames, freeName, nameProblem };

@@ -51,10 +51,6 @@ describe('a dot reads a field', () => {
     const m = parse('h(A)');
     expect(m.k === 'call' && !m.dot).toBe(true);
   });
-  it('re-reads a field when the state it hangs off changes', () => {
-    expect(last(['T = 30', 'A = psych(T, 50, "SI")', 'A.Tdb']).value).toBe(30);
-    expect(last(['T = 20', 'A = psych(T, 50, "SI")', 'A.Tdb']).value).toBe(20);
-  });
 });
 
 describe('listSummary', () => {

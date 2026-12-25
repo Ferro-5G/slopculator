@@ -156,41 +156,197 @@ export function cascadeWires(rects: ReadonlyMap<string, Rect>, wires: readonly W
   }
 }
 
-/** Whether a route runs into one already placed: crosses it, or lies along it (other than sharing a port). */
-function conflicts(pts: readonly Point[], placed: Iterable<readonly Point[]>): boolean {
-  const flat = (p: readonly Point[]) => p.slice(1).map((q, i) => [p[i], q] as const).filter(([u, v]) => u.y === v.y);
-  for (const o of placed) {
-    if (routesCross(pts, o) || routesCross(o, pts)) return true;
-    // Runs across at one height, overlapping: they would draw as one, unless they leave the same port together.
-    for (const [p0, p1] of flat(pts)) for (const [q0, q1] of flat(o)) {
-      if (Math.abs(p0.y - q0.y) >= 3) continue;
-      const shared = p0.x === q0.x && p0.y === q0.y;
-      if (!shared && Math.min(p0.x, p1.x) < Math.max(q0.x, q1.x) - 1 && Math.min(q0.x, q1.x) < Math.max(p0.x, p1.x) - 1) return true;
-    }
-  }
-  return false;
-}
-
 type Lanes = { x: number; y0: number; y1: number }[];
-type Others = readonly (readonly [string, Rect])[];
 /** Where a wire can go when no straight lane is open: the open canvas on the right, left of stepped blocks, or the margin. */
 type Page = 'R' | 'M' | 'L';
 
+interface VSeg { x: number; y0: number; y1: number; end0x: number; end0y: number; end1x: number; end1y: number }
+interface HSeg { y: number; x0: number; x1: number; p0x: number; p0y: number; end0x: number; end0y: number; end1x: number; end1y: number }
+
+const BUCKET_H = 128;
+
+interface SpatialIndex {
+  clash: (x: number, y0: number, y1: number) => boolean;
+  conflicts: (pts: readonly Point[]) => boolean;
+  addLane: (l: { x: number; y0: number; y1: number }) => void;
+  addRoute: (pts: readonly Point[]) => void;
+  laneXs: Set<number>;
+  placedXs: Set<number>;
+}
+
+function createSpatialIndex(laneGap: number): SpatialIndex {
+  const laneBuckets = new Map<number, { x: number; y0: number; y1: number }[]>();
+  const vSegBuckets = new Map<number, VSeg[]>();
+  const hSegBuckets = new Map<number, HSeg[]>();
+  const laneXs = new Set<number>();
+  const placedXs = new Set<number>();
+
+  const addLane = (l: { x: number; y0: number; y1: number }) => {
+    laneXs.add(l.x + laneGap);
+    const b0 = Math.floor(l.y0 / BUCKET_H), b1 = Math.floor(l.y1 / BUCKET_H);
+    for (let b = b0; b <= b1; b++) {
+      let arr = laneBuckets.get(b);
+      if (!arr) { arr = []; laneBuckets.set(b, arr); }
+      arr.push(l);
+    }
+  };
+
+  const clash = (x: number, y0: number, y1: number): boolean => {
+    const b0 = Math.floor(y0 / BUCKET_H), b1 = Math.floor(y1 / BUCKET_H);
+    for (let b = b0; b <= b1; b++) {
+      const arr = laneBuckets.get(b);
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i++) {
+        const l = arr[i];
+        if (l.y0 < y1 && y0 < l.y1 && Math.abs(l.x - x) < laneGap) return true;
+      }
+    }
+    return false;
+  };
+
+  const addRoute = (pts: readonly Point[]) => {
+    if (pts.length < 2) return;
+    const end0 = pts[0], end1 = pts[pts.length - 1];
+    for (let i = 0; i < pts.length; i++) placedXs.add(pts[i].x);
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1], p1 = pts[i];
+      if (p0.x === p1.x) {
+        const y0 = Math.min(p0.y, p1.y), y1 = Math.max(p0.y, p1.y);
+        const seg: VSeg = { x: p0.x, y0, y1, end0x: end0.x, end0y: end0.y, end1x: end1.x, end1y: end1.y };
+        const b0 = Math.floor(y0 / BUCKET_H), b1 = Math.floor(y1 / BUCKET_H);
+        for (let b = b0; b <= b1; b++) {
+          let arr = vSegBuckets.get(b);
+          if (!arr) { arr = []; vSegBuckets.set(b, arr); }
+          arr.push(seg);
+        }
+      } else if (p0.y === p1.y) {
+        const x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x);
+        const seg: HSeg = { y: p0.y, x0, x1, p0x: p0.x, p0y: p0.y, end0x: end0.x, end0y: end0.y, end1x: end1.x, end1y: end1.y };
+        const b = Math.floor(p0.y / BUCKET_H);
+        let arr = hSegBuckets.get(b);
+        if (!arr) { arr = []; hSegBuckets.set(b, arr); }
+        arr.push(seg);
+      }
+    }
+  };
+
+  const conflicts = (pts: readonly Point[]): boolean => {
+    if (pts.length < 2) return false;
+    const end0 = pts[0], end1 = pts[pts.length - 1];
+    const sharedPts = (x: number, y: number) => (x === end0.x && y === end0.y) || (x === end1.x && y === end1.y);
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1], p1 = pts[i];
+      if (p0.x === p1.x) {
+        const x = p0.x, y0 = Math.min(p0.y, p1.y), y1 = Math.max(p0.y, p1.y);
+        const b0 = Math.floor(y0 / BUCKET_H), b1 = Math.floor(y1 / BUCKET_H);
+        for (let b = b0; b <= b1; b++) {
+          const arr = hSegBuckets.get(b);
+          if (!arr) continue;
+          for (let j = 0; j < arr.length; j++) {
+            const h = arr[j];
+            if (h.y > y0 && h.y < y1 && x > h.x0 && x < h.x1) {
+              const sharedO = (x === h.end0x && h.y === h.end0y) || (x === h.end1x && h.y === h.end1y);
+              if (!sharedO || !sharedPts(x, h.y)) return true;
+            }
+          }
+        }
+      } else if (p0.y === p1.y) {
+        const y = p0.y, x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x);
+        const vb = vSegBuckets.get(Math.floor(y / BUCKET_H));
+        if (vb) {
+          for (let j = 0; j < vb.length; j++) {
+            const v = vb[j];
+            if (y > v.y0 && y < v.y1 && v.x > x0 && v.x < x1) {
+              const sharedO = (v.x === v.end0x && y === v.end0y) || (v.x === v.end1x && y === v.end1y);
+              if (!sharedO || !sharedPts(v.x, y)) return true;
+            }
+          }
+        }
+        const hb0 = Math.floor((y - 3) / BUCKET_H), hb1 = Math.floor((y + 3) / BUCKET_H);
+        for (let b = hb0; b <= hb1; b++) {
+          const arr = hSegBuckets.get(b);
+          if (!arr) continue;
+          for (let j = 0; j < arr.length; j++) {
+            const h = arr[j];
+            if (Math.abs(y - h.y) >= 3) continue;
+            const shared = p0.x === h.p0x && p0.y === h.p0y;
+            if (!shared && x0 < h.x1 - 1 && h.x0 < x1 - 1) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  return { clash, conflicts, addLane, addRoute, laneXs, placedXs };
+}
+
+interface BlockIndex {
+  byY: readonly (readonly [string, Rect])[];
+  prefMaxY: Float64Array;
+  byEnd: readonly (readonly [string, Rect])[];
+}
+
+function buildBlockIndex(entries: readonly (readonly [string, Rect])[]): BlockIndex {
+  const byY = [...entries].sort((p, q) => p[1].y - q[1].y);
+  const prefMaxY = new Float64Array(byY.length);
+  let maxEnd = -Infinity;
+  for (let i = 0; i < byY.length; i++) {
+    const end = byY[i][1].y + byY[i][1].h;
+    if (end > maxEnd) maxEnd = end;
+    prefMaxY[i] = maxEnd;
+  }
+  const byEnd = [...entries].sort((p, q) => (p[1].y + p[1].h) - (q[1].y + q[1].h));
+  return { byY, prefMaxY, byEnd };
+}
+
+function queryBlocks(idx: BlockIndex, y0: number, y1: number, skipA: string, skipB: string): (readonly [string, Rect])[] {
+  const { byY, prefMaxY } = idx;
+  let lo = 0, hi = byY.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (byY[mid][1].y < y1) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: (readonly [string, Rect])[] = [];
+  for (let i = lo - 1; i >= 0; i--) {
+    if (prefMaxY[i] <= y0) break;
+    const e = byY[i];
+    if (e[1].y + e[1].h > y0 && e[0] !== skipA && e[0] !== skipB) out.push(e);
+  }
+  return out;
+}
+
+function fastGapTop(a: Rect, b: Rect, idx: BlockIndex, skipA: string, skipB: string): number {
+  const { byEnd } = idx;
+  let lo = 0, hi = byEnd.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (byEnd[mid][1].y + byEnd[mid][1].h <= b.y) lo = mid + 1;
+    else hi = mid;
+  }
+  let top = a.y + a.h;
+  for (let i = lo - 1; i >= 0; i--) {
+    const e = byEnd[i];
+    const end = e[1].y + e[1].h;
+    if (end <= top) break;
+    if (e[0] !== skipA && e[0] !== skipB) { top = end; break; }
+  }
+  return top;
+}
+
 function routeOnce(rects: ReadonlyMap<string, Rect>, wires: readonly Wire[], opts: CascadeWireOptions, shut: ReadonlySet<string>): { routes: Map<string, CascadeRoute>; ends: Set<string>; passedLeft: Set<string> } {
   const out = new Map<string, CascadeRoute>();
-  const lanes: Lanes = [];
+  const spatial = createSpatialIndex(opts.laneGap);
   const ends = new Set<string>(), passedLeft = new Set<string>();
-  const all = [...rects.entries()];
-  const obstacles = (opts.obstacles ?? []).map((r) => ['', r] as const);
+  const allEntries: (readonly [string, Rect])[] = [...rects.entries(), ...(opts.obstacles ?? []).map((r) => ['', r] as const)];
+  const blockIdx = buildBlockIndex(allEntries);
   const right = opts.width === undefined ? Infinity : opts.margin + opts.width;
   const live = wires.filter((w) => w.from !== w.to && rects.has(w.from) && rects.has(w.to));
-  const placed = () => [...out.values()].map((r) => r.points);
-  const clash = (x: number, y0: number, y1: number) => lanes.some((l) => l.y0 < y1 && y0 < l.y1 && Math.abs(l.x - x) < opts.laneGap);
   // Each block's place down the column, for which wires' spans nest and which interleave.
   const ranked = [...rects.entries()].sort((p, q) => p[1].y - q[1].y || p[1].x - q[1].x).map(([id]) => id);
   const rank = new Map(ranked.map((id, k) => [id, k]));
   const spanOf = (w: Wire) => { const i = rank.get(w.from)!, j = rank.get(w.to)!; return { lo: Math.min(i, j), hi: Math.max(i, j) }; };
-  const interleave = (p: { lo: number; hi: number }, q: { lo: number; hi: number }) => (p.lo < q.lo && q.lo < p.hi && p.hi < q.hi) || (q.lo < p.lo && p.lo < q.hi && q.hi < p.hi);
   const gapOf = (w: Wire) => {
     const a = rects.get(w.from)!, b = rects.get(w.to)!;
     return Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h);
@@ -198,7 +354,6 @@ function routeOnce(rects: ReadonlyMap<string, Rect>, wires: readonly Wire[], opt
   // The shortest drops first: wires between neighbours take the lanes they must have before longer ones pick theirs,
   // and the lanes nearest the blocks.
   const sorted = live.map((w, k) => ({ w, k })).sort((p, q) => gapOf(p.w) - gapOf(q.w) || p.k - q.k).map((e) => e.w);
-  const othersOf = (w: Wire): Others => [...all.filter(([id]) => id !== w.from && id !== w.to), ...obstacles];
   /** Wires with no straight lane, and the pages each can take. */
   const rest: { w: Wire; key: string; can: Set<Page> }[] = [];
   /** Straight wires that pass a block, and the page they pass it on. */
@@ -212,20 +367,26 @@ function routeOnce(rects: ReadonlyMap<string, Rect>, wires: readonly Wire[], opt
     const down = a.y <= b.y;
     const up = down ? a : b, low = down ? b : a;
     const y0 = up.y + up.h, y1 = low.y;
-    const others = othersOf(w);
     if (opts.outY?.(w) !== undefined || w.fromPort || opts.side?.has(w.from) || opts.side?.has(w.to) || y1 <= y0) { rest.push({ w, key, can: new Set(['L']) }); continue; }
     const lo = Math.max(up.x, low.x) + opts.inset;
     const hi = Math.min(up.x + up.w, low.x + low.w) - opts.inset;
-    const beside = others.filter(([, r]) => r.y < y1 && r.y + r.h > y0);
+    const beside = queryBlocks(blockIdx, y0, y1, w.from, w.to);
     const blocked = beside.map(([id, r]) => ({ x0: id && shut.has(id) ? -Infinity : r.x - opts.clear, x1: r.x + r.w + opts.clear }));
-    const ok = (x: number) => x >= lo && x <= hi && !blocked.some((k) => x > k.x0 && x < k.x1) && !clash(x, y0, y1)
-      && !conflicts([{ x, y: y0 }, { x, y: y1 }], placed());
-    const xs = [lo, ...blocked.map((k) => k.x1), ...lanes.map((l) => l.x + opts.laneGap)].sort((p, q) => p - q);
-    const x = xs.find(ok);
+    const ok = (x: number) => x >= lo && x <= hi && !blocked.some((k) => x > k.x0 && x < k.x1) && !spatial.clash(x, y0, y1)
+      && !spatial.conflicts([{ x, y: y0 }, { x, y: y1 }]);
+    const xs: number[] = [lo];
+    for (let i = 0; i < blocked.length; i++) if (blocked[i].x1 >= lo && blocked[i].x1 <= hi) xs.push(blocked[i].x1);
+    for (const lx of spatial.laneXs) if (lx >= lo && lx <= hi) xs.push(lx);
+    xs.sort((p, q) => p - q);
+    let x: number | undefined;
+    for (let i = 0; i < xs.length; i++) {
+      if (i > 0 && xs[i] === xs[i - 1]) continue;
+      if (ok(xs[i])) { x = xs[i]; break; }
+    }
     if (x === undefined) {
       const can = new Set<Page>(['L']);
-      if (down && rightBase(a, b, others, opts) <= right) can.add('R');
-      if (down && innerRange(a, b, others, opts)) can.add('M');
+      if (down && rightBaseFast(a, b, blockIdx, w.from, w.to, opts) <= right) can.add('R');
+      if (down && innerRangeFast(a, b, blockIdx, w.from, w.to, opts)) can.add('M');
       rest.push({ w, key, can });
       continue;
     }
@@ -235,59 +396,106 @@ function routeOnce(rects: ReadonlyMap<string, Rect>, wires: readonly Wire[], opt
       if (lx < r.x) { left = true; if (id) passedLeft.add(id); } else onRight = true;
     }
     if (left || onRight) passers.push({ span: spanOf(w), page: left ? 'M' : 'R' });
-    lanes.push({ x: lx, y0, y1 });
+    spatial.addLane({ x: lx, y0, y1 });
     const top = { x: lx, y: y0 }, foot = { x: lx, y: y1 };
-    out.set(key, { kind: 'open', points: down ? [top, foot] : [foot, top] });
+    const pts = down ? [top, foot] : [foot, top];
+    spatial.addRoute(pts);
+    out.set(key, { kind: 'open', points: pts });
   }
 
   // 2. Each of the rest takes a page. Two wires on one page whose spans interleave cross, and a wire left of the
   // stepped blocks crosses a margin wire into a block it passes; the pages are chosen for the fewest such meetings,
   // then the right before the open canvas on the left, and the margin last (every choice tried when few wires need
   // one, else one at a time).
-  const spans = rest.map((r) => spanOf(r.w));
-  const ends0 = rest.map((r) => [rank.get(r.w.from)!, rank.get(r.w.to)!]);
-  const passes = (span: { lo: number; hi: number }, k: number) => span.lo < k && k < span.hi;
-  const PAGE_COST: Record<Page, number> = { R: 0, M: 1, L: 3 };
-  const cost = (pick: readonly Page[]) => {
-    let c = 0;
-    for (let i = 0; i < rest.length; i++) {
-      if (!rest[i].can.has(pick[i])) return Infinity;
-      c += PAGE_COST[pick[i]];
-      for (const p of passers) {
-        if (p.page === pick[i] && interleave(spans[i], p.span)) c += 100;
-        if (p.page === 'M' && pick[i] === 'L' && ends0[i].some((k) => passes(p.span, k))) c += 100;
-      }
-      for (let j = 0; j < i; j++) {
-        if (pick[i] === pick[j] && interleave(spans[i], spans[j])) c += 100;
-        if (pick[i] === 'M' && pick[j] === 'L' && ends0[j].some((k) => passes(spans[i], k))) c += 100;
-        if (pick[j] === 'M' && pick[i] === 'L' && ends0[i].some((k) => passes(spans[j], k))) c += 100;
-      }
-    }
-    return c;
-  };
+  const R = rest.length;
   const pages: Page[] = ['R', 'M', 'L'];
-  let best: Page[] = rest.map((r) => pages.find((p) => r.can.has(p))!);
-  if (rest.length <= 9) {
-    let bestCost = cost(best);
-    const pick: Page[] = rest.map(() => 'R');
+  const PAGE_ID: Record<Page, number> = { R: 0, M: 1, L: 2 };
+  const PAGE_COST_ARR = [0, 1, 3];
+  const sLo = new Int32Array(R), sHi = new Int32Array(R);
+  const e0 = new Int32Array(R), e1 = new Int32Array(R);
+  const canMask = new Uint8Array(R);
+  for (let i = 0; i < R; i++) {
+    const sp = spanOf(rest[i].w);
+    sLo[i] = sp.lo; sHi[i] = sp.hi;
+    e0[i] = rank.get(rest[i].w.from)!;
+    e1[i] = rank.get(rest[i].w.to)!;
+    let mask = 0;
+    if (rest[i].can.has('R')) mask |= 1;
+    if (rest[i].can.has('M')) mask |= 2;
+    if (rest[i].can.has('L')) mask |= 4;
+    canMask[i] = mask;
+  }
+  const P = passers.length;
+  const pLo = new Int32Array(P), pHi = new Int32Array(P), pPage = new Uint8Array(P);
+  for (let i = 0; i < P; i++) {
+    pLo[i] = passers[i].span.lo;
+    pHi[i] = passers[i].span.hi;
+    pPage[i] = PAGE_ID[passers[i].page];
+  }
+  let bestIds = new Uint8Array(R);
+  for (let i = 0; i < R; i++) bestIds[i] = (canMask[i] & 1) ? 0 : (canMask[i] & 2) ? 1 : 2;
+
+  if (R <= 9) {
+    const cost = (pick: Uint8Array) => {
+      let c = 0;
+      for (let i = 0; i < R; i++) {
+        const pi = pick[i];
+        c += PAGE_COST_ARR[pi];
+        const ilo = sLo[i], ihi = sHi[i], ie0 = e0[i], ie1 = e1[i];
+        for (let k = 0; k < P; k++) {
+          const pp = pPage[k], plo = pLo[k], phi = pHi[k];
+          if (pp === pi && ((ilo < plo && plo < ihi && ihi < phi) || (plo < ilo && ilo < phi && phi < ihi))) c += 100;
+          if (pp === 1 && pi === 2 && ((plo < ie0 && ie0 < phi) || (plo < ie1 && ie1 < phi))) c += 100;
+        }
+        for (let j = 0; j < i; j++) {
+          const pj = pick[j], jlo = sLo[j], jhi = sHi[j];
+          if (pi === pj && ((ilo < jlo && jlo < ihi && ihi < jhi) || (jlo < ilo && ilo < jhi && jhi < ihi))) c += 100;
+          if (pi === 1 && pj === 2 && ((ilo < e0[j] && e0[j] < ihi) || (ilo < e1[j] && e1[j] < ihi))) c += 100;
+          if (pj === 1 && pi === 2 && ((jlo < ie0 && ie0 < jhi) || (jlo < ie1 && ie1 < jhi))) c += 100;
+        }
+      }
+      return c;
+    };
+    let bestCost = cost(bestIds);
+    const pick = new Uint8Array(R);
     const walk = (i: number) => {
-      if (i === rest.length) { const c = cost(pick); if (c < bestCost) { bestCost = c; best = [...pick]; } return; }
-      for (const p of pages) if (rest[i].can.has(p)) { pick[i] = p; walk(i + 1); }
+      if (i === R) { const c = cost(pick); if (c < bestCost) { bestCost = c; bestIds = new Uint8Array(pick); } return; }
+      const mask = canMask[i];
+      for (let p = 0; p < 3; p++) if (mask & (1 << p)) { pick[i] = p; walk(i + 1); }
     };
     walk(0);
   } else {
-    for (let i = 0; i < rest.length; i++) {
-      let pick = best, c = cost(best);
-      for (const p of pages) {
-        if (!rest[i].can.has(p)) continue;
-        const t = [...best]; t[i] = p;
-        const tc = cost(t);
-        if (tc < c) { c = tc; pick = t; }
+    // Incremental O(R + P) per wire x page: changing bestIds[i] only changes terms involving i.
+    const termCost = (i: number, pi: number): number => {
+      let c = PAGE_COST_ARR[pi];
+      const ilo = sLo[i], ihi = sHi[i], ie0 = e0[i], ie1 = e1[i];
+      for (let k = 0; k < P; k++) {
+        const pp = pPage[k], plo = pLo[k], phi = pHi[k];
+        if (pp === pi && ((ilo < plo && plo < ihi && ihi < phi) || (plo < ilo && ilo < phi && phi < ihi))) c += 100;
+        if (pp === 1 && pi === 2 && ((plo < ie0 && ie0 < phi) || (plo < ie1 && ie1 < phi))) c += 100;
       }
-      best = pick;
+      for (let j = 0; j < R; j++) {
+        if (j === i) continue;
+        const pj = bestIds[j], jlo = sLo[j], jhi = sHi[j];
+        if (pi === pj && ((ilo < jlo && jlo < ihi && ihi < jhi) || (jlo < ilo && ilo < jhi && jhi < ihi))) c += 100;
+        if (pi === 1 && pj === 2 && ((ilo < e0[j] && e0[j] < ihi) || (ilo < e1[j] && e1[j] < ihi))) c += 100;
+        if (pj === 1 && pi === 2 && ((jlo < ie0 && ie0 < jhi) || (jlo < ie1 && ie1 < jhi))) c += 100;
+      }
+      return c;
+    };
+    for (let i = 0; i < R; i++) {
+      const mask = canMask[i];
+      let bestP = bestIds[i];
+      let bestC = termCost(i, bestP);
+      for (let p = 0; p < 3; p++) {
+        if (!(mask & (1 << p)) || p === bestP) continue;
+        const tc = termCost(i, p);
+        if (tc < bestC) { bestC = tc; bestP = p; }
+      }
+      bestIds[i] = bestP;
     }
   }
-  const page = new Map(rest.map((r, i) => [r.key, best[i]]));
+  const page = new Map(rest.map((r, i) => [r.key, pages[bestIds[i]]]));
 
   // 3. The open canvas, shortest first: on the right (nearest the blocks first), then left of the stepped blocks
   // (nearest them first). A wire with no way there clear of the routes before it takes the way that crosses least.
@@ -296,14 +504,15 @@ function routeOnce(rects: ReadonlyMap<string, Rect>, wires: readonly Wire[], opt
   const done = new Set<string>();
   const left: typeof rest = [];
   const take = (r: (typeof rest)[number], got: 'R' | 'M'): boolean => {
-    const a = rects.get(r.w.from)!, b = rects.get(r.w.to)!, others = othersOf(r.w);
+    const a = rects.get(r.w.from)!, b = rects.get(r.w.to)!;
     const route = got === 'R'
-      ? rightRoute(a, b, others, opts, right, clash, placed(), true) ?? rightRoute(a, b, others, opts, right, clash, placed(), false)
-      : innerRoute(a, b, others, opts, clash, placed(), true) ?? innerRoute(a, b, others, opts, clash, placed(), false);
+      ? rightRoute(a, b, blockIdx, r.w.from, r.w.to, opts, right, spatial, true) ?? rightRoute(a, b, blockIdx, r.w.from, r.w.to, opts, right, spatial, false)
+      : innerRoute(a, b, blockIdx, r.w.from, r.w.to, opts, spatial, true) ?? innerRoute(a, b, blockIdx, r.w.from, r.w.to, opts, spatial, false);
     if (!route) return false;
     page.set(r.key, got);
-    for (const seg of route.lanes) lanes.push(seg);
-    if (got === 'M') for (const [id, o] of others) if (id && o.y < b.y && o.y + o.h > a.y + a.h) passedLeft.add(id);
+    for (const seg of route.lanes) spatial.addLane(seg);
+    spatial.addRoute(route.points);
+    if (got === 'M') for (const [id] of queryBlocks(blockIdx, a.y + a.h, b.y, r.w.from, r.w.to)) if (id) passedLeft.add(id);
     out.set(r.key, { kind: got === 'R' ? 'right' : 'open', points: route.points });
     done.add(r.key);
     return true;
@@ -334,23 +543,29 @@ function routeOnce(rects: ReadonlyMap<string, Rect>, wires: readonly Wire[], opt
 }
 
 /** The nearest a right lane from `a` down to `b` can be: just right of `a` and the widest block it passes. */
-function rightBase(a: Rect, b: Rect, others: Others, opts: CascadeWireOptions): number {
+function rightBaseFast(a: Rect, b: Rect, idx: BlockIndex, skipA: string, skipB: string, opts: CascadeWireOptions): number {
   const fy = sideY(a);
-  return Math.max(a.x + a.w, ...others.filter(([, r]) => r.y < b.y && r.y + r.h > fy).map(([, r]) => r.x + r.w)) + opts.clear;
-}
-
-/** The gap above `b`, where a route crosses over to come in from above: its top. */
-function gapTop(a: Rect, b: Rect, others: Others): number {
-  return Math.max(a.y + a.h, ...others.map(([, r]) => r.y + r.h).filter((y) => y <= b.y));
+  let maxR = a.x + a.w;
+  const passing = queryBlocks(idx, fy, b.y, skipA, skipB);
+  for (let i = 0; i < passing.length; i++) {
+    const r = passing[i][1];
+    if (r.x + r.w > maxR) maxR = r.x + r.w;
+  }
+  return maxR + opts.clear;
 }
 
 /** Where a lane out of `a`'s foot can run left of every block it passes on the way to `b`, or null for nowhere. */
-function innerRange(a: Rect, b: Rect, others: Others, opts: CascadeWireOptions): { lo: number; hi: number } | null {
+function innerRangeFast(a: Rect, b: Rect, idx: BlockIndex, skipA: string, skipB: string, opts: CascadeWireOptions): { lo: number; hi: number } | null {
   const y0 = a.y + a.h;
-  const passing = others.filter(([, r]) => r.y < b.y && r.y + r.h > y0).map(([, r]) => r);
+  const passing = queryBlocks(idx, y0, b.y, skipA, skipB);
+  if (!passing.length) return null;
   const lo = a.x + opts.inset;
-  const hi = Math.min(a.x + a.w - opts.inset, ...passing.map((r) => r.x - opts.clear));
-  return passing.length && hi >= lo ? { lo, hi } : null;
+  let hi = a.x + a.w - opts.inset;
+  for (let i = 0; i < passing.length; i++) {
+    const left = passing[i][1].x - opts.clear;
+    if (left < hi) hi = left;
+  }
+  return hi >= lo ? { lo, hi } : null;
 }
 
 /**
@@ -358,12 +573,12 @@ function innerRange(a: Rect, b: Rect, others: Others, opts: CascadeWireOptions):
  * points from where the lane starts, or null when every way runs into a lane (or, `strict`, a route) already placed.
  */
 function enterFromAbove(start: Point[], lx: number, b: Rect, top: number, opts: CascadeWireOptions,
-  clash: (x: number, y0: number, y1: number) => boolean, placed: readonly (readonly Point[])[], strict: boolean): { points: Point[]; lanes: Lanes } | null {
+  spatial: SpatialIndex, strict: boolean): { points: Point[]; lanes: Lanes } | null {
   const y0 = start[start.length - 1].y;
   if (lx >= b.x + opts.inset && lx <= b.x + b.w - opts.inset) {
-    if (clash(lx, y0, b.y)) return null;
+    if (spatial.clash(lx, y0, b.y)) return null;
     const pts = [...start, { x: lx, y: b.y }];
-    return !strict || !conflicts(pts, placed) ? { points: pts, lanes: [{ x: lx, y0, y1: b.y }] } : null;
+    return !strict || !spatial.conflicts(pts) ? { points: pts, lanes: [{ x: lx, y0, y1: b.y }] } : null;
   }
   // Across from the lane's side: the nearest point inside b first.
   const fromLeft = lx < b.x + opts.inset;
@@ -373,11 +588,11 @@ function enterFromAbove(start: Point[], lx: number, b: Rect, top: number, opts: 
     if (tx >= b.x + opts.inset && tx <= b.x + b.w - opts.inset) txs.push(Math.round(tx));
   }
   for (let jy = Math.round(b.y - Math.min(8, (b.y - top) / 2)); jy > top + 3; jy -= 5) {
-    if (clash(lx, y0, jy)) continue;
+    if (spatial.clash(lx, y0, jy)) continue;
     for (const tx of txs) {
-      if (clash(tx, jy, b.y)) continue;
+      if (spatial.clash(tx, jy, b.y)) continue;
       const pts = [...start, { x: lx, y: jy }, { x: tx, y: jy }, { x: tx, y: b.y }];
-      if (!strict || !conflicts(pts, placed)) return { points: pts, lanes: [{ x: lx, y0, y1: jy }, { x: tx, y0: jy, y1: b.y }] };
+      if (!strict || !spatial.conflicts(pts)) return { points: pts, lanes: [{ x: lx, y0, y1: jy }, { x: tx, y0: jy, y1: b.y }] };
     }
   }
   return null;
@@ -387,15 +602,22 @@ function enterFromAbove(start: Point[], lx: number, b: Rect, top: number, opts: 
  * A wire's way down the open canvas on the right, from `a` above to `b` below: out of `a`'s right end, down a lane
  * just right of the widest block it passes, inside the column (`right`), and into `b` from above.
  */
-function rightRoute(a: Rect, b: Rect, others: Others, opts: CascadeWireOptions, right: number,
-  clash: (x: number, y0: number, y1: number) => boolean, placed: readonly (readonly Point[])[], strict: boolean): { points: Point[]; lanes: Lanes } | null {
+function rightRoute(a: Rect, b: Rect, idx: BlockIndex, skipA: string, skipB: string, opts: CascadeWireOptions, right: number,
+  spatial: SpatialIndex, strict: boolean): { points: Point[]; lanes: Lanes } | null {
   const fy = Math.round(sideY(a));
-  const base = rightBase(a, b, others, opts);
-  const top = gapTop(a, b, others);
-  const xs = [...new Set([base, ...placed.flatMap((p) => p.map((q) => q.x + opts.laneGap))])].filter((x) => x >= base && x <= right).sort((p, q) => p - q);
-  for (const x of xs) {
-    const lx = Math.round(x);
-    const r = enterFromAbove([{ x: a.x + a.w, y: fy }, { x: lx, y: fy }], lx, b, top, opts, clash, placed, strict);
+  const base = rightBaseFast(a, b, idx, skipA, skipB, opts);
+  const top = fastGapTop(a, b, idx, skipA, skipB);
+  const xs: number[] = [];
+  if (base <= right) xs.push(base);
+  for (const px of spatial.placedXs) {
+    const cand = px + opts.laneGap;
+    if (cand >= base && cand <= right) xs.push(cand);
+  }
+  xs.sort((p, q) => p - q);
+  for (let i = 0; i < xs.length; i++) {
+    if (i > 0 && xs[i] === xs[i - 1]) continue;
+    const lx = Math.round(xs[i]);
+    const r = enterFromAbove([{ x: a.x + a.w, y: fy }, { x: lx, y: fy }], lx, b, top, opts, spatial, strict);
     if (r) return r;
   }
   return null;
@@ -405,16 +627,22 @@ function rightRoute(a: Rect, b: Rect, others: Others, opts: CascadeWireOptions, 
  * A wire's way down the open canvas left of the stepped blocks it passes: out of `a`'s foot, down a lane that keeps
  * `clear` of each, nearest them first, and into `b` from above.
  */
-function innerRoute(a: Rect, b: Rect, others: Others, opts: CascadeWireOptions,
-  clash: (x: number, y0: number, y1: number) => boolean, placed: readonly (readonly Point[])[], strict: boolean): { points: Point[]; lanes: Lanes } | null {
-  const range = innerRange(a, b, others, opts);
+function innerRoute(a: Rect, b: Rect, idx: BlockIndex, skipA: string, skipB: string, opts: CascadeWireOptions,
+  spatial: SpatialIndex, strict: boolean): { points: Point[]; lanes: Lanes } | null {
+  const range = innerRangeFast(a, b, idx, skipA, skipB, opts);
   if (!range) return null;
   const y0 = a.y + a.h;
-  const top = gapTop(a, b, others);
-  const xs = [...new Set([range.hi, ...placed.flatMap((p) => p.map((q) => q.x - opts.laneGap))])].filter((x) => x >= range.lo && x <= range.hi).sort((p, q) => q - p);
-  for (const x of xs) {
-    const lx = Math.round(x);
-    const r = enterFromAbove([{ x: lx, y: y0 }], lx, b, top, opts, clash, placed, strict);
+  const top = fastGapTop(a, b, idx, skipA, skipB);
+  const xs: number[] = [range.hi];
+  for (const px of spatial.placedXs) {
+    const cand = px - opts.laneGap;
+    if (cand >= range.lo && cand <= range.hi) xs.push(cand);
+  }
+  xs.sort((p, q) => q - p);
+  for (let i = 0; i < xs.length; i++) {
+    if (i > 0 && xs[i] === xs[i - 1]) continue;
+    const lx = Math.round(xs[i]);
+    const r = enterFromAbove([{ x: lx, y: y0 }], lx, b, top, opts, spatial, strict);
     if (r) return r;
   }
   return null;
@@ -449,12 +677,6 @@ export function cascadeLayout(blocks: readonly (CascadeBlock & { h: number })[],
 /** A tag to place on its wire: its size, and its wire's points from source to block. */
 export interface CascadeTag { key: string; points: readonly Point[]; w: number; h: number }
 
-const overlapArea = (a: Rect, b: Rect, pad = 0): number => {
-  const x = Math.min(a.x + a.w, b.x + b.w) + pad - Math.max(a.x, b.x);
-  const y = Math.min(a.y + a.h, b.y + b.h) + pad - Math.max(a.y, b.y);
-  return x > 0 && y > 0 ? x * y : 0;
-};
-
 /**
  * Where each tag's centre goes while a slider is held: on its own wire, in open canvas, as near the block it feeds as
  * it can be without covering a block, another tag or either end of its wire. Inside `bounds` (the screen's column): a
@@ -463,36 +685,106 @@ const overlapArea = (a: Rect, b: Rect, pad = 0): number => {
  */
 export function cascadeTagSpots(tags: readonly CascadeTag[], blocks: readonly Rect[], bounds: Rect, gap = 4): Map<string, Point> {
   const out = new Map<string, Point>();
-  const placed: Rect[] = [];
+  if (!tags.length) return out;
+  // Sort blocks by y with prefix max bottom so each sample only checks overlapping y-intervals.
+  const sortedBlocks = [...blocks].sort((a, b) => a.y - b.y);
+  const prefMaxY = new Float64Array(sortedBlocks.length);
+  let maxBottom = -Infinity;
+  for (let i = 0; i < sortedBlocks.length; i++) {
+    const end = sortedBlocks[i].y + sortedBlocks[i].h;
+    if (end > maxBottom) maxBottom = end;
+    prefMaxY[i] = maxBottom;
+  }
+  const TAG_BUCKET = 64;
+  const placedBuckets = new Map<number, Rect[]>();
+  let maxPlacedH = 0;
+
   for (const t of tags) {
     const pts = t.points;
     if (pts.length < 2) continue;
-    const ends = [pts[0], pts[pts.length - 1]];
-    let best: { at: Point; score: number } | null = null;
+    const end0 = pts[0], end1 = pts[pts.length - 1];
+    const halfW = t.w / 2, halfH = t.h / 2;
+    const minX = bounds.x + halfW, maxX = bounds.x + bounds.w - halfW;
+    const minY = bounds.y + halfH, maxY = bounds.y + bounds.h - halfH;
+    let bestX = 0, bestY = 0, bestScore = Infinity;
     // Walk back from the block's end, a few px at a time.
     let along = 0;
-    for (let i = pts.length - 1; i > 0; i--) {
+    walk: for (let i = pts.length - 1; i > 0; i--) {
       const p = pts[i - 1], q = pts[i];
       const len = Math.abs(q.x - p.x) + Math.abs(q.y - p.y);
+      const dx = p.x - q.x, dy = p.y - q.y;
       for (let s = 0; s <= len; s += 3) {
+        const alongPen = (along + s) * 0.2;
+        // Distance penalty is strictly non-decreasing and cover >= 0, so no later sample can beat bestScore.
+        if (alongPen >= bestScore) break walk;
         const f = len ? s / len : 0;
-        const cx = q.x + (p.x - q.x) * f, cy = q.y + (p.y - q.y) * f;
-        const x = Math.min(Math.max(cx, bounds.x + t.w / 2), bounds.x + bounds.w - t.w / 2);
-        const y = Math.min(Math.max(cy, bounds.y + t.h / 2), bounds.y + bounds.h - t.h / 2);
-        const box = { x: x - t.w / 2, y: y - t.h / 2, w: t.w, h: t.h };
+        const cx = q.x + dx * f, cy = q.y + dy * f;
+        const x = Math.min(Math.max(cx, minX), maxX);
+        const y = Math.min(Math.max(cy, minY), maxY);
+        const basePen = alongPen + Math.hypot(x - cx, y - cy) * 3;
+        if (basePen >= bestScore) continue;
         let cover = 0;
-        for (const r of blocks) cover += overlapArea(box, r);
-        for (const r of placed) cover += overlapArea(box, r, gap);
         // Neither end of its wire: a tag over a port hides where the wire meets its block.
-        for (const e of ends) if (Math.abs(e.x - x) < t.w / 2 + 4 && Math.abs(e.y - y) < t.h / 2 + 4) cover += t.w * 4;
-        const score = cover * 100 + Math.hypot(x - cx, y - cy) * 3 + (along + s) * 0.2;
-        if (!best || score < best.score) best = { at: { x: Math.round(x), y: Math.round(y) }, score };
+        if (Math.abs(end0.x - x) < halfW + 4 && Math.abs(end0.y - y) < halfH + 4) cover += t.w * 4;
+        if (Math.abs(end1.x - x) < halfW + 4 && Math.abs(end1.y - y) < halfH + 4) cover += t.w * 4;
+        if (basePen + cover * 100 >= bestScore) continue;
+
+        const bx0 = x - halfW, by0 = y - halfH, bx1 = bx0 + t.w, by1 = by0 + t.h;
+        // Binary search sortedBlocks for first r.y >= by1, then scan backwards while prefMaxY > by0.
+        let lo = 0, hi = sortedBlocks.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (sortedBlocks[mid].y < by1) lo = mid + 1;
+          else hi = mid;
+        }
+        let pruned = false;
+        for (let j = lo - 1; j >= 0; j--) {
+          if (prefMaxY[j] <= by0) break;
+          const r = sortedBlocks[j];
+          const oy = Math.min(by1, r.y + r.h) - Math.max(by0, r.y);
+          if (oy <= 0) continue;
+          const ox = Math.min(bx1, r.x + r.w) - Math.max(bx0, r.x);
+          if (ox > 0) {
+            cover += ox * oy;
+            if (basePen + cover * 100 >= bestScore) { pruned = true; break; }
+          }
+        }
+        if (pruned) continue;
+
+        if (maxPlacedH > 0) {
+          const pb0 = Math.floor((by0 - gap - maxPlacedH) / TAG_BUCKET);
+          const pb1 = Math.floor((by1 + gap) / TAG_BUCKET);
+          for (let b = pb0; b <= pb1; b++) {
+            const arr = placedBuckets.get(b);
+            if (!arr) continue;
+            for (let j = 0; j < arr.length; j++) {
+              const r = arr[j];
+              const oy = Math.min(by1, r.y + r.h) + gap - Math.max(by0, r.y);
+              if (oy <= 0) continue;
+              const ox = Math.min(bx1, r.x + r.w) + gap - Math.max(bx0, r.x);
+              if (ox > 0) {
+                cover += ox * oy;
+                if (basePen + cover * 100 >= bestScore) { pruned = true; break; }
+              }
+            }
+            if (pruned) break;
+          }
+          if (pruned) continue;
+        }
+
+        const score = basePen + cover * 100;
+        if (score < bestScore) { bestScore = score; bestX = Math.round(x); bestY = Math.round(y); }
       }
       along += len;
     }
-    if (!best) continue;
-    out.set(t.key, best.at);
-    placed.push({ x: best.at.x - t.w / 2, y: best.at.y - t.h / 2, w: t.w, h: t.h });
+    if (bestScore === Infinity) continue;
+    out.set(t.key, { x: bestX, y: bestY });
+    const placedRect: Rect = { x: bestX - halfW, y: bestY - halfH, w: t.w, h: t.h };
+    if (t.h > maxPlacedH) maxPlacedH = t.h;
+    const pb = Math.floor(placedRect.y / TAG_BUCKET);
+    let bucket = placedBuckets.get(pb);
+    if (!bucket) { bucket = []; placedBuckets.set(pb, bucket); }
+    bucket.push(placedRect);
   }
   return out;
 }

@@ -43,12 +43,32 @@ export function readLinkQueries(hash: string): { lines: string[]; malformed: num
   }
   const lines: string[] = [];
   let malformed = 0;
-  for (const [, value = ''] of query.matchAll(/(?:^|&)(?:q|%71)(?:=([^&]*)|(?=&|$))/g)) {
-    try {
-      lines.push(decodeURIComponent(value.replace(/\+/g, ' ')));
-    } catch {
-      malformed++;
+  let usable = 0;
+  let seen = 0;
+  const maxSeen = LINK_LINES_MAX * 4;
+  let start = 0;
+  while (start <= query.length) {
+    const amp = query.indexOf('&', start);
+    const end = amp < 0 ? query.length : amp;
+    const seg = query.slice(start, end);
+    let value: string | null = null;
+    if (seg === 'q' || seg === '%71') value = '';
+    else if (seg.startsWith('q=')) value = seg.slice(2);
+    else if (seg.startsWith('%71=')) value = seg.slice(4);
+    if (value !== null) {
+      // Stop decoding once the link already fills LINK_LINES_MAX usable lines (or hits a bounded cap of blank/bad params).
+      if (usable >= LINK_LINES_MAX || seen >= maxSeen) break;
+      seen++;
+      try {
+        const decoded = decodeURIComponent(value.includes('+') ? value.replace(/\+/g, ' ') : value);
+        lines.push(decoded);
+        if (decoded.trim() && decoded.length <= LINK_LINE_LENGTH_MAX) usable++;
+      } catch {
+        malformed++;
+      }
     }
+    if (amp < 0) break;
+    start = amp + 1;
   }
   return lines.length || malformed ? { lines, malformed, oversized: false } : null;
 }

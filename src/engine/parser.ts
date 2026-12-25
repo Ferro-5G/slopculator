@@ -1,6 +1,6 @@
 import { children } from './ast';
 import { CalcError, EMPTY_PARENS, ENDS_EARLY, MAX_EXPR_DEPTH, MAX_EXPR_LENGTH, TOO_BIG, unclosedText, unexpectedText, unmatchedText } from './errors';
-import { lexedText, PREFIX_FUNCS, tokenize, type Token } from './lexer';
+import { lexedText, PREFIX_FUNCS, tokenize, tokenizeText, type Token } from './lexer';
 import { Lru } from './memo';
 
 export type Node =
@@ -732,11 +732,12 @@ export interface Spanned {
  * line's steps). Tracking places costs time, so parse() doesn't, and this isn't memoized. Throws as parse() does.
  */
 export function parseSpanned(src: string): Spanned {
+  const text = lexedText(src);
   const spans = new Map<Node, [number, number]>();
-  const tree = new Parser(tokenize(src), spans).parseAll();
+  const tree = new Parser(tokenizeText(text), spans).parseAll();
   return {
     tree,
-    text: lexedText(src),
+    text,
     spanOf: (n) => {
       const s = spans.get(n);
       return s && s[1] > s[0] ? s : undefined;
@@ -756,7 +757,7 @@ const mixed = new WeakSet<Node>();
 export type Mixed = Extract<Node, { k: 'bin' }> & { a: Extract<Node, { k: 'num' }>; b: Extract<Node, { k: 'bin' }> };
 export const isMixed = (n: Node): n is Mixed => mixed.has(n);
 
-const parsed = new Lru<string, Node | CalcError>(2000);
+const parsed = new Lru<string, Node | CalcError>(4000);
 
 /**
  * Syntax tree for a line. Trees are never mutated after parsing, so the same text shares one tree (and one

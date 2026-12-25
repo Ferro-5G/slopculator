@@ -4,6 +4,17 @@ Notable changes, newest first. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Added
+
+- Web graph curve name tags and `window.slopculator.graph.names()` are back.
+- Saving the web graph as SVG (`Save the graph as SVG`) is back next to Copy PNG and Download PNG, including in the phone menu and Find.
+
+### Fixed
+
+- Engine math & parsing: `quot` and `rem` on decimal divisors; case-sensitive SI unit prefixes (`mJ`, `mPa`, `mWh`, `Mg`, `ML`, `Mm`, `Cal`, `kN`); exponential regressions on year/large-x data and full precision on shifted fits; `solve` tangent touch roots; `roots` multiplicity >= 5, close distinct roots, small roots beside large ones, and clustered 3x3 `eigen`; `beta` for large arguments; small-magnitude `integral`; `exactLog` for large powers and `toPlaces` on large irrationals; `randInt` ranges past `2^32`; `NaN` conditions in `if`/`and`/`or`/`xor`/`not`; inequality tolerance matching `=`; LaTeX `^\circ` and adjacent `\sqrt`/`\sum`/`\prod`/`\int`/`\binom`/`\lfloor`/`\lceil`; `P(1+r)^t` precedence when a function shares the name; `z = Ax` / `z = mx+by` with line letters and regression unknowns; table formula non-scalar errors and regression point caching; refusing `!=` graph shading; negation exact precision on lists/vectors/matrices and avoiding caching timed-out exact evaluations; false warnings on `|5|-3^2` and `3²x`.
+- Graphing & shared UI: breaking `x = f(y)` curves across poles and jumps in web canvas, SVG, and phone graphs; pole-safe implicit contour crossings; combining unnamed lines that use `ans`; web keypad bracket stepping, selection wrapping, mid-line variable insertion, and `+ row` matrix tiles; web graph quick sliders, π-tick detection, distribution refit stability, and dropping stale pinned labels; figures (large-list stack safety, curved fit labels, large axis ticks, Riemann shading above 400 strips, unit circle drag); psychrometric drag and arrow-key bounds; skewed binomial fit and `distNeedsFit`; dragged point slider offsets and precision; `2sin(x)` trig detection; canonical Greek table headers; typeset precedence for scientific notation and logic; bound-variable wires and unfolded-step wires; matrix index backspace; data list builder errors and thousands commas in builders; `atan2` tile and `percentile` Find help; History recording after fixing an error.
+- Web app: composer live errors after typing pauses; slider precision without 5/6-digit rounding; keeping mode switches on slider/Play/table undo; phone-layout glow and Undo toast with function tabs open; legacy theme toggle states; heading line options, reveal, and touch Delete safety; slider bound sync after Undo; 3D viewer closing focus; non-Latin Ctrl/Cmd shortcuts; `setSettings` ignoring invalid values; focus rings, drop markers, and dark-theme print figure colors.
+
 ## [0.7.0-alpha] - 2026-12-24
 
 Drag any number in a line and every answer that depends on it follows. Lines read everyday math the way people write it, every floating panel and control is Liquid Glass, and there's a **3D Graph** viewer and spreadsheet, CSV and TSV import.

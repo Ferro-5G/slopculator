@@ -50,7 +50,7 @@ function delimiter(text: string): string {
 /** Read one bounded rectangle, preserving empty cells, quoted newlines and doubled quotes. */
 function grid(source: string, skipLeadingLines = false): { cells: string[][]; width: number } | Problem {
   if (source.length > TABLE_FILE_LIMIT) return { message: TABLE_FILE_TOO_LARGE };
-  if (source.includes('\0')) return { message: 'Choose a UTF-8 text file.' };
+  if (source.includes(String.fromCharCode(0))) return { message: 'Choose a UTF-8 text file.' };
   const normalized = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   // Padding before a file header is harmless. In a cell paste the same lines occupy real rows.
   const text = skipLeadingLines ? normalized.replace(/^(?: *\n)+/, '') : normalized;
@@ -152,7 +152,7 @@ export function pasteCells(source: string, rows: readonly RowInput[], before: re
 /** The inserted line is normal, editable calculator syntax. The engine still owns the calculation. */
 export function tableFit(rows: readonly RowInput[], columns: readonly TableColumn[], model: FitModel, results?: readonly RowResult[]): { text: string } | Problem {
   const [x, y] = columns.map((c) => c.header.trim());
-  if (!x || !y || !readableColumnName(x) || !readableColumnName(y) || x === y) return { message: 'Give the first two columns distinct names.' };
+  if (!x || !y || !readableColumnName(x) || !readableColumnName(y) || canonicalName(x) === canonicalName(y)) return { message: 'Give the first two columns distinct names.' };
   const [xs, ys] = [columns[0].cells, columns[1].cells];
   let points = Math.max(xs.length, ys.length);
   while (points && !xs[points - 1]?.trim() && !ys[points - 1]?.trim()) points--;

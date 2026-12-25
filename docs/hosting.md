@@ -23,11 +23,11 @@ Without `SITE_URL`, `npm run build` outputs only `dist/index.html` (the standalo
 | `manifest.webmanifest`, `apple-touch-icon.png` | Home-screen installation metadata and icon |
 | `preview.png`, `sitemap.xml`, `robots.txt` | Link preview image and crawler files |
 
-Both pages inline their fonts, and the privacy page runs no script. The landing page runs one, the working example in `site/demo.js`, which the build inlines. It loads the screenshot that fits the viewport once the reader scrolls near it. The content security policies in `_headers` name scripts only by SHA-256 hash: `/` allows the example and `/app` allows `app.html`'s module script. The page is written to read the same with JavaScript off, so its markup carries the example's starting answers. `test/landing.test.ts` checks every answer the page quotes against the engine. The app's policy allows `blob:` workers because the glass renderer runs in one. Deploy the whole output directory together.
+Both pages inline their fonts and run no JavaScript. The landing page loads only the screenshot that fits the viewport (`app-desktop.webp` or `app-phone.webp`). The content security policies in `_headers` block scripts on `/` (`script-src 'none'`) and pin `app.html`'s module script by SHA-256 hash on `/app`. The app's policy allows `blob:` workers because the glass renderer runs in one. Deploy the whole output directory together.
 
-Open `/app` once on HTTPS to prepare it for offline reloads. The worker checks the network first and uses the cached app when the network fails. Sheets stay in browser storage. The landing page and privacy page require a connection.
+Open `/app` once on HTTPS to prepare it for offline reloads. The worker serves the cached app immediately and revalidates in the background when online. Sheets stay in browser storage. The landing page and privacy page require a connection.
 
-`npm run e2e` runs `scripts/site-e2e.mjs` at the end to test the built site in Chrome under its real CSP headers. The screenshots in `site/` are Modern Dark WebPs (`1440x900` at 2x and `390x844` at 3x); retake them after major visual changes.
+`npm run e2e` runs `scripts/site-e2e.mjs` at the end to test the built site in Chrome under its real CSP headers. The screenshots in `site/` are dark-mode WebPs (`1440x900` at 2x and `390x844` at 2x); retake them after major visual changes.
 
 ## Including the Redline pre-alpha
 

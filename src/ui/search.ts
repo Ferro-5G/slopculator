@@ -77,7 +77,7 @@ const NORMAL_PERCENTILE = /^(percentiles?|quantiles?|centiles?|z( score)? for\b.
 const PERCENTILE_RANK: Record<string, number> = { invNorm: 1200, zcrit: 1150 };
 
 const DESCRIPTIONS: Record<string, string> = {
-  percentile: 'Data percentile (list): percentile(list, p), the value p of the way up a list',
+  percentile: 'Data percentile (list): percentile(list, p), p from 0 to 100 (e.g. 50 for the median)',
   invNorm: 'Normal percentile (z): invNorm(p) → z with P(Z ≤ z) = p; invNorm(p, μ, σ) → x',
   zcrit: 'Middle-area critical z: zcrit(0.95) = 1.96, the z that leaves the middle 95% (not the 95th percentile)',
   // In x, as people write them and the phone's tiles fill them in.
@@ -101,10 +101,66 @@ const stem = (w: string): string =>
   : w.length > 3 && /[^sui]s$/.test(w) ? w.slice(0, -1)
   : w;
 const phraseKey = (text: string): string => contentWords(text.toLowerCase()).map(stem).join(' ');
+const WORD_SPLIT = /[^\p{L}\p{N}%]+/u;
 const PHRASE_DISCOUNT = 10;
 const nameWords = (name: string): string[] => name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-const startsAWord = (text: string, w: string): boolean => text.startsWith(w) || text.split(/[^\p{L}\p{N}%]+/u).some((t) => t.startsWith(w));
 const Z_FOR = /^z( score)? for\b/;
+
+interface IndexedFn {
+  nameLower: string;
+  wordsTrimmed: string;
+  wordsParts: string[];
+  synLower: string[];
+  synExact: Set<string>;
+  synPhraseKeys: Set<string>;
+  synParts: string[][];
+  synWords: Set<string>;
+  nameParts: string[];
+  near: string[];
+  nameAndBankSet: Set<string>;
+  hayWordsSet: Set<string>;
+  hayStemSet: Set<string>;
+}
+
+const fnIndex = new WeakMap<FnEntry, IndexedFn>();
+
+function indexFn(e: FnEntry): IndexedFn {
+  const cached = fnIndex.get(e);
+  if (cached) return cached;
+  const nameLower = e.name.toLowerCase();
+  const synLower = (SYNONYMS[e.name] ?? []).map((s) => s.toLowerCase());
+  const synExact = new Set(synLower);
+  const synPhraseKeys = new Set(synLower.map(phraseKey));
+  const synParts = synLower.map((s) => s.split(WORD_SPLIT));
+  const synWords = new Set(synLower.flatMap((s) => s.split(' ')));
+  const wordsParts = e.words ? e.words.split(WORD_SPLIT) : [];
+  const nameParts = nameWords(e.name);
+  const synJoined = synLower.join(' ');
+  const near = [...nameParts, ...`${e.words} ${synJoined}`.toLowerCase().split(WORD_SPLIT)].filter(Boolean);
+  const nameAndBankSet = new Set(`${nameLower} ${e.words} ${e.bank ?? ''} ${synJoined}`.toLowerCase().split(WORD_SPLIT));
+  const hayWords = `${nameLower} ${e.words} ${e.detail} ${e.bank ?? ''} ${synJoined} ${wordsForTile(e.name)}`.toLowerCase().split(WORD_SPLIT);
+  const hayWordsSet = new Set(hayWords);
+  const hayStemSet = new Set([...nameParts, ...`${e.words} ${e.detail} ${e.bank ?? ''} ${synJoined} ${wordsForTile(e.name)}`.toLowerCase().split(WORD_SPLIT)].filter(Boolean).map(stem));
+  const built: IndexedFn = {
+    nameLower,
+    wordsTrimmed: e.words.trim(),
+    wordsParts,
+    synLower,
+    synExact,
+    synPhraseKeys,
+    synParts,
+    synWords,
+    nameParts,
+    near,
+    nameAndBankSet,
+    hayWordsSet,
+    hayStemSet,
+  };
+  fnIndex.set(e, built);
+  return built;
+}
+
+let cachedCatalog: FnEntry[] | undefined;
 
 export function keyFunctions(): { name: string; key: Key; bank: string }[] {
   return PANELS.flatMap((p) => p.keys.flatMap((key) => {
@@ -114,74 +170,112 @@ export function keyFunctions(): { name: string; key: Key; bank: string }[] {
 }
 
 export function functionCatalog(): FnEntry[] {
-  const out: FnEntry[] = [];
-  const seen = new Set<unknown>();
-  for (const { name, key, bank } of keyFunctions()) {
-    const b = BUILTINS[name];
-    if (!b || seen.has(b)) continue;
-    seen.add(b);
-    out.push({ name, ins: key.ins!, detail: DESCRIPTIONS[name] ?? key.title ?? b.usage ?? '', bank, words: `${legendText(key.label)} ${keyCaption(key) ?? ''}`.toLowerCase() });
+  if (!cachedCatalog) {
+    const out: FnEntry[] = [];
+    const seen = new Set<unknown>();
+    for (const { name, key, bank } of keyFunctions()) {
+      const b = BUILTINS[name];
+      if (!b || seen.has(b)) continue;
+      seen.add(b);
+      const entry: FnEntry = { name, ins: key.ins!, detail: DESCRIPTIONS[name] ?? key.title ?? b.usage ?? '', bank, words: `${legendText(key.label)} ${keyCaption(key) ?? ''}`.toLowerCase() };
+      indexFn(entry);
+      out.push(entry);
+    }
+    for (const name of BUILTIN_NAMES) {
+      const b = BUILTINS[name];
+      if (!/^[A-Za-z]/.test(name) || seen.has(b)) continue;
+      seen.add(b);
+      const entry: FnEntry = { name, ins: b.max === 0 ? name : `${name}(¦)`, detail: DESCRIPTIONS[name] ?? b.usage ?? '', words: '' };
+      indexFn(entry);
+      out.push(entry);
+    }
+    cachedCatalog = out;
   }
-  for (const name of BUILTIN_NAMES) {
-    const b = BUILTINS[name];
-    if (!/^[A-Za-z]/.test(name) || seen.has(b)) continue;
-    seen.add(b);
-    out.push({ name, ins: b.max === 0 ? name : `${name}(¦)`, detail: DESCRIPTIONS[name] ?? b.usage ?? '', words: '' });
-  }
-  return out;
+  return cachedCatalog.slice();
+}
+
+interface ParsedQuery {
+  q: string;
+  qWords: string[];
+  isNormalPercentile: boolean;
+  isZFor: boolean;
+  content: string[];
+  contentJoined: string;
+  contentPhraseKey: string;
+  contentStemmed: string[];
+}
+
+function parseQuery(query: string): ParsedQuery | null {
+  const q = query.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!q) return null;
+  const content = contentWords(q);
+  const contentJoined = content.join(' ');
+  const contentStemmed = content.map(stem);
+  return {
+    q,
+    qWords: q.split(' '),
+    isNormalPercentile: NORMAL_PERCENTILE.test(q),
+    isZFor: Z_FOR.test(q),
+    content,
+    contentJoined,
+    contentPhraseKey: contentStemmed.join(' '),
+    contentStemmed,
+  };
+}
+
+function scoreWithParsed(pq: ParsedQuery, e: FnEntry): number {
+  if (pq.isNormalPercentile && PERCENTILE_RANK[e.name]) return PERCENTILE_RANK[e.name];
+  if (pq.isZFor) return -1;
+  const idx = indexFn(e);
+  const plain = plainScoreIndexed(pq.q, pq.qWords, '', e, idx, false);
+  if (!pq.content.length || pq.contentJoined === pq.q) return plain;
+  const phrase = plainScoreIndexed(pq.contentJoined, pq.content, pq.contentPhraseKey, e, idx, true);
+  const best = Math.max(plain, phrase >= 0 ? phrase - PHRASE_DISCOUNT : -1);
+  return best >= SHOW_FROM ? best : Math.max(best, overlapScoreIndexed(pq.contentStemmed, pq.content.length, idx));
 }
 
 /** How well a function matches a query; -1 when it doesn't. */
 export function searchScore(query: string, e: FnEntry): number {
-  const q = query.trim().toLowerCase().replace(/\s+/g, ' ');
-  if (!q) return 0;
-  if (NORMAL_PERCENTILE.test(q) && PERCENTILE_RANK[e.name]) return PERCENTILE_RANK[e.name];
-  if (Z_FOR.test(q)) return -1;
-  const plain = plainScore(q, e, false);
-  const content = contentWords(q);
-  if (!content.length || content.join(' ') === q) return plain;
-  const phrase = plainScore(content.join(' '), e, true);
-  const best = Math.max(plain, phrase >= 0 ? phrase - PHRASE_DISCOUNT : -1);
-  return best >= SHOW_FROM ? best : Math.max(best, overlapScore(content, e));
+  const pq = parseQuery(query);
+  return pq ? scoreWithParsed(pq, e) : 0;
 }
 
-function plainScore(q: string, e: FnEntry, phrase: boolean): number {
-  const name = e.name.toLowerCase();
-  if (name === q) return 1000;
-  const syn = (SYNONYMS[e.name] ?? []).map((s) => s.toLowerCase());
-  if (syn.includes(q)) return 950;
-  if (phrase && syn.some((s) => phraseKey(s) === phraseKey(q))) return 950;
-  if (e.words && e.words.trim() === q) return 940;
+function plainScoreIndexed(q: string, qWords: readonly string[], qPhraseKey: string, e: FnEntry, idx: IndexedFn, phrase: boolean): number {
+  if (idx.nameLower === q) return 1000;
+  if (idx.synExact.has(q)) return 950;
+  if (phrase && idx.synPhraseKeys.has(qPhraseKey)) return 950;
+  if (e.words && idx.wordsTrimmed === q) return 940;
   if (!phrase) {
-    if (name.startsWith(q)) return 800 - name.length;
-    if (q.length >= 3 && syn.some((s) => startsAWord(s, q))) return 700;
-    if (q.length >= 3 && startsAWord(e.words, q)) return 690;
+    if (idx.nameLower.startsWith(q)) return 800 - idx.nameLower.length;
+    if (q.length >= 3) {
+      for (let i = 0; i < idx.synLower.length; i++) {
+        if (idx.synLower[i].startsWith(q) || idx.synParts[i].some((t) => t.startsWith(q))) return 700;
+      }
+      if (e.words.startsWith(q) || idx.wordsParts.some((t) => t.startsWith(q))) return 690;
+    }
   }
-  const hayWords = `${name} ${e.words} ${e.detail} ${e.bank ?? ''} ${syn.join(' ')} ${wordsForTile(e.name)}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u);
-  const near = [...nameWords(e.name), ...`${e.words} ${syn.join(' ')}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u)].filter(Boolean);
-  const nearStarts = (w: string) => near.some((t) => t.startsWith(w));
-  const nameAndBank = `${name} ${e.words} ${e.bank ?? ''} ${syn.join(' ')}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u);
-  const synWords = new Set(syn.flatMap((s) => s.split(' ')));
   let s = 0, matched = 0;
-  for (const w of q.split(' ')) {
-    if (synWords.has(w)) { s += 150; matched++; }
-    else if (w.length >= 3 && nearStarts(w)) { s += 100; matched++; }
-    else if (!FILLER.has(w) && nameAndBank.includes(w)) { s += 100; matched++; }
-    else if (!FILLER.has(w) && hayWords.includes(w)) { s += 45; matched++; }
-    else if (w.length >= 5 && nearStarts(w.slice(0, 5))) { s += 60; matched++; }
-    else if (w.length >= 5 && nameWords(e.name).some((t) => t.startsWith(w.slice(0, 3)))) { s += 30; matched++; }
+  for (let i = 0; i < qWords.length; i++) {
+    const w = qWords[i];
+    if (idx.synWords.has(w)) { s += 150; matched++; }
+    else if (w.length >= 3 && idx.near.some((t) => t.startsWith(w))) { s += 100; matched++; }
+    else if (!FILLER.has(w) && idx.nameAndBankSet.has(w)) { s += 100; matched++; }
+    else if (!FILLER.has(w) && idx.hayWordsSet.has(w)) { s += 45; matched++; }
+    else if (w.length >= 5 && idx.near.some((t) => t.startsWith(w.slice(0, 5)))) { s += 60; matched++; }
+    else if (w.length >= 5 && idx.nameParts.some((t) => t.startsWith(w.slice(0, 3)))) { s += 30; matched++; }
     else if (!FILLER.has(w)) return -1;
   }
   return matched ? Math.min(s, 680) : -1;
 }
 
-function overlapScore(content: string[], e: FnEntry): number {
-  if (content.length < 2) return -1;
-  const syn = (SYNONYMS[e.name] ?? []).join(' ');
-  const hay = new Set([...nameWords(e.name), ...`${e.words} ${e.detail} ${e.bank ?? ''} ${syn} ${wordsForTile(e.name)}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u)].filter(Boolean).map(stem));
-  const near = [...nameWords(e.name), ...`${e.words} ${syn}`.toLowerCase().split(/[^\p{L}\p{N}%]+/u)].filter(Boolean);
-  const matched = content.map(stem).filter((w) => hay.has(w) || (w.length >= 4 && near.some((t) => t.startsWith(w)))).length;
-  return matched >= 2 && matched * 2 >= content.length ? Math.min(60 + 40 * matched, 260) : -1;
+function overlapScoreIndexed(contentStemmed: readonly string[], contentLen: number, idx: IndexedFn): number {
+  if (contentLen < 2) return -1;
+  let matched = 0;
+  for (let i = 0; i < contentStemmed.length; i++) {
+    const w = contentStemmed[i];
+    if (idx.hayStemSet.has(w) || (w.length >= 4 && idx.near.some((t) => t.startsWith(w)))) matched++;
+  }
+  return matched >= 2 && matched * 2 >= contentLen ? Math.min(60 + 40 * matched, 260) : -1;
 }
 
 /** What choosing it in Find inserts: the tile's own form where the tile fills in more than the catalog's plain call. */
@@ -209,12 +303,22 @@ export function findDefaults(all: FnEntry[], recent: readonly string[]): FnEntry
 }
 
 export function searchFunctions(query: string, entries: FnEntry[] = functionCatalog(), limit = 40): FnEntry[] {
-  const ranked = entries
-    .map((e, i) => ({ e, i, s: searchScore(query, e) }))
-    .filter((x) => x.s >= SHOW_FROM)
-    .sort((a, b) => b.s - a.s || a.i - b.i);
-  const floor = (ranked[0]?.s ?? 0) * WEAK_TAIL;
-  return ranked.filter((x) => x.s >= floor).slice(0, limit).map((x) => x.e);
+  const pq = parseQuery(query);
+  if (!pq) return [];
+  const ranked: { e: FnEntry; i: number; s: number }[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    const s = scoreWithParsed(pq, e);
+    if (s >= SHOW_FROM) ranked.push({ e, i, s });
+  }
+  if (!ranked.length) return [];
+  ranked.sort((a, b) => b.s - a.s || a.i - b.i);
+  const floor = ranked[0].s * WEAK_TAIL;
+  const out: FnEntry[] = [];
+  for (let i = 0; i < ranked.length && out.length < limit; i++) {
+    if (ranked[i].s >= floor) out.push(ranked[i].e);
+  }
+  return out;
 }
 
 const WEAK_TAIL = 0.25;
@@ -237,6 +341,7 @@ export const COMMAND_WORDS: Record<string, string> = {
   'Copy Share Link': 'send url address',
   'Copy Graph as PNG': 'share export plot image picture',
   'Download Graph as PNG': 'share export save plot image picture',
+  'Save the graph as SVG': 'share export download plot vector image picture',
   'Export JSON': 'download save backup file',
   'Import JSON': 'open restore backup file upload',
   'Print / Save as PDF': 'printer paper export download',
@@ -249,28 +354,35 @@ export const COMMAND_WORDS: Record<string, string> = {
   'Modes & Appearance': 'settings preferences options theme dark light color contrast motion degrees radians angle decimals digits fractions exact',
 };
 
-const textWords = (text: string): string[] => text.toLowerCase().split(/[^\p{L}\p{N}%]+/u).filter(Boolean);
+const textWords = (text: string): string[] => text.toLowerCase().split(WORD_SPLIT).filter(Boolean);
 /** Whether every word looked for is one of these, or starts one once it is `from` letters long. */
-const hasWords = (looked: readonly string[], text: string, from = 3): boolean => {
-  const words = textWords(text);
-  return looked.length > 0 && looked.every((w) => words.some((t) => t === w || (w.length >= from && t.startsWith(stem(w)))));
-};
+const wordsMatch = (looked: readonly string[], words: readonly string[], from = 3): boolean =>
+  looked.length > 0 && looked.every((w) => words.some((t) => t === w || (w.length >= from && t.startsWith(stem(w)))));
+const hasWords = (looked: readonly string[], text: string, from = 3): boolean => wordsMatch(looked, textWords(text), from);
 
 /** The app's commands that a search names, those whose own label says it first. An empty search names none. */
 export function searchCommands<T extends { label: string }>(query: string, commands: readonly T[]): T[] {
   const looked = contentWords(query.trim().toLowerCase());
+  if (!looked.length) return [];
   const byLabel = commands.filter((c) => hasWords(looked, c.label));
   const byWord = commands.filter((c) => !byLabel.includes(c) && hasWords(looked, `${c.label} ${COMMAND_WORDS[c.label.replace('…', '')] ?? ''}`));
   return [...byLabel, ...byWord];
 }
 
+let indexedExamples: { ex: Example; text: string; words: string[] }[] | undefined;
+
 /** The examples a search finds by what they show, what they hold or what people call them. */
 export function searchExamples(query: string): Example[] {
   const q = query.trim().toLowerCase();
+  if (!q) return [];
   const looked = contentWords(q);
-  return EXAMPLES.filter((ex) => {
-    const text = [ex.title, ex.subtitle, ex.words, ...ex.lines].join(' ').toLowerCase();
-    // A bracket or a letter on its own is in most of them, and says nothing.
-    return (q.length >= 3 && text.includes(q)) || hasWords(looked, text, 2);
-  });
+  if (!indexedExamples) {
+    indexedExamples = EXAMPLES.map((ex) => {
+      const text = [ex.title, ex.subtitle, ex.words, ...ex.lines].join(' ').toLowerCase();
+      return { ex, text, words: textWords(text) };
+    });
+  }
+  return indexedExamples
+    .filter(({ text, words }) => (q.length >= 3 && text.includes(q)) || wordsMatch(looked, words, 2))
+    .map(({ ex }) => ex);
 }

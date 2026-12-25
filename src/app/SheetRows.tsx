@@ -56,6 +56,8 @@ const PLOT_EXAMPLE = 'Plot a curve';
 
 const NO_DEPS: readonly string[] = [];
 const NO_WIRES: readonly Wire[] = [];
+const EMPTY_DROPS: readonly Drop[] = [];
+const EMPTY_DEPTHS: ReadonlyMap<string, number> = new Map();
 
 /** A wire down the column at x, from y1 to y2. With x2 it turns there and runs into the side of a card. */
 interface Drop { key: string; x: number; y1: number; y2: number; x2?: number }
@@ -75,23 +77,38 @@ function boxIn(column: HTMLElement, el: HTMLElement) {
 /** The wires between the column's blocks, and the glide of a line that has just been sent. */
 function useWires(rows: readonly DocRow[], wires: readonly Wire[], sheet = false) {
   const column = useRef<HTMLDivElement>(null);
-  const [drops, setDrops] = useState<readonly Drop[]>([]);
+  const [drops, setDrops] = useState<readonly Drop[]>(EMPTY_DROPS);
   const knownIdsRef = useRef<Set<string> | null>(null);
+  const stateRef = useRef({ wires, sheet });
+  stateRef.current = { wires, sheet };
 
   // A wire runs between two blocks' edges, and those are only known once the browser has laid the blocks out (a pill is
-  // as wide as its text). The state only changes when a wire has moved, so this settles at once.
-  const measure = () => {
+  // as wide as its text). Only rows connected by a wire are measured, avoiding forced layout scans across unrelated rows.
+  const measureRef = useRef(() => {
     const col = column.current;
-    if (!col) return;
-    const at = new Map([...col.querySelectorAll<HTMLElement>('[data-row-id]')].map((el) => [el.dataset.rowId!, boxIn(col, el)]));
+    const { wires: curWires, sheet: curSheet } = stateRef.current;
+    if (!col || curWires.length === 0) {
+      setDrops((was) => (was.length === 0 ? was : EMPTY_DROPS));
+      return;
+    }
+    const needed = new Set<string>();
+    for (const w of curWires) {
+      needed.add(w.from);
+      needed.add(w.to === EXAMPLE_GRAPH ? GRAPH_BLOCK : w.to);
+    }
+    const at = new Map<string, ReturnType<typeof boxIn>>();
+    for (const el of col.querySelectorAll<HTMLElement>('[data-row-id]')) {
+      const id = el.dataset.rowId;
+      if (id && needed.has(id)) at.set(id, boxIn(col, el));
+    }
     const next = new Map<string, Drop>();
-    for (const w of wires) {
+    for (const w of curWires) {
       const from = at.get(w.from);
       const to = at.get(w.to === EXAMPLE_GRAPH ? GRAPH_BLOCK : w.to);
       const key = `${w.from}>${w.to}`;
       // Only down the column: a line that reads one below it has no wire here.
       if (!from || !to || to.top < from.bottom || next.has(key)) continue;
-      if (sheet && to.left > from.left) {
+      if (curSheet && to.left > from.left) {
         next.set(key, { key, x: from.left + CASCADE_SHEET.inset, y1: from.bottom, y2: to.top + Math.min(24, (to.bottom - to.top) / 2), x2: to.left });
         continue;
       }
@@ -101,17 +118,24 @@ function useWires(rows: readonly DocRow[], wires: readonly Wire[], sheet = false
     }
     const list = [...next.values()];
     setDrops((was) => (sameDrops(was, list) ? was : list));
-  };
+  });
 
+  const hasRows = rows.length > 0;
   useLayoutEffect(() => {
-    measure();
     // A card can also grow by itself: its slider's range fields, a figure that loads, a narrower window.
     const col = column.current;
     if (!col || typeof ResizeObserver === 'undefined') return;
-    const watch = new ResizeObserver(measure);
+    const watch = new ResizeObserver(() => measureRef.current());
     watch.observe(col);
     return () => watch.disconnect();
-  });
+  }, [hasRows]);
+
+  // Re-measure only when wire topology, row ordering, or layout mode changes (slider ticks reuse the observer above).
+  const wireKey = wires.length === 0 ? '' : wires.map((w) => `${w.from}>${w.to}`).join('|');
+  const orderKey = wires.length === 0 ? '' : rows.map((r) => r.id).join(',');
+  useLayoutEffect(() => {
+    measureRef.current();
+  }, [wireKey, orderKey, sheet]);
 
   // Launch glide + land halo when a single new block is sent from the composer.
   useLayoutEffect(() => {
@@ -137,7 +161,8 @@ function useWires(rows: readonly DocRow[], wires: readonly Wire[], sheet = false
       { duration: 380, easing: 'cubic-bezier(.22, 1, .36, 1)' },
     );
     if (root.dataset.contrast === 'true') return;
-    const tint = getComputedStyle(col).getPropertyValue('--ph-deck-tint').trim() || '#7cb0ff';
+    const deckHost = col.closest('.ph, .app-shell')?.querySelector('.ph-dock, .ph-air') ?? col;
+    const tint = getComputedStyle(deckHost).getPropertyValue('--ph-deck-tint').trim() || '#7cb0ff';
     const restShadow = getComputedStyle(el).boxShadow;
     const halo = `0 0 22px color-mix(in srgb, ${tint} 48%, transparent)`;
     el.animate(
@@ -165,16 +190,48 @@ const Wires = ({ drops }: { drops: readonly Drop[] }) => (
 );
 
 /** The desktop's lines: cards to the sheet's right edge, each stepped right for the lines above that it reads. */
-function SheetColumn({ rows, wires, card, chart }: {
+function SheetColumn({ rows, wires, hasEditing, card, chart }: {
   rows: readonly DocRow[];
   wires: readonly Wire[];
+  hasEditing: boolean;
   card: (row: DocRow, index: number, indent: number) => ReactNode;
   chart: ReactNode;
 }) {
   const { column, drops } = useWires(rows, wires, true);
-  const depths = stepDepths(rows.map((r) => r.id), wires);
+  const depths = wires.length === 0 ? EMPTY_DEPTHS : stepDepths(rows.map((r) => r.id), wires);
+  const kbFocusRef = useRef<Element[]>([]);
+  const clearKbFocus = () => {
+    for (const el of kbFocusRef.current) el.removeAttribute('data-kb-focus');
+    kbFocusRef.current = [];
+  };
   return (
-    <div className="sheet-col" ref={column}>
+    <div
+      className="sheet-col"
+      ref={column}
+      onMouseOver={(e) => {
+        const col = e.currentTarget;
+        const needHideOthers = hasEditing || col.contains(document.activeElement);
+        const overCard = needHideOthers && Boolean((e.target as Element | null)?.closest('.row-card'));
+        if (overCard !== col.hasAttribute('data-card-hover')) col.toggleAttribute('data-card-hover', overCard);
+      }}
+      onMouseLeave={(e) => {
+        if (e.currentTarget.hasAttribute('data-card-hover')) e.currentTarget.removeAttribute('data-card-hover');
+      }}
+      onFocus={(e) => {
+        clearKbFocus();
+        const target = e.target as Element;
+        if (!target.matches(':focus-visible')) return;
+        const marked: Element[] = [];
+        const cardEl = target.closest('.row-card');
+        if (cardEl) { cardEl.setAttribute('data-kb-focus', ''); marked.push(cardEl); }
+        const actionsEl = target.closest('.row-actions');
+        if (actionsEl) { actionsEl.setAttribute('data-kb-focus', ''); marked.push(actionsEl); }
+        kbFocusRef.current = marked;
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearKbFocus();
+      }}
+    >
       <Wires drops={drops} />
       {chart}
       {rows.map((row, k) => card(row, k, Math.min(depths.get(row.id) ?? 0, CASCADE_SHEET.maxDepth) * CASCADE_SHEET.step))}
@@ -215,7 +272,7 @@ function PhoneColumn({ rows, wires, graphBlock, graphAfterId, card, chart, onCle
     );
   }
 
-  const depths = stepDepths(rows.map((r) => r.id), wires);
+  const depths = wires.length === 0 ? EMPTY_DEPTHS : stepDepths(rows.map((r) => r.id), wires);
   const block = (row: DocRow, k: number) => [
     card(row, k, Math.min(depths.get(row.id) ?? 0, CASCADE_PHONE.maxDepth) * CASCADE_PHONE.step),
     row.id === graphAfterId ? graphBlock : null,
@@ -249,6 +306,10 @@ export const SheetRows = memo(function SheetRows({
     <RowCard
       key={row.id}
       row={row}
+      index={k}
+      rowCount={rows.length}
+      prevRowId={rows[k - 1]?.id}
+      nextRowId={rows[k + 1]?.id}
       tableScroll={tableScroll}
       rows={rows}
       results={results}
@@ -306,7 +367,7 @@ export const SheetRows = memo(function SheetRows({
       {rows.length === 0 ? (
         <EmptySheet compact={inSheet} onLoadStarter={onLoadStarter} />
       ) : (
-        <SheetColumn rows={rows} wires={wires} card={card} chart={chart} />
+        <SheetColumn rows={rows} wires={wires} hasEditing={editingId !== null} card={card} chart={chart} />
       )}
     </>
   );

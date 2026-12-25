@@ -6,6 +6,7 @@ import { lineDefines, parseLine, type RowResult } from '../engine/document';
 import { formatValue, type DisplayOpts } from '../engine/format';
 import { minOf, maxOf } from '../engine/numeric';
 import { canonicalName, superscript } from '../engine/lexer';
+import { Lru } from '../engine/memo';
 import type { Node } from '../engine/parser';
 import type { Value } from '../engine/values';
 import { pulseOrder, wireKey, type CanvasRow, type Wire } from './canvas';
@@ -82,22 +83,31 @@ type TagContent =
   /** The line the wire comes from has an error, so it carries nothing. */
   | { kind: 'error'; text: string };
 
+const unitCache = new Lru<string, string | null>(2048);
+const UNIT_HINT = /convert|\b(?:to|in|into|as)\b|→|->/i;
+
 /** The unit a line's value is in, when the engine gives it one: convert(5, "mi", "km") and 5 mi to km are in km. */
 export function lineUnit(text: string): string | null {
+  const hit = unitCache.get(text);
+  if (hit !== undefined) return hit;
+  if (!UNIT_HINT.test(text)) {
+    unitCache.set(text, null);
+    return null;
+  }
   let n: Node;
   try {
     n = parseLine(text);
   } catch {
+    unitCache.set(text, null);
     return null;
   }
   if (n.k === 'rel' && n.ops.length === 1 && n.ops[0] === '=' && lineDefines(text)) n = n.items[1];
-  return n.k === 'call' && n.name === 'convert' && n.args[2]?.k === 'str' ? n.args[2].s : null;
+  const unit = n.k === 'call' && n.name === 'convert' && n.args[2]?.k === 'str' ? n.args[2].s : null;
+  unitCache.set(text, unit);
+  return unit;
 }
 
-/** The value a wire carries: the line it comes from's value (a table's column, for a wire from a table). */
-export function carriedValue(w: Wire, rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[]): { value?: Value; error?: string; prob: boolean } {
-  const k = rows.findIndex((r) => r.id === w.from);
-  const row = rows[k], r = results[k];
+function carriedValueAt(w: Wire, row: CanvasRow | undefined, r: RowResult | undefined): { value?: Value; error?: string; prob: boolean } {
   if (!row || !r) return { prob: false };
   if (row.kind === 'table') {
     const c = row.columns.findIndex((col) => canonicalName(col.header.trim()) === w.name);
@@ -115,18 +125,25 @@ export function carriedValue(w: Wire, rows: readonly CanvasRow[], results: reado
   return { value: r.value ?? r.slider?.value, prob: r.prob };
 }
 
-/**
- * The tag for one wire, or null when it carries nothing a tag can show: a wire into a graph, a function, a
- * distribution, a table of results or text. `display` is the sheet's display settings, so a probability reads as a
- * percent when answers do.
- */
-export function wireTag(w: Wire, rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], display: DisplayOpts): WireTag | null {
-  if (!w.name) return null;
-  const c = carriedValue(w, rows, results);
-  const row = rows.find((r) => r.id === w.from);
-  const unit = row?.kind === 'expr' && !w.fromPort ? lineUnit(row.text) : null;
+/** The value a wire carries: the line it comes from's value (a table's column, for a wire from a table). */
+export function carriedValue(w: Wire, rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[]): { value?: Value; error?: string; prob: boolean } {
   const k = rows.findIndex((r) => r.id === w.from);
-  const name = w.fromPort ? portTagName(w.name, (row && rowPorts(row, results[k])?.kind) ?? null, w.fromPort) : w.name;
+  return carriedValueAt(w, rows[k], results[k]);
+}
+
+function wireTagAt(w: Wire, row: CanvasRow | undefined, r: RowResult | undefined, display: DisplayOpts, portKindCache?: Map<string, ReturnType<typeof rowPorts>>): WireTag | null {
+  if (!w.name) return null;
+  const c = carriedValueAt(w, row, r);
+  const unit = row?.kind === 'expr' && !w.fromPort ? lineUnit(row.text) : null;
+  let portKind: ReturnType<typeof rowPorts> = null;
+  if (w.fromPort && row) {
+    if (portKindCache?.has(row.id)) portKind = portKindCache.get(row.id) ?? null;
+    else {
+      portKind = rowPorts(row, r);
+      portKindCache?.set(row.id, portKind);
+    }
+  }
+  const name = w.fromPort ? portTagName(w.name, portKind?.kind ?? null, w.fromPort) : w.name;
   const base = { key: wireKey(w), name, unit };
   if (c.error !== undefined) return { ...base, full: '', kind: 'error', text: '—' };
   const v = c.value;
@@ -134,6 +151,17 @@ export function wireTag(w: Wire, rows: readonly CanvasRow[], results: readonly (
   const content = describeValue(v, c.prob && display.percent);
   if (!content) return null;
   return { ...base, ...content, get full() { return formatValue(v, display, c.prob); } };
+}
+
+/**
+ * The tag for one wire, or null when it carries nothing a tag can show: a wire into a graph, a function, a
+ * distribution, a table of results or text. `display` is the sheet's display settings, so a probability reads as a
+ * percent when answers do.
+ */
+export function wireTag(w: Wire, rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], display: DisplayOpts): WireTag | null {
+  if (!w.name) return null;
+  const k = rows.findIndex((r) => r.id === w.from);
+  return wireTagAt(w, rows[k], results[k], display);
 }
 
 /** Drawing a short tag only needs this summary. Formatting every list entry is reserved for a full readout. */
@@ -162,8 +190,14 @@ function describeValue(v: Value, percent: boolean): TagContent | null {
 /** Every wire's tag, by wire key; wires with nothing to show are left out. */
 export function wireTags(wires: readonly Wire[], rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], display: DisplayOpts): Map<string, WireTag> {
   const out = new Map<string, WireTag>();
+  if (!wires.length) return out;
+  const rowById = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) rowById.set(rows[i].id, i);
+  const portKindCache = new Map<string, ReturnType<typeof rowPorts>>();
   for (const w of wires) {
-    const t = wireTag(w, rows, results, display);
+    if (!w.name) continue;
+    const k = rowById.get(w.from);
+    const t = k === undefined ? null : wireTagAt(w, rows[k], results[k], display, portKindCache);
     if (t) out.set(t.key, t);
   }
   return out;
@@ -197,17 +231,20 @@ export function startDrag(sliderId: string, wires: readonly Wire[], rows: readon
   const order = pulseOrder(wires, sliderId);
   const hops = new Map([[sliderId, 0], ...order.map((o) => [o.id, o.hop] as const)]);
   const reach = new Set<string>(), names = new Set<string>(), start = new Map<string, number>();
+  const rowById = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) rowById.set(rows[i].id, i);
   for (const w of wires) {
     if (!hops.has(w.from) || !hops.has(w.to)) continue;
     const key = wireKey(w);
     reach.add(key);
     if (w.name) names.add(w.name);
-    const v = carriedValue(w, rows, results).value;
+    const idx = rowById.get(w.from);
+    const v = idx === undefined ? undefined : carriedValueAt(w, rows[idx], results[idx]).value;
     if (typeof v === 'number') start.set(key, v);
   }
   // The slider's own name, even when nothing reads it yet.
-  const k = rows.findIndex((r) => r.id === sliderId);
-  const own = results[k]?.slider?.name ?? results[k]?.defines;
+  const k = rowById.get(sliderId);
+  const own = k === undefined ? undefined : (results[k]?.slider?.name ?? results[k]?.defines);
   if (own) names.add(own);
   hops.delete(sliderId);
   return { source: sliderId, reach, hops, names, start, releasedAt: null };
@@ -246,9 +283,14 @@ export function lineNumbers(rows: readonly CanvasRow[], results: readonly (RowRe
 /** How far each line's answer has moved since `start`. A slider's line already says its number, so it has no label. */
 export function lineDeltas(start: ReadonlyMap<string, number>, rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[]): Map<string, string> {
   const out = new Map<string, string>();
-  for (const [id, now] of lineNumbers(rows, results)) {
+  for (let k = 0; k < rows.length; k++) {
+    const r = results[k];
+    if (!r || r.error || r.slider) continue;
+    const now = r.value;
+    if (typeof now !== 'number') continue;
+    const id = rows[k].id;
     const was = start.get(id);
-    const label = was === undefined || results[rows.findIndex((r) => r.id === id)]?.slider ? null : formatDelta(now, was);
+    const label = was === undefined ? null : formatDelta(now, was);
     if (label) out.set(id, label);
   }
   return out;

@@ -1,26 +1,27 @@
-import { useCallback, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useCallback, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { Box, Check, Copy, Download, GripVertical, ListTree, MoreHorizontal, Pause, Play, Trash2 } from 'lucide-react';
 import { isSpatialNote, MAX_EXPR_LENGTH, type RowResult } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
-import { formatNumber, formatValue, plainValue, type DisplayOpts } from '../engine/format';
+import { formatNumber, plainValue, type DisplayOpts } from '../engine/format';
 import { isWarningNote } from '../engine/errors';
 import { isUnit, otherUnit } from '../engine/units';
 import { isDist } from '../engine/values';
+import { formatDisplayPreview } from '../ui/answerlayout';
 import { VIEW_OPTIONS, viewOf } from '../ui/blockcontrols';
 import { tableAsCsv, type DocRow } from '../ui/document';
 import { friendlyError, lineErrorText, lineFixes } from '../ui/errortext';
-import type { FigureEdit } from '../ui/figures';
+import { figureData, figureQuiet, type FigureEdit } from '../ui/figures';
 import { copyableValue } from '../ui/linestate';
 import { hasNumber } from '../ui/scrub';
 import { wholeAwareRange, type SliderRange } from '../ui/slider';
 import type { SheetNames } from '../ui/typeset';
 import { pasteCells, tableFits, TABLE_FITS, type FitModel } from '../ui/tableData';
-import { nextTableColumn } from '../ui/tables';
+import { nextTableColumn, TABLE_DEFAULT_ROW_HEIGHT, TABLE_VIRTUAL_THRESHOLD, tableVisibleSlice } from '../ui/tables';
 import { canUnfold, stepAnswer, unfoldSteps } from '../ui/unfold';
 import { copyText } from './clipboard';
 import { downloadBlob, fileDate } from './download';
-import { hasInlineFigure, InlineFigure, isQuietFigure } from './Figures';
+import { hasInlineFigure, InlineFigure } from './Figures';
 import { MathView } from './MathView';
 import { curveColor } from './store';
 import { Button, cn, ContextMenu, Menu, type MenuEntry, Slider } from './ui';
@@ -53,6 +54,10 @@ export type TableScroll = Map<string, { top: number; left: number }>;
 
 export interface RowCardProps {
   row: DocRow;
+  index?: number;
+  rowCount?: number;
+  prevRowId?: string;
+  nextRowId?: string;
   tableScroll: TableScroll;
   rows: readonly DocRow[];
   results: readonly RowResult[];
@@ -104,8 +109,100 @@ function formatSliderNum(v: number): string {
   return Object.is(rounded, -0) ? '0' : String(rounded);
 }
 
-export function RowCard({
+function sameDeps(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameResult(a: RowResult | undefined, b: RowResult | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    !Object.is(a.value, b.value) ||
+    a.error !== b.error ||
+    a.lineName !== b.lineName ||
+    a.heading !== b.heading ||
+    a.distProb !== b.distProb ||
+    a.distError !== b.distError ||
+    a.spatial !== b.spatial ||
+    a.prob !== b.prob ||
+    a.precise !== b.precise ||
+    a.defines !== b.defines ||
+    a.table !== b.table ||
+    a.graph.length !== b.graph.length
+  ) return false;
+  if (a.slider !== b.slider) {
+    if (!a.slider || !b.slider || a.slider.name !== b.slider.name || !Object.is(a.slider.value, b.slider.value)) return false;
+  }
+  if (a.notes !== b.notes) {
+    if (!a.notes || !b.notes || a.notes.length !== b.notes.length) return false;
+    for (let i = 0; i < a.notes.length; i++) if (a.notes[i] !== b.notes[i]) return false;
+  }
+  return true;
+}
+
+function areRowCardPropsEqual(prev: RowCardProps, next: RowCardProps): boolean {
+  if (
+    prev.row !== next.row ||
+    prev.index !== next.index ||
+    prev.rowCount !== next.rowCount ||
+    prev.prevRowId !== next.prevRowId ||
+    prev.nextRowId !== next.nextRowId ||
+    prev.tableScroll !== next.tableScroll ||
+    prev.settings !== next.settings ||
+    prev.display !== next.display ||
+    prev.names !== next.names ||
+    prev.isDark !== next.isDark ||
+    prev.isEditing !== next.isEditing ||
+    prev.playing !== next.playing ||
+    prev.playSpeed !== next.playSpeed ||
+    prev.delta !== next.delta ||
+    prev.inSheet !== next.inSheet ||
+    prev.isPaired !== next.isPaired ||
+    prev.revealRef !== next.revealRef ||
+    prev.selected !== next.selected ||
+    prev.indent !== next.indent ||
+    prev.onSelect !== next.onSelect ||
+    prev.onEdit !== next.onEdit ||
+    prev.onUpdateExpr !== next.onUpdateExpr ||
+    prev.onUpdateRow !== next.onUpdateRow ||
+    prev.onApplyFigureEdits !== next.onApplyFigureEdits ||
+    prev.onSliderDrag !== next.onSliderDrag ||
+    prev.onNumberDragStart !== next.onNumberDragStart ||
+    prev.onNumberDrag !== next.onNumberDrag ||
+    prev.onNumberDragEnd !== next.onNumberDragEnd ||
+    prev.onNumberDragCancel !== next.onNumberDragCancel ||
+    prev.onTogglePlay !== next.onTogglePlay ||
+    prev.onCycleSpeed !== next.onCycleSpeed ||
+    prev.onDuplicate !== next.onDuplicate ||
+    prev.onInsertAbove !== next.onInsertAbove ||
+    prev.onSpatial !== next.onSpatial ||
+    prev.onFit !== next.onFit ||
+    prev.onMove !== next.onMove ||
+    prev.onDelete !== next.onDelete ||
+    prev.onHover !== next.onHover ||
+    prev.onToast !== next.onToast
+  ) return false;
+  if (!sameDeps(prev.deps, next.deps) || !sameResult(prev.result, next.result)) return false;
+  // Tables, unfolded step drawers, and inline figures read the full rows/results arrays.
+  if (
+    next.row.kind === 'table' ||
+    next.row.open ||
+    hasInlineFigure(next.row, next.result, Boolean(next.isPaired))
+  ) {
+    return prev.rows === next.rows && prev.results === next.results;
+  }
+  return true;
+}
+
+export const RowCard = memo(function RowCard({
   row,
+  index,
+  rowCount,
+  prevRowId,
+  nextRowId,
   tableScroll,
   rows,
   results,
@@ -147,10 +244,37 @@ export function RowCard({
 }: RowCardProps) {
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [editingBounds, setEditingBounds] = useState<'min' | 'max' | null>(null);
+  const [boundEdit, setBoundEdit] = useState<{ bound: keyof SliderRange; value: string } | null>(null);
+  const cancelBoundRef = useRef(false);
+  const [barActive, setBarActive] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pendingMenuFocus = useRef(false);
+  const showBar = barActive || isEditing || menuOpen;
+  const menuTriggerRef = useCallback((el: HTMLButtonElement | null) => {
+    if (el && pendingMenuFocus.current) {
+      pendingMenuFocus.current = false;
+      el.focus({ preventScroll: true });
+    }
+  }, []);
   const boundsOpener = useRef<HTMLButtonElement>(null);
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const [tableScrollTop, setTableScrollTop] = useState(() => tableScroll.get(row.id)?.top ?? 0);
+  const [tableViewportH, setTableViewportH] = useState(352);
+  const [tableRowH, setTableRowH] = useState(TABLE_DEFAULT_ROW_HEIGHT);
+  const [focusedTableRow, setFocusedTableRow] = useState<number | null>(null);
   const tableViewport = useCallback((node: HTMLDivElement | null) => {
+    tableContainerRef.current = node;
+    if (!node) return;
     const saved = tableScroll.get(row.id);
-    if (node && saved) node.scrollTo(saved);
+    if (saved) {
+      node.scrollTo(saved);
+      if (saved.top > 0) setTableScrollTop(saved.top);
+    }
+    const ch = node.clientHeight;
+    if (ch > 0) setTableViewportH((prev) => (Math.abs(prev - ch) > 1 ? ch : prev));
+    const tr = node.querySelector<HTMLTableRowElement>('tbody tr[data-row-idx]');
+    const rh = tr ? tr.getBoundingClientRect().height : 0;
+    if (rh >= 16) setTableRowH((prev) => (Math.abs(prev - rh) > 0.5 ? rh : prev));
   }, [row.id, tableScroll]);
   const boundsId = useId();
   const distErrorId = useId();
@@ -183,20 +307,27 @@ export function RowCard({
 
   const color = curveColor(row.color, isDark);
 
+  const showFigureToggle = useMemo(() => hasInlineFigure(row, result, isPaired), [row, result, isPaired]);
+  const figView = row.kind === 'expr' ? viewOf(row) : 'figure';
+  const renderFigure = showFigureToggle && figView === 'figure' && !isEditing;
+  const figData = useMemo(
+    () => (renderFigure ? figureData({ rows, results, settings, id: row.id }) : null),
+    [renderFigure, rows, results, settings, row.id],
+  );
+  const hideInlineAnswer = Boolean(figData && figureQuiet(figData));
+  const hasAnswer = Boolean(result && !result.error && (result.distProb !== undefined || result.value !== undefined));
+  const needAnswerText = !hideInlineAnswer || Boolean(numberDrag.picked?.keys);
+
   const answerText = useMemo(() => {
-    if (!result || result.error) return null;
+    if (!needAnswerText || !result || result.error) return null;
     if (result.distProb !== undefined) return plainValue(result.distProb, display, true);
     const v = result.value;
     if (v !== undefined) {
-      const format = typeof v === 'number' || v.t === 'record' ? plainValue : formatValue;
+      const format = typeof v === 'number' || v.t === 'record' ? plainValue : formatDisplayPreview;
       return format(v, display, result.prob, result.precise);
     }
     return null;
-  }, [result, display]);
-  const showFigureToggle = hasInlineFigure(row, result, isPaired);
-  const figView = row.kind === 'expr' ? viewOf(row) : 'figure';
-  const renderFigure = showFigureToggle && figView === 'figure' && !isEditing;
-  const hideInlineAnswer = renderFigure && isQuietFigure(row, rows, results, settings, result, isPaired);
+  }, [needAnswerText, result, display]);
   const source = row.kind === 'expr' ? row.text : '';
   const inlineLimit = inSheet && (renderFigure || source.length > 18) ? 10 : 16;
   const stackAnswer =
@@ -244,8 +375,11 @@ export function RowCard({
 
   const tableField = useRef<symbol | undefined>(undefined);
   const startTableField = () => { tableField.current = Symbol(); };
-  const at = rows.findIndex((r) => r.id === row.id);
-  const canDrag = !inSheet && rows.length > 1;
+  const at = index ?? rows.findIndex((r) => r.id === row.id);
+  const totalRows = rowCount ?? rows.length;
+  const prevId = index !== undefined ? prevRowId : rows[at - 1]?.id;
+  const nextId = index !== undefined ? nextRowId : rows[at + 1]?.id;
+  const canDrag = !inSheet && totalRows > 1;
   const dropTarget = useRef<{ card: HTMLElement; after: boolean } | null>(null);
   const clearDrop = () => {
     if (dropTarget.current) delete dropTarget.current.card.dataset.rowDrop;
@@ -269,10 +403,11 @@ export function RowCard({
   const placing: MenuEntry[] = [
     ...(result?.spatial ? [{ label: 'Show in 3D', onSelect: () => onSpatial(row.id) }] : []),
     { label: 'Insert line above', onSelect: () => onInsertAbove(row.id) },
-    { label: 'Move up', disabled: at <= 0, onSelect: () => onMove(row.id, rows[at - 1].id, false) },
-    { label: 'Move down', disabled: at >= rows.length - 1, onSelect: () => onMove(row.id, rows[at + 1].id, true) },
+    { label: 'Move up', disabled: at <= 0 || !prevId, onSelect: () => { if (prevId) onMove(row.id, prevId, false); } },
+    { label: 'Move down', disabled: at >= totalRows - 1 || !nextId, onSelect: () => { if (nextId) onMove(row.id, nextId, true); } },
   ];
-  const rowMenu = (extra: React.ComponentProps<typeof Menu>['items'] = []) => (
+  const menuTriggerClass = cn('inline-flex items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer', inSheet ? 'ph-act ph-act-menu' : 'size-6.5');
+  const rowMenu = (extra: React.ComponentProps<typeof Menu>['items'] = [], lazy = false) => (
     <span className="print-controls inline-flex">
       {canDrag && (
         <span aria-hidden="true" title="Drag to reorder" className="grid size-6.5 touch-none select-none cursor-grab place-items-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)]"
@@ -283,16 +418,30 @@ export function RowCard({
           <GripVertical className="pointer-events-none size-3.5" />
         </span>
       )}
-      <Menu
-        aria-label="Line options"
-        triggerClassName={cn('inline-flex items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer', inSheet ? 'ph-act ph-act-menu' : 'size-6.5')}
-        trigger={<MoreHorizontal className="size-4" />}
-        items={[
-          ...placing,
-          ...(!inSheet || row.kind === 'table' ? [{ label: 'Duplicate', onSelect: () => onDuplicate(row.id) }] : []),
-          ...extra,
-        ]}
-      />
+      {lazy && !showBar ? (
+        <button
+          type="button"
+          aria-label="Line options"
+          className={menuTriggerClass}
+          onFocus={() => { pendingMenuFocus.current = true; setBarActive(true); }}
+          onMouseEnter={() => setBarActive(true)}
+        >
+          <MoreHorizontal className="size-4" />
+        </button>
+      ) : (
+        <Menu
+          aria-label="Line options"
+          triggerRef={lazy ? menuTriggerRef : undefined}
+          triggerClassName={menuTriggerClass}
+          trigger={<MoreHorizontal className="size-4" />}
+          onOpenChange={lazy ? setMenuOpen : undefined}
+          items={[
+            ...placing,
+            ...(!inSheet || row.kind === 'table' ? [{ label: 'Duplicate', onSelect: () => onDuplicate(row.id) }] : []),
+            ...extra,
+          ]}
+        />
+      )}
     </span>
   );
   if (row.kind === 'table') {
@@ -337,6 +486,108 @@ export function RowCard({
     const addCol = () => {
       onUpdateRow(row.id, { columns: [...row.columns, nextTableColumn(rows, row.columns, rowCount)] });
     };
+    const slice = tableVisibleSlice(rowCount, tableScrollTop, tableViewportH, tableRowH, focusedTableRow);
+    const focusTableCell = (colIdx: number, targetRow: number) => {
+      if (targetRow < 0 || targetRow >= rowCount) return;
+      const container = tableContainerRef.current;
+      if (!container) return;
+      const tryFocus = () => {
+        const input = container.querySelector<HTMLInputElement>(`input[data-table-cell="${colIdx}:${targetRow}"]`);
+        if (input) {
+          input.focus();
+          return true;
+        }
+        return false;
+      };
+      if (tryFocus()) return;
+      const headerH = container.querySelector('thead')?.getBoundingClientRect().height ?? tableRowH;
+      const targetTop = targetRow * tableRowH;
+      const visibleH = Math.max(tableRowH, container.clientHeight - headerH);
+      let nextScroll = container.scrollTop;
+      if (targetTop < nextScroll) nextScroll = targetTop;
+      else if (targetTop + tableRowH > nextScroll + visibleH) nextScroll = Math.max(0, targetTop + tableRowH - visibleH);
+      container.scrollTop = nextScroll;
+      tableScroll.set(row.id, { top: nextScroll, left: container.scrollLeft });
+      flushSync(() => {
+        setFocusedTableRow(targetRow);
+        setTableScrollTop(nextScroll);
+      });
+      tryFocus();
+    };
+    const renderTableRow = (ri: number, rowKey: string | number) => (
+      <tr key={rowKey} data-row-idx={ri}>
+        {row.columns.map((col, ci) => {
+          // A column headed by a formula shows what the engine worked out, which is what the graph plots.
+          const worked = tableColumns?.[ci]?.computed ? tableColumns[ci].values[ri] : undefined;
+          return (
+            <td key={ci} data-print-cell={tableColumns?.[ci]?.computed ? undefined : col.cells[ri] ?? ''} className="border-b border-r border-[var(--border)] p-0">
+              {tableColumns?.[ci]?.computed ? (
+                <output aria-live="off" className="block px-2 py-1.5 text-[var(--muted-foreground)]" aria-label={`${col.header} row ${ri + 1}`}>
+                  {worked == null ? '\u00a0' : formatNumber(worked, display)}
+                </output>
+              ) : (
+                <input
+                  data-table-cell={`${ci}:${ri}`}
+                  className="w-full bg-transparent px-2 py-1.5 text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
+                  value={col.cells[ri] ?? ''}
+                  maxLength={MAX_EXPR_LENGTH}
+                  onPaste={(e) => {
+                    const source = e.clipboardData.getData('text/plain');
+                    if (!/[\t\r\n]/.test(source)) return;
+                    e.preventDefault();
+                    const edit = pasteCells(source, rows, row.columns, ci, ri);
+                    if ('message' in edit) return onToast(edit.message);
+                    onUpdateRow(row.id, edit);
+                  }}
+                  aria-label={`${col.header} row ${ri + 1}`}
+                  onFocus={() => {
+                    startTableField();
+                    if (slice.virtualized && focusedTableRow !== ri) setFocusedTableRow(ri);
+                  }}
+                  onBlur={(e) => {
+                    if (focusedTableRow !== null && !e.currentTarget.closest('tbody')?.contains(e.relatedTarget as Node | null)) {
+                      setFocusedTableRow(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' || (e.key === 'Enter' && !e.shiftKey)) {
+                      if (ri + 1 < rowCount) {
+                        e.preventDefault();
+                        focusTableCell(ci, ri + 1);
+                      }
+                    } else if (e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey)) {
+                      if (ri > 0) {
+                        e.preventDefault();
+                        focusTableCell(ci, ri - 1);
+                      }
+                    } else if (e.key === 'Tab' && slice.virtualized) {
+                      const editableCols = row.columns
+                        .map((_, idx) => idx)
+                        .filter((idx) => !tableColumns?.[idx]?.computed);
+                      const pos = editableCols.indexOf(ci);
+                      if (pos < 0) return;
+                      const nextPos = e.shiftKey ? pos - 1 : pos + 1;
+                      if (nextPos >= 0 && nextPos < editableCols.length) return;
+                      const targetRow = e.shiftKey ? ri - 1 : ri + 1;
+                      if (targetRow < 0 || targetRow >= rowCount) return;
+                      const targetCol = e.shiftKey ? editableCols[editableCols.length - 1] : editableCols[0];
+                      const targetInput = tableContainerRef.current?.querySelector<HTMLInputElement>(
+                        `input[data-table-cell="${targetCol}:${targetRow}"]`,
+                      );
+                      if (!targetInput) {
+                        e.preventDefault();
+                        focusTableCell(targetCol, targetRow);
+                      }
+                    }
+                  }}
+                  onChange={(e) => updateCell(ci, ri, e.target.value)}
+                />
+              )}
+            </td>
+          );
+        })}
+      </tr>
+    );
 
     return (
       <article
@@ -384,7 +635,16 @@ export function RowCard({
           aria-label="Data table cells"
           tabIndex={0}
           className="table-cells scroll-area max-h-[min(22rem,48dvh)] overflow-auto overscroll-contain scroll-pt-8 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--ring)]"
-          onScroll={(e) => tableScroll.set(row.id, { top: e.currentTarget.scrollTop, left: e.currentTarget.scrollLeft })}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const top = el.scrollTop;
+            tableScroll.set(row.id, { top, left: el.scrollLeft });
+            if (rowCount > TABLE_VIRTUAL_THRESHOLD) {
+              const curFirst = Math.floor(tableScrollTop / tableRowH);
+              const nextFirst = Math.floor(top / tableRowH);
+              if (nextFirst !== curFirst) setTableScrollTop(top);
+            }
+          }}
         >
           <table className="w-full border-separate border-spacing-0 border-l border-[var(--border)] font-mono text-[12.5px]">
             <thead className="sticky top-0 z-10">
@@ -405,40 +665,32 @@ export function RowCard({
               </tr>
             </thead>
             <tbody>
-              {Array.from({ length: rowCount }, (_, ri) => (
-                <tr key={ri}>
-                  {row.columns.map((col, ci) => {
-                    // A column headed by a formula shows what the engine worked out, which is what the graph plots.
-                    const worked = tableColumns?.[ci]?.computed ? tableColumns[ci].values[ri] : undefined;
+              {(() => {
+                let poolSlot = 0;
+                return slice.segments.flatMap((seg) => {
+                  if (seg.kind === 'spacer') {
                     return (
-                      <td key={ci} data-print-cell={tableColumns?.[ci]?.computed ? undefined : col.cells[ri] ?? ''} className="border-b border-r border-[var(--border)] p-0">
-                        {tableColumns?.[ci]?.computed ? (
-                          <output aria-live="off" className="block px-2 py-1.5 text-[var(--muted-foreground)]" aria-label={`${col.header} row ${ri + 1}`}>
-                            {worked == null ? '\u00a0' : formatNumber(worked, display)}
-                          </output>
-                        ) : (
-                          <input
-                            className="w-full bg-transparent px-2 py-1.5 text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
-                            value={col.cells[ri] ?? ''}
-                            maxLength={MAX_EXPR_LENGTH}
-                            onPaste={(e) => {
-                              const source = e.clipboardData.getData('text/plain');
-                              if (!/[\t\r\n]/.test(source)) return;
-                              e.preventDefault();
-                              const edit = pasteCells(source, rows, row.columns, ci, ri);
-                              if ('message' in edit) return onToast(edit.message);
-                              onUpdateRow(row.id, edit);
-                            }}
-                            aria-label={`${col.header} row ${ri + 1}`}
-                            onFocus={startTableField}
-                            onChange={(e) => updateCell(ci, ri, e.target.value)}
-                          />
-                        )}
-                      </td>
+                      <tr key={`sp-${seg.key}`} aria-hidden="true">
+                        <td
+                          colSpan={row.columns.length}
+                          style={{ height: seg.height, padding: 0, border: 0, lineHeight: 0, fontSize: 0 }}
+                        />
+                      </tr>
                     );
-                  })}
-                </tr>
-              ))}
+                  }
+                  const out = [];
+                  for (let ri = seg.start; ri < seg.end; ri++) {
+                    // Reuse fixed slot keys for non-focused virtualized rows so scrolling causes zero DOM mount/unmount churn.
+                    const key = !slice.virtualized
+                      ? ri
+                      : ri === focusedTableRow
+                        ? `focused-${ri}`
+                        : `slot-${poolSlot++}`;
+                    out.push(renderTableRow(ri, key));
+                  }
+                  return out;
+                });
+              })()}
             </tbody>
             {tableColumns?.some((c) => c.sum !== undefined) && (
               <tfoot>
@@ -469,19 +721,28 @@ export function RowCard({
 
   if (result?.heading !== undefined) {
     return (
-      <div className="group flex items-center justify-between px-1 pt-2.5 pb-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--muted-foreground)]">
+      <article
+        ref={revealRef}
+        data-row-id={row.id}
+        className="group flex w-full items-center justify-between gap-1 px-1 pt-2.5 pb-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--muted-foreground)]"
+      >
         <button type="button" onClick={() => onEdit(row.id)} className="min-w-0 cursor-pointer text-left uppercase tracking-[inherit] [overflow-wrap:anywhere]">
           {result.heading}
         </button>
-        <button
-          type="button"
-          aria-label="Delete heading"
-          onClick={() => onDelete(row.id)}
-          className="shrink-0 rounded-md p-1 text-[var(--muted-foreground)] opacity-0 hover:bg-[var(--muted)] hover:text-[var(--destructive)] group-hover:opacity-100 group-focus-within:opacity-100 cursor-pointer"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
-      </div>
+        <div className="print-controls flex shrink-0 items-center gap-0.5">
+          {rowMenu(inSheet ? [{ label: 'Duplicate', onSelect: () => onDuplicate(row.id) }, { label: 'Delete', destructive: true, onSelect: () => onDelete(row.id) }] : [])}
+          {!inSheet && (
+            <button
+              type="button"
+              aria-label="Delete heading"
+              onClick={() => onDelete(row.id)}
+              className="pointer-events-none shrink-0 rounded-md p-1 text-[var(--muted-foreground)] opacity-0 hover:bg-[var(--muted)] hover:text-[var(--destructive)] group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 cursor-pointer"
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          )}
+        </div>
+      </article>
     );
   }
 
@@ -489,16 +750,13 @@ export function RowCard({
     ? lockedRangeRef.current ?? wholeAwareRange(sliderInfo.value, row.slider)
     : null;
 
-  const updateBound = (bound: keyof SliderRange, input: HTMLInputElement) => {
+  const commitBound = (bound: keyof SliderRange, raw: string) => {
+    setBoundEdit(null);
     if (!sliderRange) return;
-    const value = input.valueAsNumber;
-    const valid = Number.isFinite(value) && (bound === 'min' ? value < sliderRange.max
+    const value = Number(raw);
+    const valid = raw.trim() !== '' && Number.isFinite(value) && (bound === 'min' ? value < sliderRange.max
       : bound === 'max' ? value > sliderRange.min : value > 0);
-    if (!valid) {
-      input.value = String(sliderRange[bound]);
-      return;
-    }
-    if (value === sliderRange[bound]) return;
+    if (!valid || value === sliderRange[bound]) return;
     unlockRange();
     onUpdateRow(row.id, { slider: { ...sliderRange, [bound]: value } });
   };
@@ -524,18 +782,23 @@ export function RowCard({
     { label: 'Delete', destructive: true, onSelect: () => onDelete(row.id) },
   ];
 
+  const showInlineAnswer = answerText !== null && !stackAnswer && !hideInlineAnswer && !(inSheet && sliderInfo);
+
   return (
     <ContextMenu items={everything} mayOpen={numberDrag.menuMayOpen}>
       <article
         ref={revealRef}
         data-row-id={row.id}
         data-kind={sliderInfo ? 'slider' : isPlotted ? 'curve' : 'line'}
+        data-editing={isEditing ? '' : undefined}
         data-selected={selected || isEditing ? '' : undefined}
         data-error={result?.error && !inSheet ? '' : undefined}
         data-span={renderFigure || unfolded || stackAnswer ? '' : undefined}
         style={indent ? { '--row-indent': `${indent}px` } as React.CSSProperties : undefined}
-        onMouseEnter={() => onHover(row.id)}
-        onMouseLeave={() => onHover(null)}
+        onMouseEnter={() => { if (!inSheet) setBarActive(true); onHover(row.id); }}
+        onMouseLeave={() => { if (!inSheet) setBarActive(false); onHover(null); }}
+        onFocusCapture={() => { if (!inSheet) setBarActive(true); }}
+        onBlurCapture={(e) => { if (!inSheet && !e.currentTarget.contains(e.relatedTarget as Node | null)) setBarActive(false); }}
         className={cn(
           'glass row-card group relative scroll-my-2',
           inSheet ? 'ph-block' : 'rounded-[var(--glass-radius)]',
@@ -549,6 +812,9 @@ export function RowCard({
           role="button"
           tabIndex={0}
           aria-description={hasNumbers ? 'Left and Right pick a number, Up and Down change it' : undefined}
+          data-picked-number={numberDrag.picked ? '' : undefined}
+          data-has-numbers={hasNumbers ? '' : undefined}
+          data-has-answer={showInlineAnswer ? '' : undefined}
           {...numberDrag.bind}
           onClick={() => { if (!numberDrag.wasDrag()) open(); }}
           onKeyDown={(e) => {
@@ -605,7 +871,7 @@ export function RowCard({
               </span>
             )}
             {/* A curve on the graph says so with its dot; only one taken off the graph needs the word. */}
-            {answerText === null && isPlotted && !result?.error && row.hidden && (
+            {!hasAnswer && isPlotted && !result?.error && row.hidden && (
               <span className="rounded-md border border-[var(--border)] bg-[var(--well)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--muted-foreground)]">
                 Hidden
               </span>
@@ -653,8 +919,9 @@ export function RowCard({
             onClick={(e) => e.stopPropagation()}
             data-editing={isEditing ? '' : undefined}
             className={cn(
-              // It rides the top edge, clear of the answer under it.
-              'row-actions glass absolute -top-[19px] right-2 z-10 flex items-center gap-0.5 rounded-full p-0.5 [&_button]:rounded-full pointer-events-none opacity-0 transition-opacity duration-100 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
+              // It rides the top edge, clear of the answer under it. Glass only attaches while visible to avoid idle surfaces.
+              'row-actions absolute -top-[19px] right-2 z-10 flex items-center gap-0.5 rounded-full p-0.5 [&_button]:rounded-full pointer-events-none opacity-0 transition-opacity duration-100 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
+              showBar && 'glass',
               isEditing && 'pointer-events-auto opacity-100',
             )}
           >
@@ -695,7 +962,7 @@ export function RowCard({
             >
               <Trash2 className="size-3.5" />
             </button>
-            {rowMenu()}
+            {rowMenu([], true)}
           </div>
         )}
         {inSheet && selected && !isEditing && (
@@ -737,6 +1004,7 @@ export function RowCard({
             result={result}
             settings={settings}
             isPaired={isPaired}
+            data={figData}
             onApplyEdits={onApplyFigureEdits}
           />
         )}
@@ -815,43 +1083,31 @@ export function RowCard({
           <div id={boundsId} data-slider-bounds onKeyDown={(e) => {
             if (e.key !== 'Escape' && e.key !== 'Enter') return;
             e.preventDefault();
-            if (e.key === 'Escape' && e.target instanceof HTMLInputElement) e.target.value = e.target.defaultValue;
-            // Focusing the opener commits the current field through its blur handler.
+            if (e.key === 'Escape') {
+              cancelBoundRef.current = true;
+              setBoundEdit(null);
+            }
+            // Focusing the opener commits any edited field through its blur handler (unless Escape cancelled it).
             boundsOpener.current?.focus();
             setEditingBounds(null);
           }} className="print-controls flex flex-wrap gap-3 border-t border-[var(--border)] px-3.5 py-2 text-[11.5px] text-[var(--muted-foreground)]">
-            <label className="flex items-center gap-1.5">
-              <span>Min</span>
-              <input
-                type="number"
-                step="any"
-                autoFocus={editingBounds === 'min'}
-                defaultValue={sliderRange.min}
-                className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-                onBlur={(e) => updateBound('min', e.currentTarget)}
-              />
-            </label>
-            <label className="flex items-center gap-1.5">
-              <span>Max</span>
-              <input
-                type="number"
-                step="any"
-                autoFocus={editingBounds === 'max'}
-                defaultValue={sliderRange.max}
-                className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-                onBlur={(e) => updateBound('max', e.currentTarget)}
-              />
-            </label>
-            <label className="flex items-center gap-1.5">
-              <span>Step</span>
-              <input
-                type="number"
-                step="any"
-                defaultValue={sliderRange.step}
-                className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-                onBlur={(e) => updateBound('step', e.currentTarget)}
-              />
-            </label>
+            {(['min', 'max', 'step'] as const).map((bound) => (
+              <label key={bound} className="flex items-center gap-1.5">
+                <span>{bound === 'min' ? 'Min' : bound === 'max' ? 'Max' : 'Step'}</span>
+                <input
+                  type="number"
+                  step="any"
+                  autoFocus={editingBounds === bound}
+                  value={boundEdit?.bound === bound ? boundEdit.value : String(sliderRange[bound])}
+                  className="w-16 rounded-md border border-[var(--border)] bg-[var(--input)] px-2 py-0.5 font-mono text-[12px] text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                  onChange={(e) => { cancelBoundRef.current = false; setBoundEdit({ bound, value: e.currentTarget.value }); }}
+                  onBlur={(e) => {
+                    if (cancelBoundRef.current) { cancelBoundRef.current = false; setBoundEdit(null); return; }
+                    if (boundEdit?.bound === bound) commitBound(bound, e.currentTarget.value);
+                  }}
+                />
+              </label>
+            ))}
           </div>
         )}
 
@@ -958,4 +1214,4 @@ export function RowCard({
       </article>
     </ContextMenu>
   );
-}
+}, areRowCardPropsEqual);

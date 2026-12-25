@@ -1,5 +1,5 @@
 import { MAX_EXPR_LENGTH, type RowInput, type TableColumn } from '../engine/document';
-import { isIdentifier, lexedText, tokenize } from '../engine/lexer';
+import { canonicalName, isIdentifier, lexedText, tokenize } from '../engine/lexer';
 import { freeSuffix } from './editors';
 import { sheetProtectedNames } from './links';
 
@@ -16,7 +16,7 @@ export function readableColumnName(name: string): boolean {
   if (!isIdentifier(name)) return false;
   try {
     const tokens = tokenize(name);
-    return tokens.length === 2 && tokens[0].type === 'ident' && tokens[0].value === name;
+    return tokens.length === 2 && tokens[0].type === 'ident' && tokens[0].value === canonicalName(name);
   } catch {
     return false;
   }
@@ -92,4 +92,72 @@ export function copyTableColumns(rows: readonly RowInput[], columns: readonly Ta
     if (!isIdentifier(c.header.trim())) c.header = rebindFormula(c.header, first, copy[0].header.trim());
   }
   return copy;
+}
+
+/** Small tables mount every row directly; larger tables virtualize their scroll body. */
+export const TABLE_VIRTUAL_THRESHOLD = 60;
+export const TABLE_VIRTUAL_OVERSCAN = 8;
+export const TABLE_DEFAULT_ROW_HEIGHT = 32;
+
+export type TableSliceSegment =
+  | { kind: 'spacer'; key: string; height: number }
+  | { kind: 'rows'; start: number; end: number };
+
+export interface TableVisibleSlice {
+  virtualized: boolean;
+  start: number;
+  end: number;
+  segments: TableSliceSegment[];
+}
+
+/**
+ * The row ranges and spacer heights for a virtualized data table body. Keeps `focusedRow` mounted at its exact
+ * vertical slot even if scrolled out of view so keyboard editing never drops focus.
+ */
+export function tableVisibleSlice(
+  rowCount: number,
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight = TABLE_DEFAULT_ROW_HEIGHT,
+  focusedRow: number | null = null,
+  overscan = TABLE_VIRTUAL_OVERSCAN,
+): TableVisibleSlice {
+  if (rowCount <= TABLE_VIRTUAL_THRESHOLD) {
+    return { virtualized: false, start: 0, end: rowCount, segments: [{ kind: 'rows', start: 0, end: rowCount }] };
+  }
+  const rh = Math.max(16, rowHeight);
+  const vh = Math.max(rh, viewportHeight);
+  const top = Math.max(0, scrollTop);
+  const visibleStart = Math.floor(top / rh);
+  const visibleCount = Math.max(1, Math.ceil(vh / rh));
+  // Keep window size constant across scroll positions so pooled table rows stay in place without DOM churn.
+  const windowSize = Math.min(rowCount, visibleCount + 2 * overscan);
+  const start = Math.max(0, Math.min(rowCount - windowSize, visibleStart - overscan));
+  const end = start + windowSize;
+  const focused = focusedRow !== null && focusedRow >= 0 && focusedRow < rowCount ? focusedRow : null;
+
+  const segments: TableSliceSegment[] = [];
+  const pushSpacer = (key: string, rows: number) => {
+    segments.push({ kind: 'spacer', key, height: Math.max(0, Math.round(rows * rh)) });
+  };
+
+  if (focused !== null && focused < start) {
+    pushSpacer('top-a', focused);
+    segments.push({ kind: 'rows', start: focused, end: focused + 1 });
+    pushSpacer('top-b', start - focused - 1);
+    segments.push({ kind: 'rows', start, end });
+    pushSpacer('bot', rowCount - end);
+  } else if (focused !== null && focused >= end) {
+    pushSpacer('top', start);
+    segments.push({ kind: 'rows', start, end });
+    pushSpacer('bot-a', focused - end);
+    segments.push({ kind: 'rows', start: focused, end: focused + 1 });
+    pushSpacer('bot-b', rowCount - focused - 1);
+  } else {
+    pushSpacer('top', start);
+    segments.push({ kind: 'rows', start, end });
+    pushSpacer('bot', rowCount - end);
+  }
+
+  return { virtualized: true, start, end, segments };
 }

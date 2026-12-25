@@ -14,7 +14,7 @@ import { PRIVACY, PRIVACY_INTRO, PRIVACY_UPDATED, privacyParts } from '../ui/pri
 import { findDefaults, findInsert, FUNCTION_REFERENCE_URL, functionCatalog, searchCommands, searchExamples, searchFunctions, type FnEntry } from '../ui/search';
 import { EXAMPLES, type Example } from '../ui/starters';
 import { ACCENT_SWATCHES, resolveAppearance, type WebSavedSheet } from './store';
-import { ALT_KEY, cn, Button, type MenuEntry, Modal, SearchField, Segmented, shortcutLabel, Stepper, Switch } from './ui';
+import { ALT_KEY, cn, Button, type MenuEntry, Modal, OverlayGate, SearchField, Segmented, shortcutLabel, Stepper, Switch } from './ui';
 import { shortcuts } from './shortcuts';
 import { ToastAnnouncement, type ToastState } from './Toast';
 
@@ -87,6 +87,7 @@ interface FindModalProps {
   /** What the app can do, from its menus. */
   commands: readonly Command[];
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
   onInsertFunction: (entry: FnEntry) => void;
   onCommand: (command: Command) => void;
   onLoadStarter: (starter: Example) => void;
@@ -96,7 +97,7 @@ interface FindModalProps {
 /** One thing Find found: what it says, a note at its right end, and what choosing it does. */
 interface Found { key: string; title: string; sub?: string; note?: string; code?: boolean; choose: () => void }
 
-export function FindModal({ open, recentFunctions, commands, onOpenChange, onInsertFunction, onCommand, onLoadStarter, finalFocus }: FindModalProps) {
+export function FindModal({ open, recentFunctions, commands, onOpenChange, onOpenChangeComplete, onInsertFunction, onCommand, onLoadStarter, finalFocus }: FindModalProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -144,7 +145,7 @@ export function FindModal({ open, recentFunctions, commands, onOpenChange, onIns
   };
 
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Find" initialFocus={searchRef} finalFocus={finalFocus} filtering={query !== ''}>
+    <Modal open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete} title="Find" initialFocus={searchRef} finalFocus={finalFocus} filtering={query !== ''}>
       <div className="flex flex-col gap-3">
         <SearchField
           ref={searchRef}
@@ -232,6 +233,7 @@ interface ModesPanelProps {
   display: DisplayOpts;
   ui: AppearancePrefs;
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
   onChangeSettings: (patch: Partial<Settings>) => void;
   onChangeDisplay: (patch: Partial<DisplayOpts>) => void;
   onChangeUI: (patch: Partial<AppearancePrefs>) => void;
@@ -243,12 +245,14 @@ export function ModesOverlay({
   display,
   ui,
   onOpenChange,
+  onOpenChangeComplete,
   onChangeSettings,
   onChangeDisplay,
   onChangeUI,
 }: ModesPanelProps) {
   // Older documents carry a theme instead of a mode, so the app's own resolution decides what is highlighted.
-  const modeVal: ModePref = resolveAppearance(ui, false).mode;
+  const appearance = resolveAppearance(ui, false);
+  const modeVal: ModePref = appearance.mode;
   const motionVal: MotionPref = ui.motion ?? 'full';
   const colorVal: ColorPref = ui.color ?? 'default';
   const doc = { settings, display };
@@ -261,6 +265,7 @@ export function ModesOverlay({
     <Modal
       open={open}
       onOpenChange={onOpenChange}
+      onOpenChangeComplete={onOpenChangeComplete}
       title="Modes & Appearance"
     >
       <div className="flex flex-col">
@@ -358,11 +363,11 @@ export function ModesOverlay({
           <SettingRow
             title="Pure Black OLED"
             sub="In dark mode"
-            control={<Switch aria-label="Pure Black OLED" checked={ui.pureBlack !== false} onCheckedChange={(c) => onChangeUI({ pureBlack: c })} />}
+            control={<Switch aria-label="Pure Black OLED" checked={appearance.pureBlack} onCheckedChange={(c) => onChangeUI({ pureBlack: c })} />}
           />
           <SettingRow
             title="High Contrast"
-            control={<Switch aria-label="High Contrast" checked={Boolean(ui.contrast)} onCheckedChange={(c) => onChangeUI({ contrast: c })} />}
+            control={<Switch aria-label="High Contrast" checked={appearance.contrast} onCheckedChange={(c) => onChangeUI({ contrast: c })} />}
           />
           <SettingRow
             title="Motion"
@@ -386,22 +391,28 @@ export function ModesOverlay({
   );
 }
 
+const HISTORY_PAGE = 60;
+
 interface HistoryModalProps {
   open: boolean;
   entries: readonly HistoryEntry[];
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
   onInsert: (text: string) => void;
   onDelete: (entry: HistoryEntry) => void;
   onClearAll: () => void;
   finalFocus: React.ComponentProps<typeof Modal>['finalFocus'];
 }
 
-export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, onClearAll, finalFocus }: HistoryModalProps) {
+export function HistoryModal({ open, entries, onOpenChange, onOpenChangeComplete, onInsert, onDelete, onClearAll, finalFocus }: HistoryModalProps) {
   const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(HISTORY_PAGE);
   const [confirmClear, setConfirmClear] = useState(false);
 
-  const filtered = useMemo(() => searchHistory([...entries], query), [entries, query]);
-  const groups = useMemo(() => groupByDay(filtered), [filtered]);
+  const filtered = useMemo(() => searchHistory(entries, query), [entries, query]);
+  const visible = useMemo(() => (filtered.length > limit ? filtered.slice(0, limit) : filtered), [filtered, limit]);
+  const groups = useMemo(() => groupByDay(visible), [visible]);
+  const remaining = filtered.length - visible.length;
   const clearCopy = clearHistoryWords(entries.length);
 
   return (
@@ -409,6 +420,7 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
       <Modal
         open={open}
         onOpenChange={onOpenChange}
+        onOpenChangeComplete={onOpenChangeComplete}
         title="History"
         finalFocus={finalFocus}
         filtering={query !== ''}
@@ -424,7 +436,7 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
               aria-label="Search history"
               placeholder="Search history…"
               value={query}
-              onValueChange={setQuery}
+              onValueChange={(v) => { setQuery(v); setLimit(HISTORY_PAGE); }}
               onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onOpenChange(false); } }}
             />
           )}
@@ -465,29 +477,41 @@ export function HistoryModal({ open, entries, onOpenChange, onInsert, onDelete, 
                   </div>
                 </div>
               ))}
+              {remaining > 0 && (
+                <div className="mt-3 flex justify-center">
+                  <Button size="sm" onClick={() => setLimit((n) => n + HISTORY_PAGE)}>
+                    Show more ({remaining.toLocaleString()} remaining)
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
       </Modal>
 
-      <Modal
-        open={confirmClear}
-        onOpenChange={setConfirmClear}
-        title="Clear History?"
-        description={clearCopy.message}
-        maxWidth="max-w-[400px]"
-        footer={
-          <>
-            <Button onClick={() => setConfirmClear(false)}>Cancel</Button>
-            <Button
-              variant="destructive"
-              onClick={() => { onClearAll(); setConfirmClear(false); }}
-            >
-              {clearCopy.confirm}
-            </Button>
-          </>
-        }
-      />
+      <OverlayGate open={confirmClear}>
+        {(onConfirmCloseComplete) => (
+          <Modal
+            open={confirmClear}
+            onOpenChange={setConfirmClear}
+            onOpenChangeComplete={onConfirmCloseComplete}
+            title="Clear History?"
+            description={clearCopy.message}
+            maxWidth="max-w-[400px]"
+            footer={
+              <>
+                <Button onClick={() => setConfirmClear(false)}>Cancel</Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => { onClearAll(); setConfirmClear(false); }}
+                >
+                  {clearCopy.confirm}
+                </Button>
+              </>
+            }
+          />
+        )}
+      </OverlayGate>
     </>
   );
 }
@@ -497,11 +521,12 @@ interface SaveSheetDialogProps {
   initialName: string;
   renaming: boolean;
   onClose: (saved: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
   otherNames: readonly string[];
   onSave: (name: string, replace: boolean) => Promise<boolean>;
 }
 
-export function SaveSheetDialog({ open, initialName, renaming, otherNames, onClose, onSave }: SaveSheetDialogProps) {
+export function SaveSheetDialog({ open, initialName, renaming, otherNames, onClose, onOpenChangeComplete, onSave }: SaveSheetDialogProps) {
   const [name, setName] = useState(initialName);
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -537,6 +562,7 @@ export function SaveSheetDialog({ open, initialName, renaming, otherNames, onClo
     <Modal
       open={open}
       onOpenChange={(open) => { if (!open && !savingRef.current) onClose(false); }}
+      onOpenChangeComplete={onOpenChangeComplete}
       title={renaming ? 'Rename Sheet' : 'Save Sheet'}
       description={replaces
         ? renaming ? 'That name is taken. Choose another name.' : `A sheet named “${name.trim()}” is already saved. Choose Replace to overwrite it.`
@@ -571,6 +597,8 @@ export function SaveSheetDialog({ open, initialName, renaming, otherNames, onClo
   );
 }
 
+const SHEETS_PAGE = 60;
+
 interface SheetsModalProps {
   nameDialog?: React.ReactNode;
   open: boolean;
@@ -579,6 +607,7 @@ interface SheetsModalProps {
   savedSheets: readonly WebSavedSheet[];
   variables: readonly { name: string; value: string }[];
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
   onNewSheet: () => void;
   onSaveCurrent: () => void;
   onOpenSheet: (sheet: WebSavedSheet) => void;
@@ -599,6 +628,7 @@ export function SheetsModal({
   savedSheets,
   variables,
   onOpenChange,
+  onOpenChangeComplete,
   onNewSheet,
   onSaveCurrent,
   onOpenSheet,
@@ -613,6 +643,7 @@ export function SheetsModal({
   nameDialog,
 }: SheetsModalProps) {
   const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(SHEETS_PAGE);
   const filterRef = useRef<HTMLInputElement>(null);
   const q = query.trim().toLowerCase();
 
@@ -620,6 +651,8 @@ export function SheetsModal({
     () => (q ? savedSheets.filter((s) => s.name.toLowerCase().includes(q)) : savedSheets),
     [savedSheets, q],
   );
+  const visibleSheets = useMemo(() => (sheets.length > limit ? sheets.slice(0, limit) : sheets), [sheets, limit]);
+  const remainingSheets = sheets.length - visibleSheets.length;
   const starters = useMemo(
     () => (q ? searchExamples(q) : EXAMPLES),
     [q],
@@ -629,6 +662,7 @@ export function SheetsModal({
     <Modal
       open={open}
       onOpenChange={onOpenChange}
+      onOpenChangeComplete={onOpenChangeComplete}
       title="Sheets & Examples"
       finalFocus={finalFocus}
       filtering={query !== ''}
@@ -647,7 +681,7 @@ export function SheetsModal({
           aria-label="Filter sheets and examples"
           placeholder="Filter sheets or examples…"
           value={query}
-          onValueChange={setQuery}
+          onValueChange={(v) => { setQuery(v); setLimit(SHEETS_PAGE); }}
           onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onOpenChange(false); } }}
         />
 
@@ -671,7 +705,7 @@ export function SheetsModal({
                     {!currentName && <Button size="sm" onClick={() => onDuplicateSheet(null)}>Duplicate</Button>}
                   </div>
                 </div>}
-                {sheets.map((s) => (
+                {visibleSheets.map((s) => (
                   <div
                     key={s.name}
                     className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3.5 py-2 last:border-b-0 hover:bg-[var(--surface-hover)]"
@@ -703,6 +737,13 @@ export function SheetsModal({
                     </button>
                   </div>
                 ))}
+                {remainingSheets > 0 && (
+                  <div className="flex justify-center border-t border-[var(--border)] px-3.5 py-2">
+                    <Button size="sm" onClick={() => setLimit((n) => n + SHEETS_PAGE)}>
+                      Show more ({remainingSheets.toLocaleString()} more)
+                    </Button>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -760,7 +801,7 @@ export function SheetsModal({
   );
 }
 
-type HelpModalProps = Pick<React.ComponentProps<typeof Modal>, 'open' | 'onOpenChange' | 'finalFocus'>;
+type HelpModalProps = Pick<React.ComponentProps<typeof Modal>, 'open' | 'onOpenChange' | 'onOpenChangeComplete' | 'finalFocus'>;
 
 export function ShortcutsModal({ showKeypadShortcut, ...props }: HelpModalProps & { showKeypadShortcut: boolean }) {
   const commands = Object.entries(shortcuts).filter(([id]) => showKeypadShortcut || id !== 'keypad');

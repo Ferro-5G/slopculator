@@ -4,6 +4,7 @@ import { BUILTINS, CONSTANTS } from '../engine/builtins';
 import { lineDefines, parseLine, parseLineSpanned, type RowInput, type RowResult } from '../engine/document';
 import { RESERVED, type Settings } from '../engine/evaluator';
 import { canonicalName, lexedText, withoutThousands } from '../engine/lexer';
+import { Lru } from '../engine/memo';
 import { inParens, isHeading, isMixed, type Node, type Spanned } from '../engine/parser';
 import { isFitNode } from '../engine/regress';
 import { anyCase } from '../engine/resolve';
@@ -138,16 +139,100 @@ interface PinPart { node: Node; span: Span }
 interface NodeInspection { model: NodeModel; tree: Node; parts: PinPart[][] }
 type NodeOptions = { lineNames?: boolean };
 
-function parseValue(text: string): Node | null {
-  try {
-    return parseLine(text);
-  } catch {
-    return null;
-  }
+const parsedValueCache = new Lru<string, Node | null>(2048);
+const spannedCache = new Lru<string, Spanned | null>(2048);
+const rawSpanCache = new WeakMap<Spanned, Map<Node, Span | null>>();
+const pinReplaceableCache = new Lru<string, boolean>(2048);
+
+function isSafePinBoundary(ch: string | undefined, before: boolean): boolean {
+  if (ch === undefined) return true;
+  if (ch === ' ' || ch === '\t' || ch === ',' || ch === '+' || ch === '-' || ch === '−' || ch === '*' || ch === '×' || ch === '·' || ch === '/' || ch === '÷' || ch === '^') return true;
+  return before ? (ch === '(' || ch === '=') : ch === ')';
 }
 
-function treeKey(tree: Node | null, replacements?: ReadonlyMap<Node, Node>): string {
-  return JSON.stringify(tree, (key, value: unknown) => key === 'pos' ? undefined : replacements?.get(value as Node) ?? value);
+function parseValue(text: string): Node | null {
+  const hit = parsedValueCache.get(text);
+  if (hit !== undefined) return hit;
+  let tree: Node | null = null;
+  try {
+    tree = parseLine(text);
+  } catch {
+    tree = null;
+  }
+  parsedValueCache.set(text, tree);
+  return tree;
+}
+
+function parseSpannedCached(text: string): Spanned | null {
+  const hit = spannedCache.get(text);
+  if (hit !== undefined) return hit;
+  let parsed: Spanned | null = null;
+  if (!text.includes('\\') && unitPhrase(text) === null) {
+    try {
+      parsed = parseLineSpanned(text);
+    } catch {
+      // Leave partially typed text without editable spans.
+      parsed = null;
+    }
+  }
+  spannedCache.set(text, parsed);
+  return parsed;
+}
+
+function sameTree(a: Node | null, b: Node | null, replacements?: ReadonlyMap<Node, Node>): boolean {
+  const rb = b && replacements ? (replacements.get(b) ?? b) : b;
+  if (a === rb) return true;
+  if (!a || !rb || a.k !== rb.k) return false;
+  switch (a.k) {
+    case 'num': {
+      const nb = rb as Extract<Node, { k: 'num' }>;
+      return (a.v === nb.v || (Number.isNaN(a.v) && Number.isNaN(nb.v))) && a.s === nb.s;
+    }
+    case 'str': return a.s === (rb as Extract<Node, { k: 'str' }>).s;
+    case 'id': return a.name === (rb as Extract<Node, { k: 'id' }>).name;
+    case 'un': {
+      const ub = rb as Extract<Node, { k: 'un' }>;
+      return a.op === ub.op && sameTree(a.a, ub.a, replacements);
+    }
+    case 'post': {
+      const pb = rb as Extract<Node, { k: 'post' }>;
+      return a.op === pb.op && sameTree(a.a, pb.a, replacements);
+    }
+    case 'abs': return sameTree(a.a, (rb as Extract<Node, { k: 'abs' }>).a, replacements);
+    case 'bin': {
+      const bb = rb as Extract<Node, { k: 'bin' }>;
+      return a.op === bb.op && sameTree(a.a, bb.a, replacements) && sameTree(a.b, bb.b, replacements);
+    }
+    case 'list': case 'point': case 'vec': case 'bracket': {
+      const lb = rb as Extract<Node, { k: 'list' }>;
+      if (a.items.length !== lb.items.length) return false;
+      for (let i = 0; i < a.items.length; i++) if (!sameTree(a.items[i], lb.items[i], replacements)) return false;
+      return true;
+    }
+    case 'rel': {
+      const rl = rb as Extract<Node, { k: 'rel' }>;
+      if (a.ops.length !== rl.ops.length || a.items.length !== rl.items.length) return false;
+      for (let i = 0; i < a.ops.length; i++) if (a.ops[i] !== rl.ops[i]) return false;
+      for (let i = 0; i < a.items.length; i++) if (!sameTree(a.items[i], rl.items[i], replacements)) return false;
+      return true;
+    }
+    case 'piece': {
+      const pc = rb as Extract<Node, { k: 'piece' }>;
+      if (a.branches.length !== pc.branches.length) return false;
+      for (let i = 0; i < a.branches.length; i++) {
+        if (!sameTree(a.branches[i].cond ?? null, pc.branches[i].cond ?? null, replacements)) return false;
+        if (!sameTree(a.branches[i].val ?? null, pc.branches[i].val ?? null, replacements)) return false;
+      }
+      return true;
+    }
+    case 'call': {
+      const cb = rb as Extract<Node, { k: 'call' }>;
+      if (a.name !== cb.name || !!a.dot !== !!cb.dot || a.args.length !== cb.args.length) return false;
+      if (!sameTree(a.base ?? null, cb.base ?? null, replacements)) return false;
+      for (let i = 0; i < a.args.length; i++) if (!sameTree(a.args[i], cb.args[i], replacements)) return false;
+      return true;
+    }
+  }
 }
 
 function assignment(n: Node): n is Extract<Node, { k: 'rel' }> {
@@ -158,8 +243,8 @@ function functionHead(n: Node): n is Extract<Node, { k: 'call' }> {
   return n.k === 'call' && !n.dot && !n.base && n.args.length > 0 && n.args.every((arg) => arg.k === 'id');
 }
 
-function makeInspector(rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], opts: NodeOptions) {
-  const definers = sheetDefiners(rows, results, opts);
+function makeInspector(rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], opts: NodeOptions, sharedDefiners?: Map<string, string>) {
+  const definers = sharedDefiners ?? sheetDefiners(rows, results, opts);
   const byRow = new Map(rows.map((row, i) => [row.id, { row, result: results[i], i }]));
   const definer = (name: string): Definer | null => byRow.get(definers.get(name) ?? '') ?? null;
   const functionHeads = new Map<string, Extract<Node, { k: 'call' }> | null>();
@@ -176,12 +261,7 @@ function makeInspector(rows: readonly CanvasRow[], results: readonly (RowResult 
   return (row: RowInput, result: RowResult | undefined): NodeInspection | null => {
     if (row.kind !== 'expr' || !row.text.trim() || isHeading(row.text)) return null;
     const { text } = row;
-    let parsed: Spanned | null = null;
-    try {
-      if (!text.includes('\\') && unitPhrase(text) === null) parsed = parseLineSpanned(text);
-    } catch {
-      // Leave partially typed text without editable spans.
-    }
+    const parsed = parseSpannedCached(text);
     const tree = parsed?.tree ?? parseValue(text);
     const model: NodeModel = {
       rowId: row.id, name: result?.defines ?? lineDefines(text), templateId: null, title: 'Expression',
@@ -204,12 +284,28 @@ function makeInspector(rows: readonly CanvasRow[], results: readonly (RowResult 
     const parts: PinPart[][] = [];
     model.inputs = pins;
 
+    let spanCache = parsed ? rawSpanCache.get(parsed) : undefined;
+    if (parsed && !spanCache) {
+      spanCache = new Map<Node, Span | null>();
+      rawSpanCache.set(parsed, spanCache);
+    }
+
     const rawSpan = (node: Node): Span | undefined => {
-      const span = parsed?.spanOf(node);
-      if (!span || span[0] < 0 || span[0] >= span[1] || span[1] > text.length) return undefined;
+      if (!parsed) return undefined;
+      if (spanCache!.has(node)) return spanCache!.get(node) ?? undefined;
+      const span = parsed.spanOf(node);
+      if (!span || span[0] < 0 || span[0] >= span[1] || span[1] > text.length) {
+        spanCache!.set(node, null);
+        return undefined;
+      }
       const end = span[0] + text.slice(...span).trimEnd().length;
-      if (end <= span[0] || treeKey(parseValue(text.slice(span[0], end))) !== treeKey(node)) return undefined;
-      return [span[0], end];
+      if (end <= span[0] || !sameTree(parseValue(text.slice(span[0], end)), node)) {
+        spanCache!.set(node, null);
+        return undefined;
+      }
+      const res: Span = [span[0], end];
+      spanCache!.set(node, res);
+      return res;
     };
 
     const wire = (node: Node): InputPin['wiredFrom'] => {
@@ -217,10 +313,14 @@ function makeInspector(rows: readonly CanvasRow[], results: readonly (RowResult 
       const read = portReads(node, definer, (name) => !!sheetFunction(name)).reads[0];
       const name = read?.name ?? (node.k === 'id' ? node.name : null);
       if (!name || isGraphVar(name)) return null;
-      const i = byRow.get(row.id)?.i ?? 0;
-      const id = name === 'ans'
-        ? rows.slice(0, i).reverse().find((r) => r.kind === 'table' || (r.text.trim() && !isHeading(r.text)))?.id
-        : definers.get(name);
+      let id: string | undefined;
+      if (name === 'ans') {
+        const i = byRow.get(row.id)?.i ?? 0;
+        for (let j = i - 1; j >= 0; j--) {
+          const r = rows[j];
+          if (r.kind === 'table' || (r.text.trim() && !isHeading(r.text))) { id = r.id; break; }
+        }
+      } else id = definers.get(name);
       return id && id !== row.id ? { rowId: id, name, ...(read ? { fromPort: read.port } : {}) } : null;
     };
 
@@ -361,7 +461,238 @@ export function createNodeInspector(rows: readonly CanvasRow[], results: readonl
 
 /** Dependency wires with per-pin targets for every wired input socket on the sheet. */
 export function nodeSheetWires(rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], opts: NodeOptions = {}): Wire[] {
-  return sheetWires(rows, results, { ...opts, inspectPins: createNodeInspector(rows, results, opts) });
+  const definers = sheetDefiners(rows, results, opts);
+  const inspect = makeInspector(rows, results, opts, definers);
+  return sheetWires(rows, results, {
+    ...opts,
+    definers,
+    inspectPins: (row, result) => {
+      const res = inspect(row, result);
+      return res ? { inputs: res.model.inputs, tree: res.tree } : null;
+    },
+  });
+}
+
+/** Plain-data reachability and pin-eligibility matrix for O(1) connection checks (also safe on UI-thread worklets). */
+export interface ConnectionMatrix {
+  nodeIdx: Record<string, number>;
+  reachBits: number[];
+  words: number;
+  badOut: Record<string, true>;
+  badIn: Record<string, true>;
+}
+
+/** Shared single-pass sheet inspection: models, per-pin wires, and O(1) connection eligibility queries. */
+export interface NodeSheetData {
+  models: Map<string, NodeModel | null>;
+  wires: Wire[];
+  canConnectPin: (fromId: string, toId: string, toPin: number) => boolean;
+  connectionMatrix: () => ConnectionMatrix;
+}
+
+/**
+ * Compute bitset transitive reachability over `wires` via iterative Tarjan SCC + reverse-topological OR propagation.
+ * Bit `(reachBits[u * words + (v >>> 5)] & (1 << (v & 31))) !== 0` iff `v` is reachable from `u` (including `u === v`).
+ */
+function buildReachability(rowIds: readonly string[], wires: readonly Wire[]): { nodeIdx: Record<string, number>; reachBits: number[]; words: number } {
+  const nodeIdx: Record<string, number> = Object.create(null);
+  let count = 0;
+  const intern = (id: string): number => {
+    const existing = nodeIdx[id];
+    if (existing !== undefined) return existing;
+    const idx = count++;
+    nodeIdx[id] = idx;
+    return idx;
+  };
+  for (const id of rowIds) intern(id);
+  for (const w of wires) { intern(w.from); intern(w.to); }
+
+  const adj: number[][] = Array.from({ length: count }, () => []);
+  for (const w of wires) {
+    const u = nodeIdx[w.from], v = nodeIdx[w.to];
+    if (u !== v) adj[u].push(v);
+  }
+
+  // Iterative Tarjan SCC emits SCCs in reverse topological order (sinks first).
+  const index = new Int32Array(count).fill(-1);
+  const lowlink = new Int32Array(count);
+  const onStack = new Uint8Array(count);
+  const stack: number[] = [];
+  const sccId = new Int32Array(count).fill(-1);
+  const sccMembers: number[][] = [];
+  let nextIndex = 0;
+
+  const callU: number[] = [];
+  const callEdge: number[] = [];
+  for (let start = 0; start < count; start++) {
+    if (index[start] !== -1) continue;
+    index[start] = lowlink[start] = nextIndex++;
+    stack.push(start);
+    onStack[start] = 1;
+    callU.push(start);
+    callEdge.push(0);
+    while (callU.length > 0) {
+      const depth = callU.length - 1;
+      const u = callU[depth];
+      const ei = callEdge[depth];
+      const edges = adj[u];
+      if (ei < edges.length) {
+        callEdge[depth] = ei + 1;
+        const v = edges[ei];
+        if (index[v] === -1) {
+          index[v] = lowlink[v] = nextIndex++;
+          stack.push(v);
+          onStack[v] = 1;
+          callU.push(v);
+          callEdge.push(0);
+        } else if (onStack[v]) {
+          if (index[v] < lowlink[u]) lowlink[u] = index[v];
+        }
+      } else {
+        callU.pop();
+        callEdge.pop();
+        if (lowlink[u] === index[u]) {
+          const cid = sccMembers.length;
+          const members: number[] = [];
+          for (;;) {
+            const w = stack.pop()!;
+            onStack[w] = 0;
+            sccId[w] = cid;
+            members.push(w);
+            if (w === u) break;
+          }
+          sccMembers.push(members);
+        }
+        if (callU.length > 0) {
+          const parent = callU[callU.length - 1];
+          if (lowlink[u] < lowlink[parent]) lowlink[parent] = lowlink[u];
+        }
+      }
+    }
+  }
+
+  const words = Math.max(1, (count + 31) >>> 5);
+  const sccCount = sccMembers.length;
+  const sccBits = new Int32Array(sccCount * words);
+  for (let c = 0; c < sccCount; c++) {
+    const base = c * words;
+    const members = sccMembers[c];
+    for (let m = 0; m < members.length; m++) {
+      const u = members[m];
+      sccBits[base + (u >>> 5)] |= 1 << (u & 31);
+    }
+    for (let m = 0; m < members.length; m++) {
+      const edges = adj[members[m]];
+      for (let e = 0; e < edges.length; e++) {
+        const dc = sccId[edges[e]];
+        if (dc === c) continue;
+        const dBase = dc * words;
+        for (let w = 0; w < words; w++) sccBits[base + w] |= sccBits[dBase + w];
+      }
+    }
+  }
+
+  const reachBits = new Array<number>(count * words);
+  for (let u = 0; u < count; u++) {
+    const dst = u * words;
+    const src = sccId[u] * words;
+    for (let w = 0; w < words; w++) reachBits[dst + w] = sccBits[src + w];
+  }
+  return { nodeIdx, reachBits, words };
+}
+
+/**
+ * Inspect every row once to produce `models`, per-pin `wires`, and a lazily built O(1) connection matrix.
+ * Avoids running `makeInspector` twice and replaces O(N * P) full `canConnect` scans with O(N + E) preprocessing.
+ */
+export function inspectNodeSheet(rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], settings: Pick<Settings, 'lineNames'>): NodeSheetData {
+  const opts: NodeOptions = { lineNames: settings.lineNames };
+  const definers = sheetDefiners(rows, results, opts);
+  const inspect = makeInspector(rows, results, opts, definers);
+  const inspections = new Map<string, NodeInspection | null>();
+  const models = new Map<string, NodeModel | null>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const res = inspect(row, results[i]);
+    inspections.set(row.id, res);
+    models.set(row.id, res?.model ?? null);
+  }
+  const wires = sheetWires(rows, results, {
+    ...opts,
+    definers,
+    inspectPins: (row) => {
+      const res = inspections.get(row.id);
+      return res ? { inputs: res.model.inputs, tree: res.tree } : null;
+    },
+  });
+
+  let matrix: ConnectionMatrix | null = null;
+  const getMatrix = (): ConnectionMatrix => {
+    if (matrix) return matrix;
+    const { nodeIdx, reachBits, words } = buildReachability(rows.map((r) => r.id), wires);
+    const badOut: Record<string, true> = Object.create(null);
+    const badIn: Record<string, true> = Object.create(null);
+    let cachedAutoName: string | null = null;
+    const autoName = () => (cachedAutoName ??= nextNodeName(rows, results));
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.kind !== 'expr') { badOut[row.id] = true; continue; }
+      const info = inspections.get(row.id);
+      if (!info) { badOut[row.id] = true; continue; }
+      const { model, tree } = info;
+      if (!model.canOutput) {
+        badOut[row.id] = true;
+      } else {
+        const owns = (name: string | null | undefined): name is string => !!name && definers.get(name) === row.id;
+        if (model.name && !owns(model.name)) {
+          badOut[row.id] = true;
+        } else {
+          const lineName = settings.lineNames ? results[i]?.lineName : undefined;
+          const base = model.name ?? (owns(lineName) ? lineName : '');
+          if (!base) {
+            if (tree.k === 'rel') {
+              badOut[row.id] = true;
+            } else {
+              const text = assign(autoName(), (unitPhrase(row.text) ?? lexedText(row.text)).trim());
+              const parsed = parseValue(text);
+              if (!parsed || !assignment(parsed) || !sameTree(parsed.items[1], tree)) badOut[row.id] = true;
+            }
+          }
+        }
+      }
+      for (const pin of model.inputs) {
+        if (!pin.editable) continue;
+        // Fast path: a single validated operand span bounded by expression delimiters always accepts an identifier.
+        if (pin.spans.length === 1) {
+          const [s0, s1] = pin.spans[0];
+          if (isSafePinBoundary(row.text[s0 - 1], true) && isSafePinBoundary(row.text[s1], false)) continue;
+        }
+        const cacheKey = `${row.text.length}:${row.text}:${pin.spans.map(([a, b]) => `${a},${b}`).join(';')}`;
+        let ok = pinReplaceableCache.get(cacheKey);
+        if (ok === undefined) {
+          ok = replacePins(row.text, info, pin.index, 'n_1') !== null;
+          pinReplaceableCache.set(cacheKey, ok);
+        }
+        if (!ok) badIn[`${row.id}:${pin.index}`] = true;
+      }
+    }
+    matrix = { nodeIdx, reachBits, words, badOut, badIn };
+    return matrix;
+  };
+
+  const canConnectPin = (fromId: string, toId: string, toPin: number): boolean => {
+    if (fromId === toId) return false;
+    const toInfo = inspections.get(toId);
+    if (!toInfo?.model.inputs[toPin]?.editable) return false;
+    const m = getMatrix();
+    if (m.badOut[fromId] || m.badIn[`${toId}:${toPin}`]) return false;
+    const fi = m.nodeIdx[fromId], ti = m.nodeIdx[toId];
+    if (fi !== undefined && ti !== undefined && (m.reachBits[ti * m.words + (fi >>> 5)] & (1 << (fi & 31))) !== 0) return false;
+    return true;
+  };
+
+  return { models, wires, canConnectPin, connectionMatrix: getMatrix };
 }
 
 export function inspectNode(row: RowInput, result: RowResult | undefined, rows: readonly CanvasRow[], results: readonly (RowResult | undefined)[], opts: NodeOptions = {}): NodeModel | null {
@@ -431,8 +762,7 @@ function replacePins(text: string, inspection: NodeInspection, index: number, va
   let edited = text;
   for (const { node, span: [start, end] } of parts) {
     expected.set(node, replacement);
-    const shape = treeKey(inspection.tree, expected);
-    const matches = (candidate: string) => treeKey(parseValue(candidate)) === shape;
+    const matches = (candidate: string) => sameTree(parseValue(candidate), inspection.tree, expected);
     const splice = (value: string) => edited.slice(0, start) + value + edited.slice(end);
     const bare = splice(expression);
     // `a - -1` and `--3` parse, but read as typos.
@@ -476,7 +806,7 @@ export function connectPin(rows: readonly CanvasRow[], results: readonly (RowRes
       base = nextNodeName(rows, results);
       const text = assign(base, (unitPhrase(source.text) ?? lexedText(source.text)).trim());
       const parsed = parseValue(text);
-      if (!parsed || !assignment(parsed) || treeKey(parsed.items[1]) !== treeKey(from.tree)) return invalid;
+      if (!parsed || !assignment(parsed) || !sameTree(parsed.items[1], from.tree)) return invalid;
       changes.push({ rowId: source.id, text });
     }
   }

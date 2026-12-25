@@ -5,12 +5,39 @@ import { pathToFileURL } from 'node:url';
 
 const CHANNELS = new Set(['chrome', 'chrome-beta', 'chrome-dev', 'chrome-canary', 'msedge', 'msedge-beta', 'msedge-dev', 'msedge-canary', 'chromium']);
 const explicitChannel = CHANNELS.has(process.env.BROWSER ?? '') ? process.env.BROWSER : null;
-export const launchBrowser = async () => {
-  if (explicitChannel) return chromium.launch({ channel: explicitChannel });
+
+/**
+ * On Windows, ANGLE's default Direct3D11 backend stalls Chromium's GPU process for ~20s per fresh context
+ * compiling the WebGL Liquid Glass lens shader. Using ANGLE's Vulkan backend compiles in ~2s with real hardware WebGL.
+ * Override via BROWSER_ANGLE=default|d3d11|vulkan|gl|swiftshader (software aliases swiftshader for a hung GPU driver).
+ */
+function browserArgs() {
+  const raw = process.env.BROWSER_ANGLE ?? (process.platform === 'win32' ? 'vulkan' : 'default');
+  const angle = raw === 'software' ? 'swiftshader' : raw;
+  if (!angle || angle === 'default' || angle === 'auto') return [];
+  const args = ['--use-gl=angle', `--use-angle=${angle}`];
+  if (angle === 'swiftshader') args.push('--enable-unsafe-swiftshader');
+  return args;
+}
+
+async function launchChannel(channel, args) {
   try {
-    return await chromium.launch({ channel: 'chrome' });
+    return await chromium.launch({ channel, args });
   } catch (err) {
-    if (process.platform === 'win32') return chromium.launch({ channel: 'msedge' });
+    if (args.length > 0 && !process.env.BROWSER_ANGLE) {
+      return chromium.launch({ channel });
+    }
+    throw err;
+  }
+}
+
+export const launchBrowser = async () => {
+  const args = browserArgs();
+  if (explicitChannel) return launchChannel(explicitChannel, args);
+  try {
+    return await launchChannel('chrome', args);
+  } catch (err) {
+    if (process.platform === 'win32') return launchChannel('msedge', args);
     throw err;
   }
 };

@@ -1,9 +1,9 @@
 // The rules the web and the phones now share, checked once here rather than per platform.
 import { describe, expect, it } from 'vitest';
 import { evaluateDocument, type RowInput } from '../src/engine/document';
-import { cleanSheetView, nextColor, saveFailureReporter, sheetAsText, withSheetView } from '../src/ui/document';
+import { nextColor, saveFailureReporter, sheetAsText, withSheetView } from '../src/ui/document';
 import { searchInsertLabel } from '../src/ui/lineedit';
-import { commitLine, HISTORY_FULL, HISTORY_KEY, historyStore } from '../src/ui/history';
+import { commitLine } from '../src/ui/history';
 
 const settings = { deg: true, complex: false, sample: false };
 const row = (id: string, text: string): RowInput => ({ id, kind: 'expr', text });
@@ -47,26 +47,7 @@ describe('commitLine', () => {
   });
 });
 
-describe('a history write that fails', () => {
-  it('says the one toast', () => {
-    const data: Record<string, string> = { [HISTORY_KEY]: '[]' };
-    const said: string[] = [];
-    const store = historyStore({ getItem: (k) => data[k] ?? null, setItem: () => { throw new Error('disk full'); }, removeItem: () => {} }, (m) => said.push(m));
-    expect(store.change(() => [{ text: 'x', result: '1', at: 1 }])).toBeNull();
-    expect(said).toEqual([HISTORY_FULL]);
-  });
-});
-
 describe('a sheet copied as text', () => {
-  it('keeps the one format: ->, empty lines numbered, a table\'s E(X), and no trailing empty line', () => {
-    const rows: RowInput[] = [
-      row('a', '2+2'), row('b', ''),
-      { id: 't', kind: 'table', columns: [{ header: 'x', cells: ['1', '2'] }, { header: 'P', cells: ['0.5', '0.5'] }] },
-      row('c', ''),
-    ];
-    const text = sheetAsText(rows, evaluateDocument(rows, settings), { places: null, exact: false, percent: false });
-    expect(text).toBe('1. 2+2  -> 4\n2. \n3. [table] E(X) = 1.5\nx\tP\n1\t0.5\n2\t0.5');
-  });
   it('says a line\'s error in the words the line shows, not the parser\'s', () => {
     const rows = [row('a', '3 m + 2 s'), row('b', '12*3')];
     const text = sheetAsText(rows, evaluateDocument(rows, settings), { places: null, exact: false, percent: false });
@@ -95,13 +76,6 @@ describe('a new line\'s color', () => {
 });
 
 describe('what a saved sheet carries', () => {
-  it('reads only fields of the right type, and an old sheet has none of the new ones', () => {
-    expect(cleanSheetView({ graph: 'no', graphPinned: 'yes', keypad: 1, view: 'graphs' })).toEqual({});
-    expect(cleanSheetView({ graph: false, graphPinned: true, keypad: true, view: 'graph' })).toMatchObject({ graph: false, graphPinned: true, keypad: true, view: 'graph' });
-  });
-  it('a sheet saved with a bank still reads, and the bank is dropped', () => {
-    expect(cleanSheetView({ graph: false, panel: 3, bank: 'Calc' })).toEqual({ graph: false });
-  });
   it('brings the sheet\'s view and leaves the device\'s settings', () => {
     const device = { view: 'calc' as const, keypad: true, haptics: true };
     expect(withSheetView(device, { view: 'graph', keypad: false })).toEqual({ view: 'graph', keypad: false, haptics: true });

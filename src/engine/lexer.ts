@@ -193,7 +193,11 @@ export function lexedText(src: string): string {
 const basedLiteral = /0(?:[xX]([0-9a-fA-F]+)|[bB]([01]+))(?![\p{L}\p{N}_.])/uy;
 
 export function tokenize(src: string): Token[] {
-  src = lexedText(src);
+  return tokenizeText(lexedText(src));
+}
+
+/** Tokenizes text that has already passed through `lexedText`. */
+export function tokenizeText(src: string): Token[] {
   const out: Token[] = [];
   let i = 0;
   const n = src.length;

@@ -7,8 +7,8 @@ import { isGraphVar, lettersOf } from '../engine/ast';
 import { BUILTINS, CONSTANTS } from '../engine/builtins';
 import { commaGroups } from '../engine/lexer';
 import type { RowResult } from '../engine/document';
-import { formatValue, type DisplayOpts } from '../engine/format';
-import { isDist } from '../engine/values';
+import { formatValue, type DisplayOpts, type Precise } from '../engine/format';
+import { isDist, type Value } from '../engine/values';
 import { isUnit, otherUnit } from '../engine/units';
 import { lineErrorText, shortLineError } from './errortext';
 import { assignsLiteral, NO_NAMES, type MathRole, type SheetNames } from './typeset';
@@ -176,6 +176,33 @@ export function composerQuietFigure(text: string, r: RowResult | undefined): boo
   return fig === 'unit-circle' || fig === 'tangent' || fig === 'matrix';
 }
 
+const PREVIEW_LIST_MAX = 12;
+const PREVIEW_MATRIX_MAX = 4;
+
+/** Formats a value for the single-line composer preview, bounding long lists and matrices. */
+function previewValue(v: Value, display: DisplayOpts, prob: boolean | undefined, ex: Precise | undefined): string {
+  if (typeof v !== 'number') {
+    if (v.t === 'list') {
+      const clipped = v.items.length > PREVIEW_LIST_MAX;
+      const subEx = ex && !('k' in ex) && ex.t === 'list' ? ex.items : undefined;
+      const head = (clipped ? v.items.slice(0, PREVIEW_LIST_MAX) : v.items)
+        .map((it, i) => previewValue(it, display, prob, subEx?.[i]));
+      return `{${head.join(', ')}${clipped ? ', …' : ''}}`;
+    }
+    if (v.t === 'matrix' && (v.m.length > PREVIEW_MATRIX_MAX || v.m.some((row) => row.length > PREVIEW_MATRIX_MAX))) {
+      const subEx = ex && !('k' in ex) && ex.t === 'matrix' ? ex.m : undefined;
+      const rows = v.m.slice(0, PREVIEW_MATRIX_MAX).map((row, i) => {
+        const clipped = row.length > PREVIEW_MATRIX_MAX;
+        const cells = (clipped ? row.slice(0, PREVIEW_MATRIX_MAX) : row)
+          .map((c, j) => formatValue(c, display, false, subEx?.[i]?.[j]));
+        return `[${cells.join(', ')}${clipped ? ', …' : ''}]`;
+      });
+      return `[${rows.join(', ')}${v.m.length > PREVIEW_MATRIX_MAX ? ', …' : ''}]`;
+    }
+  }
+  return formatValue(v, display, prob, ex);
+}
+
 /**
  * The live answer the composer shows on its right before enter, or null: a line that sets a name to a number (the
  * block shows it), a distribution, an error (the composer stays calm while typing) and a line with no value show none.
@@ -187,7 +214,7 @@ export function composerAnswer(text: string, r: RowResult | undefined, display: 
   const v = r.value;
   // A bare number is its own answer; = 12 under 12 says nothing.
   if (v === undefined || isDist(v) || assignsLiteral(text) || /^\s*[\d.,]+\s*$/.test(text)) return null;
-  return formatValue(v, display, r.prob, r.precise);
+  return previewValue(v, display, r.prob, r.precise);
 }
 
 /**

@@ -3,8 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { availableParallelism } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { KEYS, launchBrowser } from './lib/app.mjs';
+import { takeTurn } from './lib/turn.mjs';
 import { contrast } from '../src/ui/appearance.ts';
 
 const dir = resolve(process.env.SITE_E2E_OUT_DIR || 'dist-site');
@@ -63,16 +65,13 @@ const robotsHeader = 'x-robots-tag';
 const redline = existsSync(join(dir, 'app-redline/index.html'));
 const app = readFileSync(join(dir, 'app.html'), 'utf8');
 const script = /<script type="module"[^>]*>([\s\S]*?)<\/script>/.exec(app)?.[1] ?? '';
-const landing = readFileSync(join(dir, 'index.html'), 'utf8');
-const landingScripts = [...landing.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi)];
-const cspWith = (source) => [
-  "default-src 'none'", `script-src 'sha256-${createHash('sha256').update(source.replace(/\r\n?/g, '\n')).digest('base64')}'`, "style-src 'unsafe-inline'", 'font-src data:', "img-src data: 'self'",
+const cspWith = (scriptSrc) => [
+  "default-src 'none'", `script-src ${scriptSrc}`, "style-src 'unsafe-inline'", 'font-src data:', "img-src data: 'self'",
   "manifest-src 'self'", "connect-src 'none'", "base-uri 'none'", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'",
 ].join('; ');
-const appCsp = cspWith(script);
+const appCsp = cspWith(`'sha256-${createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64')}'`);
 expect(script && headersFor('/app')[cspHeader] === `${appCsp}; worker-src 'self' blob:`, "/app permits the same-origin worker and pins app.html's script hash");
-expect(landingScripts.length === 1 && !landingScripts[0][1] && landingScripts[0][2].trim(), 'index.html has one script, inline, with no attributes');
-expect(headersFor('/')[cspHeader] === cspWith(landingScripts[0]?.[2] ?? ''), "/ pins its own script's hash and allows no other");
+expect(headersFor('/')[cspHeader] === cspWith("'none'"), '/ allows no scripts');
 expect(headersFor('/privacy')[cspHeader] === appCsp, 'the privacy page keeps the default CSP');
 expect(headersFor('/offline-worker.js')[cspHeader] === "default-src 'none'; connect-src 'self'",
   'the offline worker can only fetch from its own origin');
@@ -88,7 +87,7 @@ expect(!/^Disallow: \/app-redline\/\s*$/m.test(robots), 'robots.txt does not blo
 expect(!sitemap.includes('/app-redline'), 'sitemap.xml leaves Redline out');
 for (const page of ['index.html', 'privacy.html']) {
   const html = readFileSync(join(dir, page), 'utf8');
-  expect(page === 'index.html' || !/<script/i.test(html), `${page} has no script`);
+  expect(!/<script/i.test(html), `${page} has no script`);
   expect(!html.includes('{{'), `${page} has every placeholder filled`);
 }
 
@@ -99,6 +98,10 @@ const types = {
   '.json': 'application/json', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 };
 let testRevision = 0;
+let swRevision = 0;
+let appRequests = 0;
+let hangApp = false;
+const hungSockets = [];
 const server = createServer((req, res) => {
   const path = new URL(req.url, 'http://x').pathname;
   const asset = path.endsWith('/') ? path + 'index.html' : path;
@@ -107,23 +110,36 @@ const server = createServer((req, res) => {
     res.writeHead(404);
     return res.end();
   }
+  if (path === '/app') {
+    appRequests++;
+    if (hangApp) {
+      hungSockets.push(res);
+      return;
+    }
+  }
   const headers = { ...headersFor(path), 'Content-Type': types[extname(file)] || 'application/octet-stream' };
   let body = readFileSync(file);
   if (testRevision && path === '/app') {
     headers['Cache-Control'] = 'public, max-age=3600';
     headers['X-Test-Revision'] = String(testRevision);
   }
-  if (testRevision && path === '/offline-worker.js') {
-    body = body.toString().replace(/(const CACHE = CACHE_PREFIX \+ '[^']+)/, (_, prefix) => `${prefix}-test-${testRevision}`);
+  const workerRev = swRevision || testRevision;
+  if (workerRev && path === '/offline-worker.js') {
+    body = body.toString().replace(/(const CACHE = CACHE_PREFIX \+ '[^']+)/, (_, prefix) => `${prefix}-test-${workerRev}`);
   }
   res.writeHead(200, headers);
   res.end(body);
 }).listen(0, '127.0.0.1');
 await new Promise((done, reject) => server.once('listening', done).once('error', reject));
 const base = `http://127.0.0.1:${server.address().port}`;
+await takeTurn('the website checks');
 const browser = await launchBrowser();
+const defaultWorkers = Math.max(1, Math.min(Math.floor(availableParallelism() / 2), 6));
+const requestedWorkers = Number(process.env.SITE_E2E_WORKERS ?? process.env.E2E_WORKERS);
+const workers = Number.isInteger(requestedWorkers) && requestedWorkers >= 1 ? requestedWorkers : defaultWorkers;
+const pendingVisits = [];
 
-async function visit(path, viewport, check, init, phone = viewport.width < 600, colorScheme = 'dark', options = {}) {
+async function runVisit(path, viewport, check, init, phone = viewport.width < 600, colorScheme = 'dark', options = {}) {
   const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, colorScheme, ...options });
   const page = await context.newPage();
   const problems = [];
@@ -151,6 +167,23 @@ async function visit(path, viewport, check, init, phone = viewport.width < 600, 
   await context.close();
 }
 
+function visit(...args) {
+  pendingVisits.push(() => runVisit(...args));
+}
+
+async function flushVisits() {
+  const batch = pendingVisits.splice(0, pendingVisits.length);
+  if (!batch.length) return;
+  let next = 0;
+  const workerCount = Math.min(workers, batch.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (next < batch.length) {
+      const task = batch[next++];
+      await task();
+    }
+  }));
+}
+
 async function siteAppearance(page, where, width, height, scheme, name) {
   const measured = await page.evaluate(() => {
     const hex = (color) => '#' + color.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
@@ -164,7 +197,7 @@ async function siteAppearance(page, where, width, height, scheme, name) {
     };
     const primary = document.querySelector('.nav .primary');
     const secondary = document.querySelector('.cta .btn:not(.primary)');
-    const text = [...document.querySelectorAll('h1, h2, .lead, .ver, main p, main p a, main code, main dt, main dd, main th, main td, .demo span, .demo label, .demo b, .demo i, .demo output, footer span, footer p, footer a')].filter((el) => el.getClientRects().length);
+    const text = [...document.querySelectorAll('h1, h2:not(.sr-only), .lead, .ver, main p, main p a, main code, main dt, main dd, footer span, footer p, footer a')].filter((el) => el.getClientRects().length);
     const top = [...document.querySelectorAll('.nav a, main h1, .hero .lead, .cta a')].filter((el) => el.getClientRects().length);
     return {
       scheme: getComputedStyle(document.documentElement).colorScheme,
@@ -219,7 +252,7 @@ const watchLayoutShift = () => {
 async function otherLengths(page, where) {
   for (const scale of [0.5, 1.5]) {
     const trouble = await page.evaluate((scale) => {
-      const copy = 'h1, h2, .lead, .copy p, .digits span, .more, .facts dt, .facts dd, .examples .says, .hint, .open-sheet, .redline';
+      const copy = 'h1, .lead, .highlights dt, .highlights dd, .more, .redline';
       const nodes = [...document.querySelectorAll(copy)].flatMap((el) => {
         const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), found = [];
         while (walk.nextNode()) if (walk.currentNode.data.trim()) found.push(walk.currentNode);
@@ -233,7 +266,7 @@ async function otherLengths(page, where) {
       const found = [];
       if (document.documentElement.scrollWidth > document.documentElement.clientWidth) found.push('scrolls sideways');
       if (new Set([...document.querySelectorAll('.cta a')].map((el) => el.getBoundingClientRect().top)).size > 1) found.push('wraps the hero actions');
-      const blocks = [...document.querySelectorAll('h1, .lead, .cta, .demo, .hint, .open-sheet, h2, .copy p, .compare, .digits, .shots, .examples > div, .more, .facts dt, .facts dd, footer nav, .redline')];
+      const blocks = [...document.querySelectorAll('h1, .lead, .cta, .shots, .highlights > div, .more, footer nav, .redline')];
       const boxes = blocks.map((el) => [el, el.getBoundingClientRect()]);
       boxes.forEach(([a, p], i) => boxes.slice(i + 1).forEach(([b, q]) => {
         if (a.contains(b) || p.right <= q.left + 1 || q.right <= p.left + 1 || p.bottom <= q.top + 1 || q.bottom <= p.top + 1) return;
@@ -241,7 +274,7 @@ async function otherLengths(page, where) {
       }));
       return { found, originals: originals.length };
     }, scale);
-    expect(trouble.originals > 10 && !trouble.found.length, `${where} holds its layout with text ${scale} times as long: ${trouble.found.join(', ')}`);
+    expect(trouble.originals > 5 && !trouble.found.length, `${where} holds its layout with text ${scale} times as long: ${trouble.found.join(', ')}`);
     if (review) await page.screenshot({ path: join(review, `site-text-${scale}-${where.replace(/\W+/g, '-')}.png`), fullPage: true });
     await page.reload();
     await page.evaluate(() => document.fonts.ready);
@@ -267,11 +300,6 @@ for (const scheme of ['dark', 'light']) {
         };
         return Math.abs(width('') - width('font-family: system-ui, sans-serif')) > 1;
       }), `${where} sets the headline in the site's own typeface`);
-      const cut = await page.locator('.demo').evaluate((demo) => [...demo.querySelectorAll('.line span, .line b, output, .legend span, .tick')].filter((el) => {
-        const box = el.getBoundingClientRect(), frame = demo.getBoundingClientRect();
-        return box.left < frame.left || box.right > frame.right || box.height > 30;
-      }).map((el) => el.textContent));
-      expect(!cut.length, `${where} keeps the example's text whole and on one line: ${cut.join(', ')}`);
       await page.locator('.shot').scrollIntoViewIfNeeded();
       await page.waitForFunction(() => document.querySelector('.shot').naturalWidth > 0);
       await page.waitForFunction(() => performance.getEntriesByType('resource').some((r) => r.name.endsWith('.webp')));
@@ -309,68 +337,6 @@ for (const scheme of ['dark', 'light']) {
       await keyboardAccess(page, where);
     }, undefined, width < 600, scheme);
   }
-}
-
-// The landing page's example: every way to move it, then the same lines in the app.
-const demoAnswers = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.sheet [data-value]')].map((el) => [el.dataset.value, el.textContent])));
-const START = { price: '24.99', qty: '3', subtotal: '74.97', tax: '5.9976', bill: '80.9676' };
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-await visit('/', { width: 1280, height: 800 }, async (page, where) => {
-  expect(same(await demoAnswers(page), START), `${where} starts the example on the answers in its markup`);
-  const price = page.getByRole('slider', { name: /^price/ }), qty = page.getByRole('slider', { name: /^qty/ });
-  const drawn = () => page.evaluate(() => [document.querySelector('.curve').getAttribute('d'), document.querySelector('.point').style.top].join());
-  const before = await drawn();
-  const box = await price.boundingBox();
-  await page.mouse.move(box.x + box.width * 0.62, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2, { steps: 4 });
-  expect(await page.evaluate(() => document.querySelector('.l3 output').getAnimations().length === 1), `${where} lights the lines that read a dragged number`);
-  await page.mouse.up();
-  const dragged = await demoAnswers(page);
-  expect(Number(dragged.price) > 30 && Number(dragged.bill) > 100 && await drawn() !== before, `${where} changes the answers and the graph with a drag`);
-  // The ring is on the thumb, whose computed style a page can't read, so compare the pixels.
-  const unfocused = await qty.screenshot();
-  await price.press('Tab');
-  expect(await qty.evaluate((input) => input.matches(':focus-visible')) && !unfocused.equals(await qty.screenshot()), `${where} shows which slider has focus`);
-  await page.keyboard.press('End');
-  expect((await demoAnswers(page)).qty === '6', `${where} moves the example from the keyboard`);
-  await page.keyboard.press('ArrowLeft');
-  await price.focus();
-  await page.keyboard.press('Home');
-  await page.keyboard.press('ArrowRight');
-  const shown = await demoAnswers(page);
-  expect(shown.price === '1.49' && shown.qty === '5', `${where} steps the example with the arrow keys`);
-  await page.locator('.open-sheet').click();
-  await page.waitForFunction(() => window.slopculator?.lines().length === 5);
-  const lines = await page.evaluate(() => slopculator.lines().map((l) => l.result));
-  expect(same(lines, Object.values(shown)), `the app gives the example's answers for its lines: ${lines} against ${Object.values(shown)}`);
-});
-await visit('/', { width: 390, height: 844 }, async (page, where) => {
-  const price = page.locator('#demo-price');
-  await price.scrollIntoViewIfNeeded();
-  const box = await price.boundingBox();
-  const touch = await page.context().newCDPSession(page);
-  const at = (part) => [{ x: box.x + box.width * part, y: box.y + box.height / 2 }];
-  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0.6) });
-  for (const part of [0.5, 0.4, 0.3]) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(part) });
-  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await page.waitForFunction(() => Number(document.querySelector('#demo-price').value) < 20);
-  expect(Number((await demoAnswers(page)).bill) < 60, `${where} changes the answers with a finger`);
-});
-await visit('/', { width: 390, height: 844 }, async (page, where) => {
-  await page.locator('#demo-qty').press('ArrowRight');
-  expect((await demoAnswers(page)).bill === '107.9568' && await page.evaluate(() => document.getAnimations().length === 0),
-    `${where} updates the example without animating under reduced motion`);
-}, undefined, true, 'dark', { reducedMotion: 'reduce' });
-{
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, javaScriptEnabled: false });
-  const page = await context.newPage();
-  await page.goto(base + '/');
-  expect(await page.locator('.l3 output').textContent() === START.bill && await page.locator('#demo-price').isDisabled(),
-    'with JavaScript off the example shows its answers and its sliders are off');
-  const hint = page.locator('.hint');
-  expect(await hint.textContent() !== await hint.getAttribute('data-live'), "with JavaScript off the page doesn't ask for a drag");
-  await context.close();
 }
 
 await visit('/', { width: 1280, height: 800 }, async (page) => {
@@ -444,10 +410,16 @@ for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [320, 568]])
   }, undefined, width !== 1440);
 }
 
+// Drain independent parallel visits before the stateful service-worker revision test mutates testRevision.
+await flushVisits();
+
 testRevision = 1;
-await visit('/app', { width: 390, height: 844 }, async (page, where) => {
+swRevision = 0;
+appRequests = 0;
+await runVisit('/app', { width: 390, height: 844 }, async (page, where) => {
   const context = page.context();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller && !!window.slopculator);
+  expect(appRequests === 1, `${where} downloads /app once on first visit instead of double-downloading (got ${appRequests})`);
   const editor = page.getByRole('combobox', { name: 'Math expression' });
   await editor.fill('6*7');
   await editor.press('Enter');
@@ -490,8 +462,31 @@ await visit('/app', { width: 390, height: 844 }, async (page, where) => {
   await cold.waitForFunction(() => window.slopculator?.lines().length === 2);
   await cold.getByRole('button', { name: 'Sheets', exact: true }).click();
   await cold.getByRole('button', { name: 'Rename Offline airflow' }).waitFor();
+
+  // Back online: deploy rev 3 (same worker revision) and prove SWR updates the cache for the very next reload.
+  await context.setOffline(false);
+  swRevision = 2;
+  testRevision = 3;
+  const swrFirst = await cold.reload();
+  expect(swrFirst?.fromServiceWorker() && swrFirst.headers()['x-test-revision'] === '2', `${where} serves cached rev 2 immediately while revalidating`);
+  await cold.waitForFunction(async () => (await caches.match('/app'))?.headers.get('x-test-revision') === '3');
+  const swrNext = await cold.reload();
+  expect(swrNext?.fromServiceWorker() && swrNext.headers()['x-test-revision'] === '3', `${where} propagates the updated /app revision on the next reload`);
+
+  // Lie-fi: server hangs /app indefinitely; cached app still loads immediately without stalling.
+  hangApp = true;
+  try {
+    const t0 = Date.now();
+    const liefi = await cold.reload({ timeout: 4000 });
+    await cold.waitForFunction(() => !!window.slopculator, null, { timeout: 4000 });
+    expect(liefi?.fromServiceWorker() && (Date.now() - t0) < 3000, `${where} loads from cache on a hung connection without stalling`);
+  } finally {
+    hangApp = false;
+    for (const sock of hungSockets.splice(0)) sock.destroy();
+  }
 }, (keys) => localStorage.setItem(keys.firstRun, 'e2e'), true);
 testRevision = 0;
+swRevision = 0;
 
 if (redline) {
   await visit('/app-redline/', { width: 1280, height: 800 }, async (page, where, response) => {
@@ -547,6 +542,7 @@ if (redline) {
   });
 }
 
+await flushVisits();
 await browser.close();
 server.close();
 console.log(`${checks - failed}/${checks} site checks passed${redline ? ' with Redline' : ' without Redline'}`);

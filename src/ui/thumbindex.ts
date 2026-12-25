@@ -114,7 +114,7 @@ export const TABS: Tab[] = [
         note: 'Reciprocal trig, angle conversion, unit circle & wave form',
         tiles: [
           t('Trig', 'csc', '1/sin', 'cosecant'), t('Trig', 'sec', '1/cos', 'secant'), t('Trig', 'cot', '1/tan', 'cotangent'), t('Trig', 'θ', 'θ', 'angle variable theta'),
-          t('Trig', 'torad', '° → rad', 'convert degrees to radians'), t('Trig', 'todeg', 'rad → °', 'convert radians to degrees'), t('Trig', 'atan2', '(x, y) → θ', 'angle of a point (x, y)'), t('Trig', 'sin²', 'sin² x', 'sine squared'),
+          t('Trig', 'torad', '° → rad', 'convert degrees to radians'), t('Trig', 'todeg', 'rad → °', 'convert radians to degrees'), t('Trig', 'atan2', '(y, x) → θ', 'angle of a point (y, x)'), t('Trig', 'sin²', 'sin² x', 'sine squared'),
           t('Trig', 'arclen', 's = rθ', 'circle arc length'), t('Trig', 'sector', '½ r²θ', 'circle sector area'), t('Trig', 'unitcircle', '(cos, sin)', 'exact point on the unit circle'), t('Trig', 'period', '2π / b', 'period of a sine wave'),
           t('Trig', 'trigform', 'a·sin(bx)+d', 'amplitude, period, phase shift & midline'), t('Trig', 'tanform', 'a·tan(bx)+d', 'period & asymptotes of a tangent wave'),
         ],

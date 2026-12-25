@@ -1,4 +1,4 @@
-import { evaluateDocument, type Point3, type RowInput, type RowResult, type SpatialItem } from '../engine/document';
+import { cleanSettings, evaluateDocument, type Point3, type RowInput, type RowResult, type SpatialItem } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
 import { rangeStep } from '../engine/numeric';
 import { contrastingInk, mix } from './appearance';
@@ -19,6 +19,26 @@ export interface PlotChoice {
   item: SpatialItem;
 }
 
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+
+// Built-in examples only depend on deg; keep stable SpatialItem references so sampled WeakMap hits across edits.
+const exampleCache: { deg?: SpatialItem[]; rad?: SpatialItem[] } = {};
+function exampleItems(deg: boolean): SpatialItem[] {
+  const key = deg ? 'deg' : 'rad';
+  let cached = exampleCache[key];
+  if (!cached) {
+    const inputs: RowInput[] = [
+      { id: 'ex:0', kind: 'expr', text: 'z = (x^2 - y^2) / 5' },
+      { id: 'ex:1', kind: 'expr', text: 'r(t) = (2cos(2t), 2sin(2t), ' + (deg ? 't/60-3' : 't-π') + ')' },
+      { id: 'ex:2', kind: 'expr', text: '[3, -2, 4]' },
+      { id: 'ex:3', kind: 'expr', text: '(2, 3, 4)' },
+    ];
+    cached = evaluateDocument(inputs, cleanSettings({ deg })).map((r) => r.spatial!);
+    exampleCache[key] = cached;
+  }
+  return cached;
+}
+
 /** The examples are real calculator expressions. Previewing one never mutates a sheet. */
 export function plotChoices(rows: readonly RowInput[], results: readonly RowResult[], settings: Settings,
   palette: Pick<Palette, 'curves'> = paletteFor(undefined, 'ink'), initialId?: string): PlotChoice[] {
@@ -35,7 +55,7 @@ export function plotChoices(rows: readonly RowInput[], results: readonly RowResu
     if (row.kind === 'expr' && spatial) choices.push({ id: row.id, text: row.text, item: spatial, color: color(), example: false, label: 'Line ' + (i + 1) });
   });
   const r = used.has('r') ? 'r' + freeSuffix(used, ['r']) : 'r';
-  const examples = [
+  const examples: [string, string][] = [
     ['Saddle', 'z = (x^2 - y^2) / 5'],
     ['Helix', r + '(t) = (2cos(2t), 2sin(2t), ' + (settings.deg ? 't/60-3' : 't-π') + ')'],
     ['Vector', '[3, -2, 4]'],
@@ -43,14 +63,13 @@ export function plotChoices(rows: readonly RowInput[], results: readonly RowResu
   ];
   // Imported row IDs can include an example's prefix. Keep each visibility switch independent.
   const ids = new Set(rows.map((row) => row.id));
-  const inputs = examples.map(([label, text]): RowInput => {
+  const items = exampleItems(!!settings.deg);
+  for (let i = 0; i < examples.length; i++) {
+    const [label, text] = examples[i];
     let id = '3d:' + label;
     while (ids.has(id)) id += ':';
-    return { id, kind: 'expr', text };
-  });
-  evaluateDocument(inputs, settings).forEach(({ id, spatial }, i) => {
-    if (spatial) choices.push({ id, text: examples[i][1], label: examples[i][0], item: spatial, color: color(), example: true });
-  });
+    choices.push({ id, text, label, item: items[i], color: color(), example: true });
+  }
   // Show the requested line at the top of long sheets, without changing any colors.
   const first = choices.findIndex((item) => item.id === initialId);
   if (first > 0) choices.unshift(...choices.splice(first, 1));
@@ -97,25 +116,42 @@ function sampleSurface(f: (x: number, y: number) => number, ranges: SamplingRang
   const x = (i: number) => sliderPosition(i / n, ...ranges.x);
   const y = (j: number) => sliderPosition(j / n, ...ranges.y);
   const grid: Point3[] = [];
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
-    grid.push([x(i), y(j), f(x(i), y(j))]);
+  const zs: number[] = [];
+  for (let j = 0; j <= n; j++) {
+    const yv = y(j);
+    for (let i = 0; i <= n; i++) {
+      const xv = x(i);
+      const zv = f(xv, yv);
+      grid.push([xv, yv, zv]);
+      if (Number.isFinite(zv)) zs.push(zv);
+    }
   }
-  const scale = variation(grid.map((p) => p[2]).filter(Number.isFinite));
+  const scale = variation(zs);
+  const { step, peak, median } = scale;
   const vertices: Point3[] = [], faces: Samples['faces'] = [];
   // Only index vertices used by a complete face. Isolated values must not change another plot's scale.
   const indices: number[] = [];
   const index = (i: number) => indices[i] ??= vertices.push(grid[i]) - 1;
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const a = j * (n + 1) + i, b = a + 1, c = b + n + 1, d = c - 1;
-    const corners = [a, b, c, d];
-    if (!corners.every((k) => Number.isFinite(grid[k][2]))) continue;
-    const cx = x(i + 0.5), cy = y(j + 0.5), center = f(cx, cy);
-    if (!Number.isFinite(center)) continue;
-    if (corners.some((k) => {
-      const [px, py, z] = grid[k];
-      return gap((s) => f(px + s * (cx - px), py + s * (cy - py)), 0, z, 1, center, scale);
-    })) continue;
-    faces.push({ cell: j * n + i, corners: [index(a), index(b), index(c), index(d)] });
+  const checkCorner = (p: Point3, cx: number, cy: number, center: number, mc: number) => {
+    const z = p[2];
+    if (!(Math.abs(center - z) > step) && Math.max(Math.abs(z - median), mc) <= peak) return false;
+    const px = p[0], py = p[1], dx = cx - px, dy = cy - py;
+    return gap((s) => f(px + s * dx, py + s * dy), 0, z, 1, center, scale);
+  };
+  for (let j = 0; j < n; j++) {
+    const cy = y(j + 0.5);
+    const row = j * (n + 1);
+    for (let i = 0; i < n; i++) {
+      const a = row + i, b = a + 1, c = b + n + 1, d = c - 1;
+      const pa = grid[a], pb = grid[b], pc = grid[c], pd = grid[d];
+      if (!Number.isFinite(pa[2]) || !Number.isFinite(pb[2]) || !Number.isFinite(pc[2]) || !Number.isFinite(pd[2])) continue;
+      const cx = x(i + 0.5), center = f(cx, cy);
+      if (!Number.isFinite(center)) continue;
+      const mc = Math.abs(center - median);
+      if (checkCorner(pa, cx, cy, center, mc) || checkCorner(pb, cx, cy, center, mc)
+        || checkCorner(pc, cx, cy, center, mc) || checkCorner(pd, cx, cy, center, mc)) continue;
+      faces.push({ cell: j * n + i, corners: [index(a), index(b), index(c), index(d)] });
+    }
   }
   return { vertices, faces, segments: [] };
 }
@@ -133,10 +169,20 @@ function sampleCurve(f: (t: number) => Point3 | null, range: Interval): Samples 
     const tMid = at(i - 0.5), mid = f(tMid);
     if (!finite(mid)) continue;
     // A pole can lie on either side of a finite midpoint, even if the two endpoints are close.
-    if (mid.some((v, k) => {
+    let split = false;
+    for (let k = 0; k < 3; k++) {
+      const s = scales[k], v = mid[k], ak = a[k], bk = b[k];
+      const mv = Math.abs(v - s.median);
+      const leftCheck = Math.abs(v - ak) > s.step || Math.max(Math.abs(ak - s.median), mv) > s.peak;
+      const rightCheck = Math.abs(bk - v) > s.step || Math.max(mv, Math.abs(bk - s.median)) > s.peak;
+      if (!leftCheck && !rightCheck) continue;
       const value = (t: number) => f(t)?.[k] ?? NaN;
-      return gap(value, at(i - 1), a[k], tMid, v, scales[k]) || gap(value, tMid, v, at(i), b[k], scales[k]);
-    })) continue;
+      if ((leftCheck && gap(value, at(i - 1), ak, tMid, v, s)) || (rightCheck && gap(value, tMid, v, at(i), bk, s))) {
+        split = true;
+        break;
+      }
+    }
+    if (split) continue;
     if (vertices.at(-1) !== a) vertices.push(a);
     vertices.push(b);
     segments.push([vertices.length - 2, vertices.length - 1]);
@@ -172,8 +218,8 @@ function fit(plots: SampledPlot[], ranges: SamplingRanges): Scene3D['bounds'] {
     surface ||= choice.item.type === 'surface';
     curve ||= choice.item.type === 'curve';
     for (const p of data.vertices) for (let k = 0; k < 3; k++) {
-      lo[k] = Math.min(lo[k], p[k]);
-      hi[k] = Math.max(hi[k], p[k]);
+      if (p[k] < lo[k]) lo[k] = p[k];
+      if (p[k] > hi[k]) hi[k] = p[k];
     }
   }
   if (!Number.isFinite(lo[0])) return { x: [-1, 1], y: [-1, 1], z: [-1, 1] };
@@ -198,16 +244,44 @@ function fit(plots: SampledPlot[], ranges: SamplingRanges): Scene3D['bounds'] {
 
 /** Fit world coordinates once, then hand renderers a self-contained, serializable scene. */
 export function buildScene(choices: readonly PlotChoice[], visible: ReadonlySet<string>, ranges: SamplingRanges, deg: boolean): Scene3D {
-  const plots = choices.filter((c) => visible.has(c.id)).map((choice) => ({ choice, data: sample(choice.item, ranges) }));
+  const plots: SampledPlot[] = [];
+  for (let i = 0; i < choices.length; i++) {
+    const choice = choices[i];
+    if (visible.has(choice.id)) plots.push({ choice, data: sample(choice.item, ranges) });
+  }
   const bounds = fit(plots, ranges);
-  const unit = (n: number, axis: Interval) => 2 * sliderFraction(n, ...axis) - 1;
-  const normalize = ([x, y, z]: Point3): Point3 => [unit(x, bounds.x), unit(y, bounds.y), unit(z, bounds.z)];
+  const bx = bounds.x, by = bounds.y, bz = bounds.z;
+  const unit = (n: number, axis: Interval) => 2 * sliderFraction(n, axis[0], axis[1]) - 1;
   const layers = plots.map(({ choice: { id, item, color, label, text }, data }): SceneLayer => {
-    const vertices = data.vertices.map(normalize);
-    const faces = data.faces.map(({ corners, cell }) => {
-      const z = corners.reduce((sum, i) => sum + vertices[i][2], 0) / 4;
-      return { cell, corners, color: z < 0 ? mix(color, '#0b1537', -0.53 * z) : mix(color, '#ffffff', 0.28 * z) };
-    });
+    const srcVerts = data.vertices;
+    const vertices: Point3[] = new Array(srcVerts.length);
+    for (let i = 0; i < srcVerts.length; i++) {
+      const p = srcVerts[i];
+      vertices[i] = [unit(p[0], bx), unit(p[1], by), unit(p[2], bz)];
+    }
+    const srcFaces = data.faces;
+    const faces: SceneLayer['faces'] = new Array(srcFaces.length);
+    if (srcFaces.length) {
+      const base = parseInt(color.slice(1, 7), 16);
+      const br = (base >> 16) & 255, bg = (base >> 8) & 255, bb = base & 255;
+      for (let i = 0; i < srcFaces.length; i++) {
+        const { corners, cell } = srcFaces[i];
+        const z = (vertices[corners[0]][2] + vertices[corners[1]][2] + vertices[corners[2]][2] + vertices[corners[3]][2]) * 0.25;
+        let r: number, g: number, b: number;
+        if (z < 0) {
+          const t = -0.53 * z;
+          r = Math.round(br + (11 - br) * t);
+          g = Math.round(bg + (21 - bg) * t);
+          b = Math.round(bb + (55 - bb) * t);
+        } else {
+          const t = 0.28 * z;
+          r = Math.round(br + (255 - br) * t);
+          g = Math.round(bg + (255 - bg) * t);
+          b = Math.round(bb + (255 - bb) * t);
+        }
+        faces[i] = { cell, corners, color: '#' + HEX[r] + HEX[g] + HEX[b] };
+      }
+    }
     return { id, label, text, color, type: item.type, vertices, faces, segments: data.segments };
   });
   const grid: Scene3D['grid'] = [];
@@ -215,7 +289,7 @@ export function buildScene(choices: readonly PlotChoice[], visible: ReadonlySet<
     grid.push({ a: [-1, i / 5, -1], b: [1, i / 5, -1] }, { a: [i / 5, -1, -1], b: [i / 5, 1, -1] });
   }
   // Pin an off-screen zero to the nearest edge, rather than labelling the center of a translated domain as zero.
-  const [x, y, z] = normalize([0, 0, 0]);
+  const x = unit(0, bx), y = unit(0, by), z = unit(0, bz);
   const axes = ['x', 'y', 'z'].map((name, i) => {
     const axis = (v: number): Point3 => [i === 0 ? v : x, i === 1 ? v : y, i === 2 ? v : z];
     return { name, a: axis(-1.06), b: axis(1.06), label: axis(1.19) };

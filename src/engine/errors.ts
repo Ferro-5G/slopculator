@@ -153,9 +153,57 @@ export const isDrawing = (): boolean => deadline === Infinity;
 // Stack capture off for the throws that don't go through fail() (Error.stackTraceLimit works in V8 and JavaScriptCore;
 // elsewhere it does nothing).
 const ErrorCtor = Error as { stackTraceLimit?: number };
+let savedStackLimit: number | undefined;
+let batchEpoch = 0;
+let activeBatchEpoch = 0;
+
+/** Non-zero while inside a batched withQuietSampling() draw with an open draw budget. */
+export const quietBatchEpoch = (): number => activeBatchEpoch;
+
+/**
+ * Runs a batch of graph samples with quiet errors and stack trace capture disabled once at the boundary,
+ * avoiding per-sample Error.stackTraceLimit mutations and try/finally overhead. When no line budget is open,
+ * also opens one shared draw budget for the batch.
+ */
+export function withQuietSampling<T>(fn: () => T): T {
+  const top = quietDepth === 0;
+  if (top) {
+    savedStackLimit = ErrorCtor.stackTraceLimit;
+    ErrorCtor.stackTraceLimit = 0;
+  }
+  quietDepth++;
+  const openBudget = activeBatchEpoch === 0 && deadline === Infinity;
+  if (openBudget) {
+    activeBatchEpoch = ++batchEpoch;
+    deadline = drawDeadline();
+    items = 0;
+  }
+  try {
+    return fn();
+  } finally {
+    if (openBudget) {
+      activeBatchEpoch = 0;
+      deadline = Infinity;
+    }
+    quietDepth--;
+    if (top) ErrorCtor.stackTraceLimit = savedStackLimit;
+  }
+}
 
 export function quietSample<A, R>(f: (a: A) => R, a: A, until?: number): R {
+  if (quietDepth > 0) {
+    if (until === undefined) return f(a);
+    const outer = deadline;
+    deadline = until;
+    items = 0;
+    try {
+      return f(a);
+    } finally {
+      deadline = outer;
+    }
+  }
   const limit = ErrorCtor.stackTraceLimit;
+  savedStackLimit = limit;
   ErrorCtor.stackTraceLimit = 0;
   quietDepth++;
   if (until !== undefined) {
@@ -174,11 +222,13 @@ export function quietSample<A, R>(f: (a: A) => R, a: A, until?: number): R {
 /** Runs fn with real error messages, even in a graph sample: a variable's value and message are kept, so they count. */
 export function withFullErrors<T>(fn: () => T): T {
   const saved = quietDepth;
+  if (saved > 0) ErrorCtor.stackTraceLimit = savedStackLimit;
   quietDepth = 0;
   try {
     return fn();
   } finally {
     quietDepth = saved;
+    if (saved > 0) ErrorCtor.stackTraceLimit = 0;
   }
 }
 

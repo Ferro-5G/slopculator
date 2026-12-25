@@ -27,6 +27,13 @@ export function points2D(a: Value[], message: string): number[][] {
 }
 
 export function numberFn(body: Fn, s: Value[]): (x: number) => number {
+  if (s.length === 0 && body.num1 && body.pureNotes) {
+    const fast = body.num1;
+    return (x) => {
+      charge();
+      return fast(x);
+    };
+  }
   const slot = s.length;
   const sc = s.slice();
   return (x) => {

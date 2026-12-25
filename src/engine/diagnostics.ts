@@ -21,8 +21,8 @@ export interface LineWarning extends Span {
   switchAngle?: 'deg' | 'rad';
 }
 
-const OPEN = new Set(['(', '[', '{']);
-const CLOSE = new Set([')', ']', '}']);
+const OPEN = new Set(['(', '[', '{', '⟨']);
+const CLOSE = new Set([')', ']', '}', '⟩']);
 const POSTFIX = new Set(['!', '%', '°', 'ᵀ']);
 const ANGLE_FUNCS = new Set(['deg', 'todeg', 'rad', 'torad']);
 const NON_CALL_WORDS = new Set([...INFIX_WORDS, 'with', 'where', 'for', 'and', 'or', 'xor', 'of']);
@@ -133,15 +133,31 @@ function brief(source: string): string {
 }
 
 function negativePower(l: Line): LineWarning | null {
+  const absDepth: number[] = [0];
+  let prevWasClosingBar = false;
   for (let i = 0; i < l.toks.length; i++) {
+    const t = l.toks[i];
     const prev = l.toks[i - 1];
-    const startsTerm = !prev || (prev.type === 'op' && !CLOSE.has(prev.value) && !POSTFIX.has(prev.value));
-    if (!isOp(l.toks[i], '-') || !startsTerm || l.toks[i + 1]?.type !== 'num' || !isOp(l.toks[i + 2], '^')) continue;
-    return {
-      ...l.span(i, i + 2),
-      message: `The power goes first, so this is −(${brief(l.source(i + 1, Math.max(l.afterPowered(i + 1), i + 2)))}). Use brackets for a negative base.`,
-      fix: l.wrapped(i, i + 2),
-    };
+    const startsTerm = !prev || (prev.type === 'op' && !CLOSE.has(prev.value) && !POSTFIX.has(prev.value) && !prevWasClosingBar);
+    if (isOp(t, '-') && startsTerm && l.toks[i + 1]?.type === 'num' && isOp(l.toks[i + 2], '^')) {
+      return {
+        ...l.span(i, i + 2),
+        message: `The power goes first, so this is −(${brief(l.source(i + 1, Math.max(l.afterPowered(i + 1), i + 2)))}). Use brackets for a negative base.`,
+        fix: l.wrapped(i, i + 2),
+      };
+    }
+    prevWasClosingBar = false;
+    if (t.type === 'op' && OPEN.has(t.value)) absDepth.push(0);
+    else if (t.type === 'op' && CLOSE.has(t.value) && absDepth.length > 1) absDepth.pop();
+    else if (isOp(t, '|')) {
+      const top = absDepth.length - 1;
+      if (absDepth[top] > 0 && !startsTerm) {
+        absDepth[top]--;
+        prevWasClosingBar = true;
+      } else {
+        absDepth[top]++;
+      }
+    }
   }
   return null;
 }
@@ -200,6 +216,8 @@ function divisionRunsOn(l: Line): LineWarning | null {
 function powerRunsOn(l: Line): LineWarning | null {
   for (let i = 1; i < l.toks.length; i++) {
     if (!isOp(l.toks[i], '^')) continue;
+    // Raised digits like 3²x already show visually where the exponent ends, and wrapping around ² wouldn't parse.
+    if (l.text[l.toks[i].pos] !== '^') continue;
     // "x^2y" is a normal way to write a term, so this is only for number and e bases.
     const base = l.toks[i - 1];
     if (base.type !== 'num' && !(base.type === 'ident' && base.value === 'e')) continue;

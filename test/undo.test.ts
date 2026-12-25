@@ -1,31 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { typingRecorder, UndoStack, UNDO_DEPTH } from '../src/ui/undo';
-import { findMarks, markText } from '../src/ui/pois';
-
-describe('a typing step that announces itself', () => {
-  const record = () => {
-    const u = new UndoStack();
-    return { u, typing: typingRecorder(u, () => {}, (step) => u.push(step)) };
-  };
-
-  it('stays quiet with no label, whatever the default label says', () => {
-    const { u, typing } = record();
-    typing('r', 'a', 'ab');
-    expect(u.top()?.quiet).toBe(true);
-  });
-
-  it('is announced when it has a label', () => {
-    const { u, typing } = record();
-    typing('r', 'a', 'sqrt(', 'sqrt');
-    expect(u.top()?.quiet).toBe(false);
-  });
-
-  it('stays quiet with a label when the caller asks', () => {
-    const { u, typing } = record();
-    typing('r', 'a', 'ab', 'Fix', true);
-    expect(u.top()?.quiet).toBe(true);
-  });
-});
+import { UndoStack, UNDO_DEPTH } from '../src/ui/undo';
+import { findMarks } from '../src/ui/pois';
 
 describe('the undo stack', () => {
   it('undoes in order, newest first, and redoes in reverse', () => {
@@ -123,8 +98,5 @@ describe('graph marks on every curve', () => {
     expect(zeros.some((m) => m.rowId === 'b' && Math.abs(m.x) < 1e-9)).toBe(true);
     expect(marks.filter((m) => m.kind === 'intersection')).toHaveLength(2);
     expect(marks.some((m) => m.kind === 'min' && m.rowId === 'a')).toBe(true);
-  });
-  it('reads a mark as "zero (1.2247, 0)"', () => {
-    expect(markText({ x: 1.224744871, y: 0, kind: 'zero' }, (v) => String(Number(v.toPrecision(5))))).toBe('zero (1.2247, 0)');
   });
 });

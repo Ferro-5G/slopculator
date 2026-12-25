@@ -27,20 +27,20 @@ export function fullAnswer(line: RowResult | undefined): string {
   return line?.value !== undefined ? plainValue(line.value, full, line.prob, line.precise) : '';
 }
 
-/** Evaluated fresh, since results on screen can lag the last keystroke. */
-function finishedEntry(rows: RowInput[], settings: Settings, id: string, text: string, sheet: string | null): HistoryEntry | null {
-  const r = evaluateDocument(rows, settings).find((x) => x.id === id);
+/** Evaluated fresh when precomputed results are absent, since results on screen can lag the last keystroke. */
+function finishedEntry(rows: RowInput[], settings: Settings, id: string, text: string, sheet: string | null, results?: readonly RowResult[]): HistoryEntry | null {
+  const r = (results ?? evaluateDocument(rows, settings)).find((x) => x.id === id);
   return shouldRecord(text, r) ? { text, result: fullAnswer(r), at: Date.now(), sheet: sheet ?? undefined } : null;
 }
 
-export function commitLine(committed: Map<string, string>, rows: RowInput[], settings: Settings, id: string | null, sheet: string | null, record: (entry: HistoryEntry) => boolean): void {
+export function commitLine(committed: Map<string, string>, rows: RowInput[], settings: Settings, id: string | null, sheet: string | null, record: (entry: HistoryEntry) => boolean, results?: readonly RowResult[]): void {
   const row = id ? rows.find((r) => r.id === id) : undefined;
   if (row?.kind !== 'expr') return;
   const text = row.text.trim();
   if (committed.get(row.id) === text) return;
-  committed.set(row.id, text);
-  const entry = finishedEntry(rows, settings, row.id, text, sheet);
-  if (entry && !record(entry)) committed.delete(row.id);
+  const entry = finishedEntry(rows, settings, row.id, text, sheet, results);
+  if (!entry) return;
+  if (record(entry)) committed.set(row.id, text);
 }
 
 export function addEntry(list: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
@@ -70,7 +70,7 @@ export function parseHistory(raw: string | null): HistoryEntry[] | null {
   }
 }
 
-export function searchHistory(list: HistoryEntry[], query: string): HistoryEntry[] {
+export function searchHistory(list: readonly HistoryEntry[], query: string): readonly HistoryEntry[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return list;
   return list.filter((e) => {
@@ -79,16 +79,20 @@ export function searchHistory(list: HistoryEntry[], query: string): HistoryEntry
   });
 }
 
+let dayFmt: Intl.DateTimeFormat | undefined;
+let timeFmt: Intl.DateTimeFormat | undefined;
+
 export function dayLabel(at: number, now = Date.now()): string {
   const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
   const days = Math.round((midnight(now) - midnight(at)) / 86_400_000);
   if (days === 0) return 'Today';
   if (days === 1) return 'Yesterday';
-  return new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  return (dayFmt ??= new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'long', day: 'numeric' })).format(at);
 }
 
 /** The time of day an entry was made, as its row shows it. */
-export const entryTime = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+export const entryTime = (at: number) =>
+  (timeFmt ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })).format(at);
 
 /** A history row's accessibility label. */
 export const entryLabel = ({ text, result, at }: HistoryEntry) => result ? `${text}, equals ${result}, at ${entryTime(at)}` : `${text}, at ${entryTime(at)}`;
@@ -99,7 +103,7 @@ export function clearHistoryWords(total: number): { message: string; confirm: st
   return { message: `This deletes all ${count} ${noun.toLowerCase()} and can't be undone.`, confirm: `Delete ${count} ${noun}` };
 }
 
-export function groupByDay(list: HistoryEntry[], now = Date.now()): { day: string; entries: HistoryEntry[] }[] {
+export function groupByDay(list: readonly HistoryEntry[], now = Date.now()): { day: string; entries: HistoryEntry[] }[] {
   const groups: { day: string; entries: HistoryEntry[] }[] = [];
   // Labels only when the day changes: formatting a date for every entry takes seconds on a long history.
   let midnight = NaN;

@@ -5,8 +5,10 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
+import { takeTurn } from './lib/turn.mjs';
 
 const args = process.argv.slice(2);
 const option = (flag, fallback) => {
@@ -41,8 +43,10 @@ const cmdArgs = [
 ];
 
 try {
-  const res = spawnSync(process.execPath, cmdArgs, { stdio: 'inherit' });
-  process.exitCode = res.status ?? 1;
+  await takeTurn('the UI fuzzer');
+  // Not spawnSync, which would stop this process from telling the next in line who it waits for.
+  const [code] = await once(spawn(process.execPath, cmdArgs, { stdio: 'inherit' }), 'exit');
+  process.exitCode = code ?? 1;
 } finally {
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });
 }

@@ -4,13 +4,27 @@ import type { RowInput, RowResult } from '../engine/document';
 import type { Settings } from '../engine/evaluator';
 import { buildScene, describeScene, legendRows, plotChoices, sceneHint, sceneLabels, type PlotChoice } from '../ui/graph3d';
 import type { Palette } from '../ui/palettes';
-import { HOME_VIEW, orbit, projectScene, zoom, type ProjectedScene, type Scene3D } from '../ui/scene3d';
+import { HOME_VIEW, orbit, projectScene, zoom, type OrbitView, type ProjectedScene, type Scene3D } from '../ui/scene3d';
 import { ENDS, INPUT_AXES, startViewer, updateViewer, type ViewerAction, type ViewerState } from '../ui/viewer3d';
 import { GlassSegmented, GlassSegmentedItem } from '@moerat/liquid-glass/react';
 import { useGlassControls } from './glass/scene';
+import { createSurface } from './surface3d';
 import { Button, handleChoiceKeys, Modal } from './ui';
 
-type Surface = ReturnType<typeof import('./surface3d').createSurface>;
+type Surface = ReturnType<typeof createSurface>;
+interface ThemeInk { key: string; border: string; muted: string; ground: string }
+
+function readThemeInk(el: HTMLElement, cache: ThemeInk): ThemeInk {
+  const root = document.documentElement;
+  const key = `${root.className}|${root.dataset.oled ?? ''}|${root.dataset.theme ?? ''}|${root.dataset.contrast ?? ''}|${root.getAttribute('style') ?? ''}`;
+  if (cache.key === key) return cache;
+  const css = getComputedStyle(el);
+  cache.key = key;
+  cache.border = css.getPropertyValue('--border').trim();
+  cache.muted = css.getPropertyValue('--muted-foreground').trim();
+  cache.ground = css.getPropertyValue('--background').trim();
+  return cache;
+}
 
 function prepare(canvas: HTMLCanvasElement, width: number, height: number, dpr: number) {
   const ctx = canvas.getContext('2d');
@@ -25,43 +39,58 @@ function prepare(canvas: HTMLCanvasElement, width: number, height: number, dpr: 
 
 function strokes(ctx: CanvasRenderingContext2D, edges: ProjectedScene['grid'], ink: string, weight: number) {
   ctx.beginPath();
-  for (const { a, b } of edges) { ctx.moveTo(...a); ctx.lineTo(...b); }
+  for (let i = 0; i < edges.length; i++) {
+    const { a, b } = edges[i];
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+  }
   ctx.strokeStyle = ink;
   ctx.lineWidth = weight;
   ctx.stroke();
 }
 
-function drawBase(ctx: CanvasRenderingContext2D, frame: ProjectedScene) {
-  const css = getComputedStyle(ctx.canvas);
-  const color = (name: string) => css.getPropertyValue('--' + name).trim();
-  strokes(ctx, frame.grid, color('border'), 0.9);
-  strokes(ctx, frame.axes, color('muted-foreground'), 1.25);
+function drawBase(ctx: CanvasRenderingContext2D, frame: ProjectedScene, ink: ThemeInk) {
+  strokes(ctx, frame.grid, ink.border, 0.9);
+  strokes(ctx, frame.axes, ink.muted, 1.25);
+  const faces = frame.faces;
+  if (!faces.length) return;
   ctx.strokeStyle = 'rgba(11,21,55,0.4)';
   ctx.lineWidth = 0.75;
-  for (const { points, color, wire } of frame.faces) {
+  let lastColor = '';
+  for (let i = 0; i < faces.length; i++) {
+    const { points, color, wire } = faces[i];
     ctx.beginPath();
-    for (const point of points) ctx.lineTo(...point);
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (let k = 1; k < points.length; k++) ctx.lineTo(points[k][0], points[k][1]);
     ctx.closePath();
-    ctx.fillStyle = color;
+    if (color !== lastColor) { ctx.fillStyle = color; lastColor = color; }
     ctx.fill();
     if (wire) {
-      ctx.beginPath();
-      for (const [a, b] of wire) { ctx.moveTo(...points[a]); ctx.lineTo(...points[b]); }
+      if (wire.length) {
+        ctx.beginPath();
+        for (let w = 0; w < wire.length; w++) {
+          const [a, b] = wire[w];
+          ctx.moveTo(points[a][0], points[a][1]);
+          ctx.lineTo(points[b][0], points[b][1]);
+        }
+        ctx.stroke();
+      }
+    } else {
+      ctx.stroke();
     }
-    ctx.stroke();
   }
 }
 
-function drawPaths(ctx: CanvasRenderingContext2D, frame: ProjectedScene) {
-  const ground = getComputedStyle(ctx.canvas).getPropertyValue('--background').trim();
-  for (const { lines, color, dot, radius, hollow } of frame.paths) {
+function drawPaths(ctx: CanvasRenderingContext2D, frame: ProjectedScene, ground: string) {
+  for (let i = 0; i < frame.paths.length; i++) {
+    const { lines, color, dot, radius, hollow } = frame.paths[i];
     if (lines.length) {
       strokes(ctx, lines, ground, 5);
       strokes(ctx, lines, color, 3);
     }
     if (dot) {
       ctx.beginPath();
-      ctx.arc(...dot, radius, 0, Math.PI * 2);
+      ctx.arc(dot[0], dot[1], radius, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.strokeStyle = ground;
       ctx.lineWidth = 3;
@@ -69,7 +98,7 @@ function drawPaths(ctx: CanvasRenderingContext2D, frame: ProjectedScene) {
       ctx.fill();
       if (hollow) {
         ctx.beginPath();
-        ctx.arc(...dot, radius / 2, 0, Math.PI * 2);
+        ctx.arc(dot[0], dot[1], radius / 2, 0, Math.PI * 2);
         ctx.fillStyle = ground;
         ctx.fill();
       }
@@ -77,36 +106,49 @@ function drawPaths(ctx: CanvasRenderingContext2D, frame: ProjectedScene) {
   }
 }
 
+const AXIS_NAMES = ['x', 'y', 'z'] as const;
+
 const Viewport = memo(function Viewport({ scene }: { scene: Scene3D }) {
-  const [view, setView] = useState(HOME_VIEW);
-  const drag = useRef<{ pointer: number; x: number; y: number; view: typeof view } | null>(null);
+  const viewRef = useRef<OrbitView>(HOME_VIEW);
+  const drag = useRef<{ pointer: number; x: number; y: number; view: OrbitView } | null>(null);
   const paper = useRef<HTMLCanvasElement>(null);
-  const overlay = useRef<HTMLCanvasElement>(null);
+  const labelEls = useRef<(HTMLSpanElement | null)[]>([]);
+  const themeInk = useRef<ThemeInk>({ key: '', border: '', muted: '', ground: '' });
+  const repaintRef = useRef<() => void>(() => {});
   const [surface, setSurface] = useState<Surface | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const measure = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setSize({ width, height }));
     observer.observe(el);
-    return () => observer.disconnect();
+    // Repaint when root theme attributes change (Light/Dark/OLED/High Contrast) while the viewer is open.
+    const themeObserver = new MutationObserver(() => repaintRef.current());
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-oled', 'data-theme', 'data-contrast'],
+    });
+    return () => {
+      observer.disconnect();
+      themeObserver.disconnect();
+    };
   }, []);
   const hasFaces = scene.layers.some((l) => l.faces.length);
-  // Acquire WebGL on the first surface and reuse it across visibility changes. Context loss uses the software mesh.
+  // Acquire WebGL2 on the first surface and reuse it across visibility changes. Context loss uses the software mesh.
   const attachSurface = useCallback((canvas: HTMLCanvasElement | null) => {
     if (!canvas) return;
-    let active = true;
     let renderer: Surface | undefined;
-    const fallback = () => { active = false; setSurface(null); };
+    const fallback = () => setSurface(null);
     canvas.addEventListener('webglcontextlost', fallback);
-    void import('./surface3d').then(({ createSurface }) => {
-      if (!active) return;
-      const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
-      if (!context) return;
-      renderer = createSurface(canvas, context);
-      setSurface(renderer);
-    }).catch(() => { if (active) fallback(); });
+    const context = canvas.getContext('webgl2', { alpha: true, antialias: true, preserveDrawingBuffer: true });
+    if (context) {
+      try {
+        renderer = createSurface(canvas, context);
+        setSurface(renderer);
+      } catch {
+        // Software fallback stays active if shader compilation fails on a driver.
+      }
+    }
     return () => {
-      active = false;
       canvas.removeEventListener('webglcontextlost', fallback);
       renderer?.dispose();
     };
@@ -114,54 +156,79 @@ const Viewport = memo(function Viewport({ scene }: { scene: Scene3D }) {
 
   const { width, height } = size;
   const gpu = hasFaces ? surface : null;
-  const frame = useMemo(() => projectScene(scene, view, width, height, !gpu), [scene, view, width, height, gpu]);
-  // Keep the grid under the mesh and the comparison paths above it on either renderer. No idle frame loop.
-  useLayoutEffect(() => {
-    if (!paper.current || !width || !height) return;
+
+  // Imperative draw keeps orbit drags free of React re-renders and style recalculations.
+  const renderView = useCallback((nextView: OrbitView) => {
+    viewRef.current = nextView;
+    const canvas = paper.current;
+    if (!canvas || !width || !height) return;
     const dpr = Math.min(3, window.devicePixelRatio || 1);
-    const base = prepare(paper.current, width, height, dpr);
+    const base = prepare(canvas, width, height, dpr);
     if (!base) return;
-    drawBase(base, frame);
-    gpu?.draw(scene, view, width, height, dpr);
-    const ink = overlay.current ? prepare(overlay.current, width, height, dpr) : base;
-    if (ink && frame.paths.length) drawPaths(ink, frame);
-  }, [frame, scene, view, width, height, gpu]);
+    const ink = readThemeInk(canvas, themeInk.current);
+    const frame = projectScene(scene, nextView, width, height, !gpu, !gpu);
+    drawBase(base, frame, ink);
+    if (gpu) {
+      gpu.draw(scene, nextView, width, height, dpr, ink.ground);
+    } else if (frame.paths.length) {
+      drawPaths(base, frame, ink.ground);
+    }
+    for (let i = 0; i < AXIS_NAMES.length; i++) {
+      const el = labelEls.current[i];
+      if (!el) continue;
+      const found = frame.labels.find((l) => l.name === AXIS_NAMES[i]);
+      if (found) {
+        el.style.display = '';
+        el.style.left = `${found.label[0]}px`;
+        el.style.top = `${found.label[1]}px`;
+      } else {
+        el.style.display = 'none';
+      }
+    }
+  }, [scene, width, height, gpu]);
+
+  useLayoutEffect(() => {
+    repaintRef.current = () => renderView(viewRef.current);
+    renderView(viewRef.current);
+  }, [renderView]);
 
   const drawn = scene.layers.some((l) => l.vertices.length);
-  const labels = drawn ? sceneLabels(scene) : [];
+  const labels = useMemo(() => (drawn ? sceneLabels(scene) : []), [scene, drawn]);
   return (
     <div className="spatial-plot" data-base-ui-swipe-ignore="">
       <div ref={measure} role="group" tabIndex={0} aria-label={describeScene(scene, labels)}
-        aria-describedby="spatial-hint" data-plot-renderer={gpu ? 'three' : 'canvas'}
+        aria-describedby="spatial-hint" data-plot-renderer={gpu ? 'webgl2' : 'canvas'}
         className="relative min-h-0 flex-1 touch-none cursor-grab overflow-hidden select-none active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]"
         onPointerDown={(e) => {
           if (!e.isPrimary || e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
-          drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, view };
+          drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, view: viewRef.current };
         }}
         onPointerMove={(e) => {
           const d = drag.current;
-          if (d?.pointer === e.pointerId) setView(orbit(d.view, e.clientX - d.x, e.clientY - d.y));
+          if (d?.pointer === e.pointerId) renderView(orbit(d.view, e.clientX - d.x, e.clientY - d.y));
         }}
         onLostPointerCapture={(e) => { if (drag.current?.pointer === e.pointerId) drag.current = null; }}
         onKeyDown={(e) => {
+          const view = viewRef.current;
           switch (e.key) {
-            case 'ArrowLeft': setView(orbit(view, -26, 0)); break;
-            case 'ArrowRight': setView(orbit(view, 26, 0)); break;
-            case 'ArrowUp': setView(orbit(view, 0, -26)); break;
-            case 'ArrowDown': setView(orbit(view, 0, 26)); break;
-            case '+': case '=': setView(zoom(view, 1.25)); break;
-            case '-': setView(zoom(view, 0.8)); break;
-            case 'Home': setView(HOME_VIEW); break;
+            case 'ArrowLeft': renderView(orbit(view, -26, 0)); break;
+            case 'ArrowRight': renderView(orbit(view, 26, 0)); break;
+            case 'ArrowUp': renderView(orbit(view, 0, -26)); break;
+            case 'ArrowDown': renderView(orbit(view, 0, 26)); break;
+            case '+': case '=': renderView(zoom(view, 1.25)); break;
+            case '-': renderView(zoom(view, 0.8)); break;
+            case 'Home': renderView(HOME_VIEW); break;
             default: return;
           }
           e.preventDefault();
         }}>
-        <canvas aria-hidden ref={paper} className="absolute inset-0 size-full" />
-        {(hasFaces || surface) && <canvas aria-hidden data-mesh ref={attachSurface} className="absolute inset-0 size-full" hidden={!gpu} />}
-        {gpu && !!frame.paths.length && <canvas aria-hidden ref={overlay} className="absolute inset-0 size-full" />}
-        {frame.labels.map(({ name, label: [left, top] }) => (
-          <span aria-hidden key={name} className="absolute -translate-1/2 rounded-full bg-[var(--background)] px-1 font-mono text-xs font-semibold" style={{ left, top }}>{name}</span>
+        <canvas aria-hidden data-lg-ignore="" ref={paper} className="absolute inset-0 size-full" />
+        {(hasFaces || surface) && <canvas aria-hidden data-lg-ignore="" data-mesh ref={attachSurface} className="absolute inset-0 size-full" hidden={!gpu} />}
+        {AXIS_NAMES.map((name, i) => (
+          <span aria-hidden key={name} ref={(el) => { labelEls.current[i] = el; }}
+            className="absolute -translate-1/2 rounded-full bg-[var(--background)] px-1 font-mono text-xs font-semibold"
+            style={{ display: 'none' }}>{name}</span>
         ))}
       </div>
       <div className="spatial-scale" aria-live="polite">
@@ -172,9 +239,9 @@ const Viewport = memo(function Viewport({ scene }: { scene: Scene3D }) {
           {sceneHint(scene)}{drawn && <span className="pointer-coarse:hidden max-[830px]:hidden"> or use the arrow keys</span>}
         </span>
         <div className="flex gap-0.5">
-          <Button size="icon" variant="ghost" aria-label="Zoom out" title="Zoom out" onClick={() => setView(zoom(view, 0.8))}><Minus className="size-4" /></Button>
-          <Button size="icon" variant="ghost" aria-label="Reset view" title="Reset view" onClick={() => setView(HOME_VIEW)}><RotateCcw className="size-4" /></Button>
-          <Button size="icon" variant="ghost" aria-label="Zoom in" title="Zoom in" onClick={() => setView(zoom(view, 1.25))}><Plus className="size-4" /></Button>
+          <Button size="icon" variant="ghost" aria-label="Zoom out" title="Zoom out" onClick={() => renderView(zoom(viewRef.current, 0.8))}><Minus className="size-4" /></Button>
+          <Button size="icon" variant="ghost" aria-label="Reset view" title="Reset view" onClick={() => renderView(HOME_VIEW)}><RotateCcw className="size-4" /></Button>
+          <Button size="icon" variant="ghost" aria-label="Zoom in" title="Zoom in" onClick={() => renderView(zoom(viewRef.current, 1.25))}><Plus className="size-4" /></Button>
         </div>
       </div>
     </div>
@@ -274,7 +341,7 @@ interface Props {
   initialId?: string;
   close: () => void;
   add: (text: string) => void;
-  finalFocus: RefObject<HTMLButtonElement | null>;
+  finalFocus?: RefObject<HTMLButtonElement | null>;
 }
 
 export function SpatialModal({ rows, results, settings, palette, initialId, close, add, finalFocus }: Props) {

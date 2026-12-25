@@ -3,7 +3,7 @@
 import { readError, varErrorText, type ErrorForm } from '../engine/errors';
 import { lineDefines, type RowResult } from '../engine/document';
 import { timesRewrite } from '../engine/rewrites';
-import { unitKind, unitPhrase } from '../engine/units';
+import { unitConverter, unitKind, unitPhrase } from '../engine/units';
 import { CLOSERS, OPENERS, TYPED_CLOSERS, TYPED_OPENERS } from './brackets';
 import { escapeRegExp } from './text';
 
@@ -116,7 +116,21 @@ function sameKindFix(text: string): LineFix | null {
   const [, a, ua, op, b, ub] = m;
   const k = unitKind(ua);
   if (!k || k !== unitKind(ub)) return null;
-  const line = `${plainNum(a)} ${op === '+' ? '+' : '-'} convert(${plainNum(b)}, "${ub}", "${ua}")`;
+  const sign = op === '+' ? '+' : '-';
+  let identical = ua === ub;
+  if (!identical) {
+    try {
+      const conv = unitConverter(ub, ua);
+      identical = conv(0) === 0 && conv(1) === 1;
+    } catch {
+      identical = false;
+    }
+  }
+  if (identical) {
+    const line = `${plainNum(a)} ${sign} ${plainNum(b)}`;
+    return { label: `Use ${line}`, title: `Both are already in ${ua}: ${line}`, text: line };
+  }
+  const line = `${plainNum(a)} ${sign} convert(${plainNum(b)}, "${ub}", "${ua}")`;
   return { label: `Use ${line}`, title: `Put both in one unit (${ua}): ${line}`, text: line };
 }
 

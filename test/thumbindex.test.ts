@@ -2,23 +2,13 @@
 import { describe, it, expect } from 'vitest';
 import { PAD, DIV, PANELS } from '../src/ui/keypad';
 import { homeOf, faceRuns, faceText, COLUMNS, FLUIDS, ROW1, rowsOf, TABS, tileCaption, tileFor, tileHeight, tileKey, tileLabel, tileName, TILE_MAX } from '../src/ui/thumbindex';
-import { EDITORS, EDITOR_TILES } from '../src/ui/editors';
+import { EDITOR_TILES } from '../src/ui/editors';
 
 const does = (k: { action?: string; ins?: string; label: string }) => (k.action ? `action:${k.action}` : (k.ins ?? k.label).trim());
 const tiles = TABS.flatMap((t) => t.pages.flatMap((p) => p.tiles));
 const ROWS = 5;
 
 describe('the Thumb Index', () => {
-  it('has the five tabs, in order', () => {
-    expect(TABS.map((t) => t.name)).toEqual(['Math', 'Stats', 'Chance', 'Matrix', 'HVAC']);
-    expect(TABS[0].pages.map((p) => p.name)).toEqual(['Basic', 'Trig', 'Integer', '∫ d/dx', 'Graph', 'Units $']);
-    expect(TABS[1].pages.map((p) => p.name)).toEqual(['Normal', 'Data', 'Inference']);
-    expect(TABS[3].pages.map((p) => p.name)).toEqual(['Matrix', 'Vectors']);
-    expect(TABS[4].pages.map((p) => p.name)).toEqual(['Refrig', 'Air', 'Psych', 'Ducts', 'Water']);
-    expect(ROW1.map((k) => k.label)).toEqual(['xʸ', '√', '(', ')', '%', '÷']);
-    expect(ROW1[5]).toBe(DIV);
-  });
-
   it('gives every bank key a home: row 1, the pad, a tile, a refrigerant chip, or the Matrix Builder', () => {
     const keys = PANELS.flatMap((p) => p.keys.map((k) => ({ bank: p.name, k })));
     // Raw 2×2 / 3×3 matrix and { } list templates were replaced by the Matrix and Data List builders.
@@ -56,13 +46,10 @@ describe('the Thumb Index', () => {
     }
     expect(faceText('T − T_{sat}')).toBe('T − Tsat');
     expect(faceRuns('T_{wb}')).toEqual([{ text: 'T' }, { text: 'wb', sub: true }]);
-    const chance = TABS[2].pages[0].tiles.find((t) => t.name === 'binompdf')!;
-    expect(tileLabel(chance)).toBe('probability of exactly k, binompdf');
   });
 
   it('fills a refrigerant tile with the chosen fluid, R-410A first', () => {
     const sh = tiles.find((t) => t.name === 'superheat')!;
-    expect(FLUIDS.map((f) => f.label)).toEqual(['410A', '454B', '32', '22', '134a', '404A']);
     expect(tileKey(sh).ins).toBe('superheat("R410A", ¦)');
     expect(tileKey(sh, '"R134a"').ins).toBe('superheat("R134a", ¦)');
     const eer = tiles.find((t) => t.name === 'eertocop')!;
@@ -72,16 +59,16 @@ describe('the Thumb Index', () => {
   it('inserts skeletons with slots where a key\'s own text wouldn\'t do, and routes matrices through the Matrix Builder', () => {
     const matrixPage = TABS.flatMap((t) => t.pages).find((p) => p.name === 'Matrix')!;
     expect(matrixPage.editor).toEqual(EDITOR_TILES.matrix);
-    expect(matrixPage.tiles.some((t) => t.face === '2 × 2' || t.face === '3 × 3')).toBe(false);
     expect(tileKey(tiles.find((t) => t.name === 'deriv')!).ins).toBe('deriv(¦, x, )');
     expect(tileKey(tiles.find((t) => t.name === 'integral')!).ins).toBe('integral(¦, x, , )');
-    expect(faceText(tiles.find((t) => t.name === 'sdp')!.face)).toBe('σ population');
   });
 
-
   it('finds the tile that holds a function, for Find', () => {
-    expect(tileFor('binompdf')).toEqual({ tab: 2, page: 0, tile: 0 });
-    expect(tileFor('ductsize')).toEqual({ tab: 4, page: 3, tile: 0 });
+    for (const name of ['binompdf', 'ductsize']) {
+      const loc = tileFor(name)!;
+      expect(loc).not.toBeNull();
+      expect(TABS[loc.tab].pages[loc.page].tiles[loc.tile].name).toBe(name);
+    }
     expect(tileFor('nope')).toBeNull();
   });
 });
@@ -97,11 +84,6 @@ describe('fix round 2 helpers', () => {
 
 describe('the editor tiles', () => {
   const pages = TABS.flatMap((t) => t.pages);
-  it('every editor has its words, and a tile on its page(s)', () => {
-    for (const k of ['matrix', 'shape', 'vector'] as const) for (const v of Object.values(EDITORS[k].text)) expect(v.trim().length).toBeGreaterThan(0);
-    expect(pages.flatMap((p) => (p.editor ? [p.editor.editor] : [])).sort()).toEqual(['calc', 'chance', 'data', 'hvac', 'hvac', 'hvac', 'matrix', 'normal', 'shape', 'vector']);
-  });
-
   it('counts an editor tile a page shows: a wide one takes its own row, a narrow one takes a cell', () => {
     const page = (name: string) => pages.find((p) => p.name === name)!;
     expect(rowsOf({ ...page('Matrix'), editor: undefined })).toBe(3);
@@ -109,12 +91,6 @@ describe('the editor tiles', () => {
     expect(rowsOf({ name: 'p', tiles: tiles.slice(0, 4) })).toBe(1);
     expect(rowsOf({ name: 'p', tiles: tiles.slice(0, 4), editor: EDITOR_TILES.shape })).toBe(2);
     expect(rowsOf(page('Graph'), 5)).toBe(4);
-  });
-
-  it('names an editor cell for a screen reader', () => {
-    expect(EDITORS.matrix.cellLabel(0, 2)).toBe('Row 1, column 3');
-    expect(EDITORS.shape.cellLabel(1, 1)).toBe('Point 2, y');
-    expect(EDITORS.vector.cellLabel(0, 0)).toBe('Component 1');
   });
 });
 

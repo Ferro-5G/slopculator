@@ -52,12 +52,29 @@ const openerOf = (close: string): string | undefined => TYPED_OPENERS[TYPED_CLOS
 export function pieces(text: string, from: number, to: number, open = OPENERS, close = CLOSERS, separators = ','): [number, number][] {
   const out: [number, number][] = [];
   let depth = 0, start = from, quoted = false;
+  if (open === OPENERS && close === CLOSERS && (separators === ',' || separators === ',;\r\n')) {
+    const multiSep = separators.length > 1;
+    for (let i = from; i < to; i++) {
+      const c = text.charCodeAt(i);
+      if (c === 34 || c === 0x201c || c === 0x201d) { quoted = !quoted; continue; }
+      if (quoted) continue;
+      if (c === 40 || c === 91 || c === 123 || c === 0x27e8) depth++;
+      else if (c === 41 || c === 93 || c === 125 || c === 0x27e9) depth--;
+      else if (depth === 0 && (c === 44 || (multiSep && (c === 59 || c === 13 || c === 10)))) {
+        out.push([start, i]);
+        start = i + 1;
+      }
+    }
+    out.push([start, to]);
+    return out;
+  }
   for (let i = from; i < to; i++) {
-    if ('"“”'.includes(text[i])) { quoted = !quoted; continue; }
+    const ch = text[i];
+    if ('"“”'.includes(ch)) { quoted = !quoted; continue; }
     if (quoted) continue;
-    if (open.includes(text[i])) depth++;
-    else if (close.includes(text[i])) depth--;
-    else if (depth === 0 && separators.includes(text[i])) { out.push([start, i]); start = i + 1; }
+    if (open.includes(ch)) depth++;
+    else if (close.includes(ch)) depth--;
+    else if (depth === 0 && separators.includes(ch)) { out.push([start, i]); start = i + 1; }
   }
   out.push([start, to]);
   return out;

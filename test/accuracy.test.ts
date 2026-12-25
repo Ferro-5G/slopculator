@@ -7,6 +7,7 @@ import { plainValue } from '../src/engine/format';
 import type { Settings } from '../src/engine/evaluator';
 import type { Value } from '../src/engine/values';
 import { tidy } from '../src/engine/values';
+import { binomPdf, binomRange } from '../src/engine/numeric';
 
 const DEG: Settings = { deg: true, complex: false, sample: false };
 
@@ -99,6 +100,22 @@ describe('zero-snapping is relative to the inputs, not a fixed 1e-14', () => {
     expect(n('mod(1.5, 0.3)')).toBe(0);
     expect(n('rem(1.5, 0.3)')).toBe(0);
     expect(n('rem(-1.5, 0.3)')).toBe(0);
+    expect(n('quot(6, 0.2)')).toBe(30);
+    expect(n('quot(1, 0.1)')).toBe(10);
+    expect(n('quot(0.3, 0.1)')).toBe(3);
+    expect(n('quot(1.2, 0.4)')).toBe(3);
+    expect(numbers('quot({6, 1}, 0.2)')).toEqual([30, 5]);
+    expect(n('rem(6, 0.2)')).toBe(0);
+    expect(n('rem(1, 0.1)')).toBe(0);
+    expect(n('rem(0.3, 0.1)')).toBe(0);
+    expect(n('rem(0.6, 0.2)')).toBe(0);
+    expect(n('rem(1.2, 0.4)')).toBe(0);
+    expect(n('rem(-0.7, 0.1)')).toBe(0);
+    // Also verify float path (gamma isn't in exact math) for decimal divisors.
+    expect(n('quot(6 + gamma(1) - 1, 0.2)')).toBe(30);
+    expect(n('quot(0.3 + gamma(1) - 1, 0.1)')).toBe(3);
+    expect(n('rem(6 + gamma(1) - 1, 0.2)')).toBe(0);
+    expect(n('rem(-0.7 + gamma(1) - 1, 0.1)')).toBe(0);
     expect(n('integral(x^2 - 1/3, x, 1, 0)')).toBe(0); // A reversed range makes noise of the same size.
     expect(n('sds(0.1, 0.1, 0.1)')).toBe(0);
     expect(n('mad(0.1, 0.1, 0.1)')).toBe(0);
@@ -215,5 +232,27 @@ describe('t, χ², F and Poisson at df or λ around 1e12 and above', () => {
     rel(n('Fcdf(0.7, 1e4, 3)'), 0.23228735406921349, 1e-13);
     rel(n('Fcdf(2.8, inf, 1, 5000)'), 0.094326860779583077, 1e-13);
     rel(n('tcdf(1.5, inf, 1e4)'), 0.066822985911809806, 1e-13);
+  });
+
+  it('keeps binomRange accurate in extreme tails, narrow interior ranges, and huge n', () => {
+    // Deep lower tail matches direct pmf sum to ~13 significant digits.
+    const deepLower = binomPdf(1000, 0.37, 0) + binomPdf(1000, 0.37, 1);
+    rel(binomRange(1000, 0.37, 0, 1), deepLower, 1e-12);
+    // Deep upper tail matches direct pmf sum to ~13 significant digits.
+    const deepUpper = binomPdf(1000, 0.37, 999) + binomPdf(1000, 0.37, 1000);
+    rel(binomRange(1000, 0.37, 999, 1000), deepUpper, 1e-12);
+    // Narrow interior range near the mode avoids CDF subtraction cancellation.
+    let narrowRef = 0;
+    for (let k = 500000; k <= 500005; k++) narrowRef += binomPdf(1e6, 0.5, k);
+    rel(binomRange(1e6, 0.5, 500000, 500005), narrowRef, 1e-13);
+    // Wide interior range and edge probabilities.
+    rel(binomRange(1000, 0.37, 300, 420) + binomRange(1000, 0.37, 0, 299) + binomRange(1000, 0.37, 421, 1000), 1, 1e-13);
+    expect(binomRange(50, 0, 0, 0)).toBe(1);
+    expect(binomRange(50, 0, 1, 50)).toBe(0);
+    expect(binomRange(50, 1, 50, 50)).toBe(1);
+    expect(binomRange(50, 1, 0, 49)).toBe(0);
+    expect(binomRange(50, 0.5, 20, 10)).toBe(0);
+    // Huge n completes in O(1) via incomplete beta.
+    rel(binomRange(1e15, 0.5, 0, 5e14), 0.5 + 1 / Math.sqrt(2 * Math.PI * 1e15), 1e-12);
   });
 });
